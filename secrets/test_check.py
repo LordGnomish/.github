@@ -165,14 +165,12 @@ class WhatIsExcused(Case):
         super().setUp()
         self.known_example()
 
-    def test_another_value_at_the_same_place(self):
-        self.pull_request({"example.txt": token("real")})
-        self.red("RED: New", "github-pat in 'example.txt', line 1")
-
-    def test_the_value_of_an_entry_in_a_file_that_was_moved_and_changed(self):
-        (self.repo / "example.txt").unlink()
-        self.pull_request({"moved.txt": f"{token('known')}\n{token('real')}\n"})
-        self.red("RED: New", "github-pat in 'moved.txt', line 1", "github-pat in 'moved.txt', line 2")
+    def test_the_value_of_an_entry_in_a_file_that_was_moved_and_then_moved_and_changed(self):
+        (self.repo / "example.txt").rename(self.repo / "moved.txt")
+        [moved] = self.pull_request({})
+        (self.repo / "moved.txt").rename(self.repo / "again.txt")
+        changed = self.commit({"again.txt": f"{token('known')}\n{token('real')}\n"})
+        self.red("RED: New", f"github-pat in 'moved.txt', line 1, commit {moved}", f"github-pat in 'again.txt', line 2, commit {changed}")
 
     def test_the_value_of_an_entry_that_was_gone_and_comes_back(self):
         self.commit({"example.txt": "gone\n"})
@@ -318,9 +316,9 @@ class WhatIsNotAnAnswer(Case):
         (self.place / "git").chmod(0o700)
         return {"PATH": f"{self.place}:{os.environ['PATH']}"}
 
-    def test_a_git_that_stops_without_a_word(self):
-        self.commit({"a.txt": "a\n"})
-        self.red("gitleaks has not read everything", **self.other_git("case \"$*\" in *' log '*) $GIT \"$@\" | head -n 20;; *) $GIT \"$@\"; esac"))
+    def test_a_git_that_stops_without_a_word_before_the_last_commit(self):
+        self.known_example()  # so that something is found, and only the end is missing
+        self.red("gitleaks has not read everything", **self.other_git("case \"$*\" in *' log '*) $GIT \"$@\" | sed /end@example.com/Q;; *) $GIT \"$@\"; esac"))
 
     def test_a_git_that_quotes_a_value_in_its_error(self):
         self.red("RED: git rev-parse ended with the error 7.", **self.other_git(f"echo {token('a')} >&2; exit 7"))
