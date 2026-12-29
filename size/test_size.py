@@ -124,8 +124,7 @@ This is too big. Cut it into smaller ones. Or bring an entry into {size.LIST} fi
 
     def test_a_binary_file(self):
         self.commit({f"{number}.bin": BINARY for number in range(7)})
-        named = self.expect(7).partition("Binary files, 1 for every 10,000 bytes:")[2]
-        self.assertEqual(re.findall(r"1 (\d\.bin)", named), [f"{number}.bin" for number in range(7)])
+        self.assertEqual(re.findall(r"1 (\d\.bin)", self.expect(7).partition("10,000 bytes:")[2]), [f"{number}.bin" for number in range(7)])
         self.commit({"0.bin": BINARY[:50], "1.bin": None, "2.bin": None, "new/2.bin": BINARY})  # shorter, deleted, moved
         self.expect(1)
         self.commit({name: b"\0" * size for name, size in {"a": 9999, "b": 10000, "c": 10001, "größe:HEAD": 20000}.items()})
@@ -231,9 +230,10 @@ class TheList(Repository):
         self.expect(901, limit=900, red=True)
 
     def test_a_pull_request_that_breaks_the_list_is_red_itself(self):
-        self.commit({size.LIST: "limits = 5"})
-        code, said = self.run_size("HEAD^1", "HEAD")
-        self.assertEqual((code, f"{size.LIST} in HEAD has mistakes" in said), (1, True), said)
+        for text, where in (("limits = 5", "HEAD"), (None, "HEAD^1")):  # in the base it also stops whoever repairs it, so it must never get there
+            self.commit({size.LIST: text})
+            code, said = self.run_size("HEAD^1", "HEAD")
+            self.assertEqual((code, f"{size.LIST} in {where} has mistakes" in said), (1, True), said)
 
     def test_a_pull_request_that_puts_its_own_file_into_the_list(self):
         self.commit({size.LIST: listed("a.txt"), "a.txt": lines(598)})
