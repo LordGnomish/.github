@@ -10,5 +10,7 @@ One folder is one check: an action, a script in Python without any package, and 
 
 So a change here does nothing anywhere else until that repository takes it, with a pull request of its own.
 
+**One file calls them all:** `gates/caller.yml` is what a repository has as `.github/workflows/gates.yml`, with the commit and the machine filled in and nothing else changed. The job `gates` in it is red when that file is different, when the rules of `main` do not ask for one of the checks, and when a protected file changes in one step. The first lines of `gates/gates.py` say how all of this works.
+
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.

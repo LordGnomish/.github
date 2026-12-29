@@ -5,9 +5,9 @@
    with, and main of the shared repository has to have it. MACHINE stands for ubuntu-24.04, and in a private repository
    for one list like [self-hosted, linux].
 2. The rules of main do not ask for a job of gates.yml, or they ask for a job that does not run for every pull request.
-   Its workflow may have no filter for pull requests, whatever the filter says. The job may have no if, and no job that
-   it waits for may have one. A job inside of a called workflow, or one that gets its name from include or exclude in a
-   matrix, is not found here, so main cannot ask for it.
+   Its workflow may have no filter for pull requests but branches with main alone, and types with the three that GitHub
+   takes by itself. The job may have no if, and no job that it waits for may have one. A job inside of a called workflow,
+   or one that gets its name from include or exclude in a matrix, is not found here, so main cannot ask for it.
 3. A file has changed that may only change in two steps. .github/protected.toml names these files:
 
        files = ["tests.py", ".gitleaks.toml"]  # also one that is not there, so that nobody can just bring it
@@ -21,8 +21,8 @@
    One pull request brings the entry. The next one changes the file and takes the entry away again. Only the base counts.
    The list itself can always change. In the shared repository a check or a test leaves checks.toml in the same two steps.
 
-A pull request into another branch is red, because its result would still count when somebody turns it to main. After
-that, close it and open it again.
+A pull request into another branch is red, because its result would still count when somebody turns it to main. Then
+GitHub starts the workflow again, because caller.yml has the type edited.
 """
 
 import datetime, functools, hashlib, http.client, itertools, json, os, re, subprocess, sys, tempfile, tomllib, urllib.request
@@ -122,13 +122,13 @@ def caller_problems(head):
 
 def asked_jobs():
     """What GitHub calls the jobs that the rules of main ask for. It answers in pages."""
-    asked, page, more = [], 0, True
-    while more:
-        page += 1
+    asked = set()
+    for page in itertools.count(1):
         found, more = ask(f"/repos/{os.environ['GITHUB_REPOSITORY']}/rules/branches/main?per_page=100&page={page}", lambda rules: [
             check["context"] for rule in rules if rule["type"] == "required_status_checks" for check in rule["parameters"]["required_status_checks"]])
-        asked += found
-    return set(asked)
+        asked.update(found)
+        if not more:
+            return asked
 
 
 @functools.cache
@@ -157,14 +157,20 @@ def names(key, job):
             yield f"{name} ({', '.join(values.values())})" if values else name
 
 
+def filters(given):
+    """What may keep the workflow away from a pull request into main. Main alone does not, nor do types with the usual three."""
+    usual = {"opened", "synchronize", "reopened"}
+    return [name for name, value in (given or {}).items() if not (value == ["main"] if name == "branches" else name == "types" and usual <= {*value})]
+
+
 def reasons(workflow, key):
     """Why a job does not run for every pull request."""
     on, waiting, seen = workflow["on"], [key], set()
     events = on if isinstance(on, dict) else dict.fromkeys([on] if isinstance(on, str) else on)
     if "pull_request" not in events:
         yield "its workflow is not for pull requests"
-    elif events["pull_request"]:
-        yield f"its workflow has a filter for pull requests: {list(events['pull_request'])}"
+    elif found := filters(events["pull_request"]):
+        yield f"its workflow has a filter for pull requests: {found}"
     while waiting:
         if (one := waiting.pop()) not in seen:
             seen.add(one)

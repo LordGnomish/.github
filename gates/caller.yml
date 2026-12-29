@@ -4,6 +4,7 @@ name: Gates
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited] # edited, because the base of a pull request can change
   push:
     branches:
       - main
