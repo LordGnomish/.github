@@ -1,0 +1,16 @@
+name: Known holes
+description: Red if a library has a known hole that .github/known-holes.toml does not excuse. For pull_request, and every day with schedule. See known_holes.py
+
+runs:
+  using: composite
+  steps:
+    - name: The commit, and its parents for the base of a pull request
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: .known-holes # so that the other files of the job stay as they are
+        fetch-depth: 2
+        persist-credentials: false
+    - name: Ask osv-scanner
+      run: python3 -I "$GITHUB_ACTION_PATH/known_holes.py"
+      working-directory: .known-holes
+      shell: bash
