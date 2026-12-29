@@ -7,7 +7,8 @@ from pathlib import Path
 
 WRITE_LINE = re.compile(r"^\s*[\w-]+:\s*write\s+#\s*\S+(?:\s+\S+)+\s*$")
 MATRIX = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$")
-CALLED = re.compile(r"^(?:\.github/workflows/|LordGnomish/\.github/\.github/workflows/)[A-Za-z0-9._-]+\.yml(?:@[0-9a-f]{40})?$")
+LOCAL_JOB = re.compile(r"^\$/\.github/workflows/[A-Za-z0-9._-]+\.yml$")
+LOCAL_STEP = re.compile(r"^\$/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 HOSTED = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-22.04", "ubuntu-22.04-arm", "ubuntu-26.04", "ubuntu-slim",
           "windows-latest", "windows-2025", "windows-2022", "windows-11-arm", "macos-latest", "macos-26", "macos-15", "macos-14", "macos-26-intel", "macos-15-intel"}
 TOOLS = {
@@ -103,22 +104,16 @@ def is_public():
             repo = {}
     if "private" in repo or repo.get("visibility"):
         return not repo["private"] if "private" in repo else repo["visibility"] != "private"
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        return True
-    return os.environ.get("WORKFLOWS_PUBLIC", "public").lower() != "private"
+    return os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("WORKFLOWS_PUBLIC", "public").lower() != "private"
 
 
 def matrix_values(job, text):
     found = MATRIX.fullmatch(text.strip()) if isinstance(text, str) else None
-    if not found:
-        return None
+    if not found: return None
     matrix = (job.get("strategy") or {}).get("matrix")
-    if not isinstance(matrix, dict) or "include" in matrix:
-        return None
+    if not isinstance(matrix, dict) or "include" in matrix: return None
     values = matrix.get(found[1])
-    if not isinstance(values, list) or not values or not all(isinstance(item, str) for item in values):
-        return None
-    return values
+    return values if isinstance(values, list) and values and all(isinstance(item, str) for item in values) else None
 
 
 def labels_of(job, runs):
@@ -129,10 +124,8 @@ def labels_of(job, runs):
 
 def runner_ok(job, public):
     runs, labels = job.get("runs-on"), labels_of(job, job.get("runs-on"))
-    if not labels:
-        return False
-    if public:
-        return all(label in HOSTED for label in labels)
+    if not labels: return False
+    if public: return all(label in HOSTED for label in labels)
     if isinstance(runs, str):
         return all(label == "self-hosted" for label in labels) if MATRIX.fullmatch(runs.strip()) else runs == "self-hosted"
     return isinstance(runs, list) and "self-hosted" in labels and not any(label in HOSTED or "${{" in label for label in labels)
@@ -145,15 +138,11 @@ def write_counts(data, text):
         nonlocal writes, write_all
         if isinstance(node, dict):
             perm = node.get("permissions")
-            if perm == "write-all":
-                write_all = True
-            elif isinstance(perm, dict):
-                writes += sum(1 for value in perm.values() if value == "write")
-            for child in node.values():
-                walk(child)
+            if perm == "write-all": write_all = True
+            elif isinstance(perm, dict): writes += sum(1 for value in perm.values() if value == "write")
+            for child in node.values(): walk(child)
         elif isinstance(node, list):
-            for child in node:
-                walk(child)
+            for child in node: walk(child)
 
     walk(data)
     reasons, depth = 0, None
@@ -187,9 +176,12 @@ def findings_from_tools(root, files):
     if done.returncode not in (0, 1) or (done.returncode and not done.stdout.strip()):
         raise Bad(tool_error(done.stderr))
     for error in json.loads(done.stdout or "[]"):
-        if error.get("kind") == "syntax-check":
-            raise Bad(error.get("message") or "a workflow cannot be read")
-        if error.get("kind") == "runner-label":
+        if error.get("kind") == "syntax-check": raise Bad(error.get("message") or "a workflow cannot be read")
+        if error.get("kind") == "runner-label": continue
+        # actionlint 1.7.12 does not know $/. These lines go away once a newer actionlint knows the form.
+        named = re.search(r'"(\$/[^"]+)"', error.get("message", ""))
+        known = named and ((error.get("kind") == "workflow-call" and called_ok(root, named[1])) or (error.get("kind") == "action" and step_ok(root, named[1])))
+        if known:
             continue
         found.append(("actionlint", names.get(Path(error.get("filepath", "")).name, ""), error.get("kind", ""), error.get("message", "")))
     inputs = [str(path.relative_to(root)) for path in [*files, *action_files(root)]]
@@ -204,22 +196,17 @@ def findings_from_tools(root, files):
 
 def check_lock(root):
     lock = Path(root) / ".github" / "workflows" / "actions.lock"
-    if not lock.exists():
-        raise Bad("there is no .github/workflows/actions.lock. Make one with: gh actions-lock")
-    if lock.is_symlink() or not lock.is_file():
-        raise Bad("the lock cannot be read")
+    if not lock.exists(): raise Bad("there is no .github/workflows/actions.lock. Make one with: gh actions-lock")
+    if lock.is_symlink() or not lock.is_file(): raise Bad("the lock cannot be read")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if not token:
-        raise Bad("gh-actions-lock --verify needs GH_TOKEN. Set GH_TOKEN to github.token in the calling job.")
+    if not token: raise Bad("gh-actions-lock --verify needs GH_TOKEN. Set GH_TOKEN to github.token in the calling job.")
     done = run(tool("actions-lock")[0], "--verify", "--json", cwd=root, env={**os.environ, "GH_TOKEN": token})
     try:
         report = json.loads(done.stdout) if done.returncode != 2 and done.stdout.strip() else None
     except json.JSONDecodeError:
         report = None
-    if not isinstance(report, dict):
-        raise Bad("the lock cannot be read")
-    if not report.get("valid"):
-        raise Bad("the lock does not fit, or a workflow stands outside of it")
+    if not isinstance(report, dict): raise Bad("the lock cannot be read")
+    if not report.get("valid"): raise Bad("the lock does not fit, or a workflow stands outside of it")
 
 
 def read_toml(commit, name):
@@ -234,8 +221,7 @@ def read_toml(commit, name):
 def exceptions(today):
     data = read_toml("", ".github/workflow-exceptions.toml")
     entries = data.get("finding", [])
-    if (data and set(data) - {"finding"}) or not isinstance(entries, list):
-        raise Bad("the list of exceptions cannot be read")
+    if (data and set(data) - {"finding"}) or not isinstance(entries, list): raise Bad("the list of exceptions cannot be read")
     allowed = []
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) != {"id", "reason", "until"} or not all(isinstance(entry[k], str) and entry[k].strip() for k in entry):
@@ -259,50 +245,61 @@ def snapshot(commit):
     return place
 
 
-def called_ok(uses):
-    local = isinstance(uses, str) and uses.startswith("./") and uses.endswith(".yml") and "@" not in uses and CALLED.fullmatch(uses[2:])
-    remote = isinstance(uses, str) and re.fullmatch(r"LordGnomish/\.github/\.github/workflows/[A-Za-z0-9._-]+\.yml@[0-9a-f]{40}", uses)
-    return bool(local or remote)
+def local_path(root, rel):
+    path = Path(root)
+    for part in Path(rel).parts:
+        path = path / part
+        if part in (".", "..") or path.is_symlink():
+            return None
+    return path if path.resolve().is_relative_to(Path(root).resolve()) else None
+
+
+def called_ok(root, uses):
+    if isinstance(uses, str) and LOCAL_JOB.fullmatch(uses):
+        path = local_path(root, uses[2:])
+        return path is not None and path.is_file()
+    return isinstance(uses, str) and bool(re.fullmatch(r"LordGnomish/\.github/\.github/workflows/[A-Za-z0-9._-]+\.yml@[0-9a-f]{40}", uses))
+
+
+def step_ok(root, uses):
+    if not isinstance(uses, str) or not uses.startswith(("$/", "./")):
+        return True
+    path = local_path(root, uses[2:]) if LOCAL_STEP.fullmatch(uses) else None
+    return path is not None and path.is_dir() and any((path / name).is_file() and not (path / name).is_symlink() for name in ("action.yml", "action.yaml"))
 
 
 def job_names(job_id, job):
     name = job.get("name") if isinstance(job.get("name"), str) else job_id
     values = matrix_values(job, name) if isinstance(name, str) and "${{" in name else [name]
-    if values is None:
-        raise Bad("a check name with an expression that is not a matrix list")
+    if values is None: raise Bad("a check name with an expression that is not a matrix list")
     return values
 
 
 def collect(root):
     files = workflow_files(root)
     trees = {path: load_yaml(path) for path in files}
-    if any("uses" in job and not called_ok(job.get("uses")) for data in trees.values() for job in (data.get("jobs") or {}).values() if isinstance(job, dict)):
+    if any("uses" in job and not called_ok(root, job.get("uses")) for data in trees.values() for job in (data.get("jobs") or {}).values() if isinstance(job, dict)):
         raise Bad("a called workflow that is not allowed")
+    steps = [step for data in trees.values() for job in (data.get("jobs") or {}).values() if isinstance(job, dict) for step in job.get("steps") or []]
+    if any(isinstance(step, dict) and "uses" in step and not step_ok(root, step.get("uses")) for step in steps):
+        raise Bad("a same-repository action that is not allowed")
     check_lock(root)
     problems, names, public = findings_from_tools(root, files), {}, is_public()
     for path, data in trees.items():
-        if any(not isinstance(uses, str) for uses in walk_uses(data)):
-            raise Bad("uses is not a string")
+        if any(not isinstance(uses, str) for uses in walk_uses(data)): raise Bad("uses is not a string")
         rel, text = str(path.relative_to(root)), path.read_text()
-        if "permissions" not in data:
-            problems.append(("workflows", rel, "permissions", "a workflow without permissions"))
+        if "permissions" not in data: problems.append(("workflows", rel, "permissions", "a workflow without permissions"))
         writes, reasons, write_all = write_counts(data, text)
-        if write_all or writes != reasons:
-            problems.append(("workflows", rel, "permissions", "may write without a word why"))
-        if "pull_request_target" in events_of(data):
-            problems.append(("workflows", rel, "pull_request_target", "a workflow with pull_request_target"))
+        if write_all or writes != reasons: problems.append(("workflows", rel, "permissions", "may write without a word why"))
+        if "pull_request_target" in events_of(data): problems.append(("workflows", rel, "pull_request_target", "a workflow with pull_request_target"))
         for job_id, job in (data.get("jobs") or {}).items():
-            if not isinstance(job, dict):
-                raise Bad(f"{path} cannot be read")
-            for name in job_names(job_id, job):
-                names.setdefault(name, []).append(rel)
+            if not isinstance(job, dict): raise Bad(f"{path} cannot be read")
+            for name in job_names(job_id, job): names.setdefault(name, []).append(rel)
             if "continue-on-error" in job and job.get("continue-on-error") is not False:
                 problems.append(("workflows", rel, "continue-on-error", "continue-on-error on a job"))
-            if "runs-on" in job and not runner_ok(job, public):
-                problems.append(("workflows", rel, "runner", "a runner that is not allowed"))
+            if "runs-on" in job and not runner_ok(job, public): problems.append(("workflows", rel, "runner", "a runner that is not allowed"))
     for name, places in names.items():
-        if len(places) > 1:
-            problems.append(("workflows", ",".join(places), "same-name", f"two checks with the same name: {name}"))
+        if len(places) > 1: problems.append(("workflows", ",".join(places), "same-name", f"two checks with the same name: {name}"))
     return files, problems
 
 
@@ -316,8 +313,7 @@ def look(base, head):
         base_ids = []
     remain, base_count, used = Counter(head_ids), Counter(base_ids), []
     for item in exceptions(today):
-        if remain[item] == 0:
-            raise Bad(f"an exception is for a finding that is gone: {item}")
+        if remain[item] == 0: raise Bad(f"an exception is for a finding that is gone: {item}")
         if base_count[item] > 0:
             remain[item] -= 1
             base_count[item] -= 1

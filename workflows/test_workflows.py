@@ -26,27 +26,18 @@ def ci_token():
 class TheCheck(unittest.TestCase):
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.repo = Path(folder.name, ".github", "repo")
-        self.repo.mkdir(parents=True)
-        self.git("init", "-q", "-b", "main")
-        self.commit({YML: GOOD, "README.md": "ok\n"})
-        self.lock()
-        self.commit({"README.md": "ok\n\n"})
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name, ".github", "repo"); self.repo.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main"); self.commit({YML: GOOD, "README.md": "ok\n"}); self.lock(); self.commit({"README.md": "ok\n\n"})
 
     def git(self, *words):
         return subprocess.run(["git", *words], cwd=self.repo, env=ENVIRONMENT, check=True, capture_output=True, text=True).stdout.strip()
 
     def commit(self, files):
         for name, content in files.items():
-            file = self.repo / name
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.unlink(missing_ok=True)
-            if content is not None:
-                file.write_text(content)
-        self.git("add", "--all")
-        self.git("commit", "-q", "--allow-empty", "-m", "a change")
+            file = self.repo / name; file.parent.mkdir(parents=True, exist_ok=True); file.unlink(missing_ok=True)
+            if content is not None: file.write_text(content)
+        self.git("add", "--all"); self.git("commit", "-q", "--allow-empty", "-m", "a change")
 
     def change(self, text):
         return {YML: text}
@@ -56,14 +47,12 @@ class TheCheck(unittest.TestCase):
         done = subprocess.run([str(workflows.tool("actions-lock")[0])], cwd=self.repo, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.git("add", "--all")
-        if self.git("status", "--porcelain"):
-            self.git("commit", "-q", "-m", "lock")
+        if self.git("status", "--porcelain"): self.git("commit", "-q", "-m", "lock")
 
     def run_check(self, *words, **environment):
         env = ENVIRONMENT | {"WORKFLOWS_PUBLIC": "public"} | environment
         token = ci_token()
-        if token and "GH_TOKEN" not in environment and "GITHUB_TOKEN" not in environment:
-            env["GH_TOKEN"] = token
+        if token and "GH_TOKEN" not in environment and "GITHUB_TOKEN" not in environment: env["GH_TOKEN"] = token
         done = subprocess.run([sys.executable, "-I", "-B", HERE / "workflows.py", *words], cwd=self.repo, env=env, capture_output=True, text=True, check=False)
         self.assertNotIn("Traceback", done.stderr)
         return done.returncode, done.stdout + done.stderr
@@ -71,18 +60,14 @@ class TheCheck(unittest.TestCase):
     def red(self, word, files, **environment):
         self.commit(files)
         if files and ".github/workflows/actions.lock" not in files:
-            try:
-                self.lock()
-            except AssertionError:
-                pass
+            try: self.lock()
+            except AssertionError: pass
         code, said = self.run_check("HEAD^1", "HEAD", **environment)
         self.assertTrue(code and word in said, said)
         return said
 
     def green(self, files=None, **environment):
-        if files:
-            self.commit(files)
-            self.lock()
+        if files: self.commit(files); self.lock()
         code, said = self.run_check("HEAD^1", "HEAD", **environment)
         self.assertEqual(code, 0, said)
         return said
@@ -127,10 +112,8 @@ class TheCheck(unittest.TestCase):
         self.green(self.change(GOOD.replace("runs-on: ubuntu-24.04", "runs-on: [self-hosted, linux]")), WORKFLOWS_PUBLIC="private")
 
     def test_visibility_comes_from_the_event_payload(self):
-        self.commit(self.change(GOOD.replace("ubuntu-24.04", "self-hosted")))
-        self.lock()
-        event = self.repo / "event.json"
-        event.write_text(json.dumps({"repository": {"private": True, "visibility": "private"}}))
+        self.commit(self.change(GOOD.replace("ubuntu-24.04", "self-hosted"))); self.lock()
+        event = self.repo / "event.json"; event.write_text(json.dumps({"repository": {"private": True, "visibility": "private"}}))
         self.green(GITHUB_EVENT_PATH=str(event), GITHUB_ACTIONS="true")
         self.assertIn("runner", self.run_check("HEAD^1", "HEAD", GITHUB_ACTIONS="true")[1])
 
@@ -158,6 +141,20 @@ class TheCheck(unittest.TestCase):
         action = "name: Local\ndescription: ok\nruns:\n  using: composite\n  steps:\n    - run: echo ok\n      shell: bash\n"
         self.green({"workflows/action.yml": action})
 
+    def test_the_dollar_form_for_a_job_and_for_a_step_is_green(self):
+        called = "name: Called\non:\n  workflow_call:\npermissions:\n  contents: read\njobs:\n  called:\n    name: Called\n"
+        called += "    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n"
+        action = "name: Local\ndescription: ok\nruns:\n  using: composite\n  steps:\n    - run: echo ok\n      shell: bash\n"
+        caller = GOOD.replace("jobs:\n  tests:\n", "jobs:\n  call:\n    uses: $/.github/workflows/called.yml\n  tests:\n").replace(f"uses: {CHECKOUT}", "uses: $/local")
+        self.green({YML: caller, ".github/workflows/called.yml": called, "local/action.yml": action})
+
+    def test_a_missing_dollar_file_or_folder_and_the_dot_form_are_red(self):
+        head = "jobs:\n  tests:\n"
+        self.red("called workflow", self.change(GOOD.replace(head, "jobs:\n  call:\n    uses: $/.github/workflows/missing.yml\n  tests:\n")))
+        self.red("same-repository action", self.change(GOOD.replace(f"uses: {CHECKOUT}", "uses: $/missing")))
+        self.red("called workflow", self.change(GOOD.replace(head, "jobs:\n  call:\n    uses: ./.github/workflows/tests.yml\n  tests:\n")))
+        self.red("same-repository action", self.change(GOOD.replace(f"uses: {CHECKOUT}", "uses: ./local")))
+
     def test_a_called_workflow_that_is_not_allowed_is_red(self):
         sha, head = "0" * 40, "jobs:\n  tests:\n    name: Tests\n    runs-on: ubuntu-24.04\n"
         for uses, public in ((f"somebody/else/.github/workflows/x.yml@{sha}", "public"), (f"LordGnomish/.github-x/.github/workflows/x.yml@{sha}", "public"),
@@ -167,7 +164,7 @@ class TheCheck(unittest.TestCase):
 
     def test_a_local_action_with_a_pull_request_title_in_a_script_is_red(self):
         action = "name: Local\nruns:\n  using: composite\n  steps:\n    - run: echo ${{ github.event.pull_request.title }}\n      shell: bash\n"
-        self.red("template-injection", {YML: GOOD.replace(f"uses: {CHECKOUT}", "uses: ./local"), "local/action.yml": action})
+        self.red("template-injection", {YML: GOOD.replace(f"uses: {CHECKOUT}", "uses: $/local"), "local/action.yml": action})
 
     def test_actionlint_with_another_checksum_does_not_start(self):
         self.bad_sum("actionlint")
@@ -176,8 +173,7 @@ class TheCheck(unittest.TestCase):
         self.bad_sum("zizmor")
 
     def bad_sum(self, name):
-        workflows.tool.cache_clear()
-        self.addCleanup(workflows.tool.cache_clear)
+        workflows.tool.cache_clear(); self.addCleanup(workflows.tool.cache_clear)
         version, packed, url, _, inner = workflows.TOOLS[name]
         with mock.patch.dict(workflows.TOOLS, {name: (version, packed, url, "0" * 64, inner)}), self.assertRaises(workflows.Bad) as caught:
             workflows.tool(name)
