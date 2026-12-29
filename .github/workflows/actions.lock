@@ -4,23 +4,18 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/tests.yml':
-        - 'actions/checkout@v7.0.1'
+        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
     '.github/workflows/workflows-proof.yml':
-        - 'lordgnomish/.github@cursor/c16-3-workflows-check-ff28'
+        - 'lordgnomish/.github@0fe9c9f38a9a3a3b4a8ccdb9f43459eb47f369fb'
 dependencies:
     'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1':
         ref: 'v7.0.1'
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/checkout@v7.0.1':
-        ref: 'v7.0.1'
-        commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
-        owner_id: 44036562
-        repo_id: 197814629
-    'lordgnomish/.github@cursor/c16-3-workflows-check-ff28':
+    'lordgnomish/.github@0fe9c9f38a9a3a3b4a8ccdb9f43459eb47f369fb':
         ref: 'cursor/c16-3-workflows-check-ff28'
-        commit: 'sha1-fa6ca7953c32dbaff92ed02f30585bdcabeb346f'
+        commit: 'sha1-0fe9c9f38a9a3a3b4a8ccdb9f43459eb47f369fb'
         owner_id: 67068186
         repo_id: 1516354077
         uses:
