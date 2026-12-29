@@ -91,7 +91,7 @@ tests = [
 files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
 tests = [
     "test_gates.TheFile.test_a_good_pull_request_and_a_good_main", "test_gates.TheFile.test_gates_yml_with_one_line_less", "test_gates.TheFile.test_gates_yml_with_one_line_more",
-    "test_gates.TheFile.test_gates_yml_in_another_order", "test_gates.TheFile.test_gates_yml_with_other_ends_of_lines", "test_gates.TheFile.test_gates_yml_is_gone",
+    "test_gates.TheFile.test_gates_yml_in_another_order", "test_gates.TheFile.test_gates_yml_with_other_bytes_that_look_the_same", "test_gates.TheFile.test_gates_yml_is_gone",
     "test_gates.TheFile.test_another_commit_in_one_of_its_places", "test_gates.TheFile.test_another_commit_than_the_one_that_gates_was_called_with",
     "test_gates.TheFile.test_a_commit_that_main_of_the_shared_repository_does_not_have", "test_gates.TheFile.test_a_branch_or_a_tag_in_place_of_the_commit",
     "test_gates.TheFile.test_a_private_repository_with_ubuntu_in_one_place", "test_gates.TheFile.test_a_private_repository_with_a_list_that_does_not_begin_with_self_hosted",

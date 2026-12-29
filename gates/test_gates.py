@@ -74,7 +74,7 @@ def make(place, main, change):
     def commit(files):  # None takes a file away
         for name, text in files.items():
             Path(place, name).parent.mkdir(parents=True, exist_ok=True)
-            Path(place, name).unlink() if text is None else Path(place, name).write_text(text)
+            Path(place, name).unlink() if text is None else Path(place, name).write_text(text, errors="surrogateescape")
         git("add", "--all")
         git("commit", "--allow-empty", "--message=x")
 
@@ -139,7 +139,10 @@ class TheFile(Case):
         one, two = "          persist-credentials: false", "          fetch-depth: 0"
         self.differs(caller().replace(f"{one}\n{two}", f"{two}\n{one}"), two, one)
 
-    def test_gates_yml_with_other_ends_of_lines(self): self.expect(["Line 1 is"], {gates.GATES: caller().replace("\n", "\r\n")})
+    def test_gates_yml_with_other_bytes_that_look_the_same(self):
+        self.expect(["Line 1 is"], {gates.GATES: caller().replace("\n", "\r\n")})
+        text = caller().replace("name: Gates", "name: Gates\udcff")  # a byte that is not UTF-8
+        self.expect([r"is 'name: Gates\udcff', and it has to be 'name: Gates'", "is no workflow that can be read"], {gates.GATES: text})
 
     def test_gates_yml_is_gone(self): self.expect(["there is no .github/workflows/gates.yml", "but no workflow has them"], {gates.GATES: None})
 
@@ -235,7 +238,7 @@ class TheJobs(Case):
             self.expect(reasons, {TESTS: WORKFLOW.replace("tests:", f"tests:\n    name: Tests\n    strategy: {{matrix: {{box: {boxes}}}}}")})
 
     def test_a_workflow_that_cannot_be_read(self):
-        for text in "jobs: [", "", "a: 1", WORKFLOW + "---\n" + WORKFLOW, WORKFLOW.replace("first\n", "nobody\n"):
+        for text in "jobs: [", "", "a: 1", WORKFLOW + "---\n" + WORKFLOW, WORKFLOW + "---\n[", WORKFLOW.replace("first\n", "nobody\n"):
             self.expect([f"'{TESTS}' is no workflow that can be read"], {TESTS: text})
 
 
@@ -287,7 +290,7 @@ class TheRun(Case):
         self.assertIn("persist-credentials: false", action)
 
     def test_a_pull_request_into_another_branch_and_other_events(self):
-        for change, variables in ({}, {"GITHUB_BASE_REF": "other"}), (None, {"GITHUB_REF": "refs/heads/other"}), (None, {"GITHUB_REF": "refs/tags/main"}):
+        for change, variables in ({}, {"GITHUB_BASE_REF": "other"}), (None, {"GITHUB_REF": "refs/heads/main-old"}), (None, {"GITHUB_REF": "refs/tags/main"}):
             self.expect(["this is only for main and for a pull request into it"], change, **variables)
 
     def test_another_yq_does_not_start(self):
@@ -299,6 +302,7 @@ class TheRun(Case):
 
     def test_caller_yml_calls_every_check_and_filters_nothing(self):
         found = json.loads(subprocess.run([gates.yq(), "-o=json"], input=(HERE / "caller.yml").read_bytes(), capture_output=True, check=True).stdout)
+        self.assertEqual(re.findall(r"uses: (?!LordGnomish/\.github/[a-z-]+@COMMIT\n|[\w/-]+@[0-9a-f]{40} # v).*", (HERE / "caller.yml").read_text()), [])
         self.assertEqual(found["on"], {"pull_request": None, "push": {"branches": ["main"]}, "schedule": [{"cron": "41 3 * * *"}]})
         self.assertEqual((found["permissions"], list(found["jobs"])), ({"contents": "read"}, OURS))
         self.assertEqual(sorted(OURS), sorted(tomllib.loads((HERE.parent / "checks.toml").read_text())["checks"]))  # a new check comes in here, too
