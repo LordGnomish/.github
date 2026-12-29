@@ -173,21 +173,17 @@ def findings_from_tools(root, files):
     found, names = [], {path.name: str(path.relative_to(root)) for path in files}
     tree = clean_tree(root)
     done = run(tool("actionlint")[0], "-shellcheck=", "-pyflakes=", "-format", "{{json .}}", *[str(path.relative_to(root)) for path in files], cwd=tree)
-    if done.returncode not in (0, 1) or (done.returncode and not done.stdout.strip()):
-        raise Bad(tool_error(done.stderr))
+    if done.returncode not in (0, 1) or (done.returncode and not done.stdout.strip()): raise Bad(tool_error(done.stderr))
     for error in json.loads(done.stdout or "[]"):
         if error.get("kind") == "syntax-check": raise Bad(error.get("message") or "a workflow cannot be read")
         if error.get("kind") == "runner-label": continue
         # actionlint 1.7.12 does not know $/. These lines go away once a newer actionlint knows the form.
-        named = re.search(r'"(\$/[^"]+)"', error.get("message", ""))
-        known = named and ((error.get("kind") == "workflow-call" and called_ok(root, named[1])) or (error.get("kind") == "action" and step_ok(root, named[1])))
-        if known:
+        if unknown_dollar(root, error.get("kind", ""), error.get("message", "")):
             continue
         found.append(("actionlint", names.get(Path(error.get("filepath", "")).name, ""), error.get("kind", ""), error.get("message", "")))
     inputs = [str(path.relative_to(root)) for path in [*files, *action_files(root)]]
     done = run(tool("zizmor")[0], "--offline", "--strict-collection", "--no-config", "--no-ignores", "--format=json-v1", *inputs, cwd=tree)
-    if done.returncode in (1, 2, 3) or (done.returncode and "[" not in done.stdout):
-        raise Bad(tool_error(done.stderr))
+    if done.returncode in (1, 2, 3) or (done.returncode and "[" not in done.stdout): raise Bad(tool_error(done.stderr))
     for error in json.loads(done.stdout[done.stdout.find("["):] or "[]"):
         path = (((error.get("locations") or [{}])[0].get("symbolic") or {}).get("key") or {}).get("Local", {}).get("verbatim_path", "")
         found.append(("zizmor", names.get(Path(path).name, path), error.get("ident", ""), error.get("desc", "")))
@@ -238,8 +234,7 @@ def snapshot(commit):
     for name in git("ls-tree", "-r", "--name-only", commit).splitlines():
         (place / name).parent.mkdir(parents=True, exist_ok=True)
         blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{name}"], capture_output=True, check=False)
-        if blob.returncode:
-            raise Bad("the base cannot be read")
+        if blob.returncode: raise Bad("the base cannot be read")
         (place / name).write_bytes(blob.stdout)
     subprocess.run(["git", "init", "-q"], cwd=place, check=False, capture_output=True)
     return place
@@ -249,15 +244,13 @@ def local_path(root, rel):
     path = Path(root)
     for part in Path(rel).parts:
         path = path / part
-        if part in (".", "..") or path.is_symlink():
-            return None
+        if part in (".", "..") or path.is_symlink(): return None
     return path if path.resolve().is_relative_to(Path(root).resolve()) else None
 
 
 def called_ok(root, uses):
     if isinstance(uses, str) and LOCAL_JOB.fullmatch(uses):
-        path = local_path(root, uses[2:])
-        return path is not None and path.is_file()
+        path = local_path(root, uses[2:]); return path is not None and path.is_file()
     return isinstance(uses, str) and bool(re.fullmatch(r"LordGnomish/\.github/\.github/workflows/[A-Za-z0-9._-]+\.yml@[0-9a-f]{40}", uses))
 
 
@@ -266,6 +259,13 @@ def step_ok(root, uses):
         return True
     path = local_path(root, uses[2:]) if LOCAL_STEP.fullmatch(uses) else None
     return path is not None and path.is_dir() and any((path / name).is_file() and not (path / name).is_symlink() for name in ("action.yml", "action.yaml"))
+
+
+def unknown_dollar(root, kind, message):
+    call = re.match(r'^reusable workflow call "(\$/[^"]+)" at "uses" is not following the format', message)
+    action = re.match(r'^specifying action "(\$/[^"]+)" in invalid format because ref is missing', message)
+    if kind == "workflow-call": return bool(call and called_ok(root, call[1]))
+    return bool(kind == "action" and action and step_ok(root, action[1]))
 
 
 def job_names(job_id, job):
@@ -281,6 +281,9 @@ def collect(root):
     if any("uses" in job and not called_ok(root, job.get("uses")) for data in trees.values() for job in (data.get("jobs") or {}).values() if isinstance(job, dict)):
         raise Bad("a called workflow that is not allowed")
     steps = [step for data in trees.values() for job in (data.get("jobs") or {}).values() if isinstance(job, dict) for step in job.get("steps") or []]
+    for path in action_files(root):
+        runs = load_yaml(path).get("runs")
+        steps += (runs.get("steps") or []) if isinstance(runs, dict) else []
     if any(isinstance(step, dict) and "uses" in step and not step_ok(root, step.get("uses")) for step in steps):
         raise Bad("a same-repository action that is not allowed")
     check_lock(root)
@@ -315,9 +318,7 @@ def look(base, head):
     for item in exceptions(today):
         if remain[item] == 0: raise Bad(f"an exception is for a finding that is gone: {item}")
         if base_count[item] > 0:
-            remain[item] -= 1
-            base_count[item] -= 1
-            used.append(item)
+            remain[item] -= 1; base_count[item] -= 1; used.append(item)
     rest = [item for item, count in remain.items() for _ in range(count)]
     print(f"Looked at {len(files)} workflow files\nactionlint {tool('actionlint')[1]}, zizmor {tool('zizmor')[1]}, yq {tool('yq')[1]}, actions-lock {tool('actions-lock')[1]}")
     print(f"Entries of the list that were used: {len(used)}", *[f"used: {item}" for item in used], *rest, sep="\n")

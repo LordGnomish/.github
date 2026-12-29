@@ -155,6 +155,16 @@ class TheCheck(unittest.TestCase):
         self.red("called workflow", self.change(GOOD.replace(head, "jobs:\n  call:\n    uses: ./.github/workflows/tests.yml\n  tests:\n")))
         self.red("same-repository action", self.change(GOOD.replace(f"uses: {CHECKOUT}", "uses: ./local")))
 
+    def test_a_different_diagnostic_that_quotes_a_valid_dollar_path_stays_red(self):
+        self.commit({"local/action.yml": "name: Local\nruns:\n  using: composite\n  steps:\n    - run: echo ok\n      shell: bash\n"})
+        self.assertFalse(workflows.unknown_dollar(self.repo, "action", 'specifying action "$/local" is not allowed here'))
+        self.assertFalse(workflows.unknown_dollar(self.repo, "workflow-call", 'reusable workflow call "$/.github/workflows/tests.yml" is deprecated'))
+
+    def test_a_missing_or_dot_target_inside_a_composite_action_is_red(self):
+        outer = "name: Outer\nruns:\n  using: composite\n  steps:\n    - uses: {}\n      shell: bash\n"
+        self.red("same-repository action", {YML: GOOD.replace(f"uses: {CHECKOUT}", "uses: $/outer"), "outer/action.yml": outer.format("$/missing")})
+        self.red("same-repository action", {"outer/action.yml": outer.format("./local")})
+
     def test_a_called_workflow_that_is_not_allowed_is_red(self):
         sha, head = "0" * 40, "jobs:\n  tests:\n    name: Tests\n    runs-on: ubuntu-24.04\n"
         for uses, public in ((f"somebody/else/.github/workflows/x.yml@{sha}", "public"), (f"LordGnomish/.github-x/.github/workflows/x.yml@{sha}", "public"),
@@ -166,11 +176,9 @@ class TheCheck(unittest.TestCase):
         action = "name: Local\nruns:\n  using: composite\n  steps:\n    - run: echo ${{ github.event.pull_request.title }}\n      shell: bash\n"
         self.red("template-injection", {YML: GOOD.replace(f"uses: {CHECKOUT}", "uses: $/local"), "local/action.yml": action})
 
-    def test_actionlint_with_another_checksum_does_not_start(self):
-        self.bad_sum("actionlint")
+    def test_actionlint_with_another_checksum_does_not_start(self): self.bad_sum("actionlint")
 
-    def test_zizmor_with_another_checksum_does_not_start(self):
-        self.bad_sum("zizmor")
+    def test_zizmor_with_another_checksum_does_not_start(self): self.bad_sum("zizmor")
 
     def bad_sum(self, name):
         workflows.tool.cache_clear(); self.addCleanup(workflows.tool.cache_clear)
@@ -183,17 +191,13 @@ class TheCheck(unittest.TestCase):
         hidden = INJECT.replace('echo "${{ github.event.pull_request.title }}"', 'echo "${{ github.event.pull_request.title }}" # zizmor: ignore[template-injection]')
         self.red("template-injection", {YML: hidden, ".github/zizmor.yml": "rules:\n  template-injection:\n    disable: true\n"})
 
-    def test_a_broken_lock_is_red(self):
-        self.red("lock", {".github/workflows/actions.lock": "this is not a lock\n"})
+    def test_a_broken_lock_is_red(self): self.red("lock", {".github/workflows/actions.lock": "this is not a lock\n"})
 
-    def test_a_lock_keeps_zizmor_from_calling_a_locked_tag_unpinned(self):
-        self.assertNotIn("unpinned-uses", self.green(self.change(GOOD.replace(CHECKOUT, "actions/checkout@v4"))))
+    def test_a_lock_keeps_zizmor_from_calling_a_locked_tag_unpinned(self): self.assertNotIn("unpinned-uses", self.green(self.change(GOOD.replace(CHECKOUT, "actions/checkout@v4"))))
 
-    def test_an_expired_exception_is_red(self):
-        self.red("expired", {".github/workflow-exceptions.toml": '[[finding]]\nid = "x"\nreason = "old"\nuntil = "2020-01-01"\n'})
+    def test_an_expired_exception_is_red(self): self.red("expired", {".github/workflow-exceptions.toml": '[[finding]]\nid = "x"\nreason = "old"\nuntil = "2020-01-01"\n'})
 
-    def test_a_stale_exception_is_red(self):
-        self.red("stale", {".github/workflow-exceptions.toml": '[[finding]]\nid = "x"\nreason = "later"\nuntil = "2099-01-01"\n'})
+    def test_a_stale_exception_is_red(self): self.red("stale", {".github/workflow-exceptions.toml": '[[finding]]\nid = "x"\nreason = "later"\nuntil = "2099-01-01"\n'})
 
     def test_a_first_exception_can_be_added_for_a_finding_of_the_base(self):
         self.commit(self.change(INJECT)); self.lock()
