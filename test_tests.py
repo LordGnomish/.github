@@ -127,6 +127,9 @@ class ARedOne(unittest.TestCase):
                 "a script that is not there": ("has to run one script", {"a/action.yml": ACTION.replace("check.py", "other.py")}),
                 "only its tests are run": ("has to run one script", {"a/action.yml": ACTION.replace("check.py", "test_a.py")}),
                 "a step that is left out": ("a step with a name that is not allowed", {"a/action.yml": ACTION + "      if: false\n"}),
+                "a step with a PATH of its own": ("a step with a name that is not allowed", {"a/action.yml": ACTION + "      env:\n        PATH: here\n"}),
+                "a step that does both": ("a step with a name that is not allowed", {"a/action.yml": f"{ACTION}      {USES}\n"}),
+                "a shell that goes on after a mistake": ("a shell that is not bash", {"a/action.yml": ACTION.replace("shell: bash", "shell: sh")}),
                 "a step that may fail": ("a step with a name that is not allowed", {"a/action.yml": ACTION + "      continue-on-error: true\n"}),
             }
         )

@@ -33,7 +33,8 @@ ARCHIVES = {
 }
 FILES = {".git", ".gitignore", "LICENSE", "README.md", "checks.toml", "test_tests.py", "tests.py"}  # .git is a file in a second working folder
 TOP = {"name", "description", "inputs", "outputs", "runs"}
-STEP = {"name", "uses", "with", "env", "run", "shell", "working-directory"}  # no if and no continue-on-error: a step that is there also counts
+FETCH = {"name", "uses", "with"}
+RUN = {"name", "run", "shell", "working-directory"}  # no if and no continue-on-error: a step that is there also counts. No env: it could be PATH
 PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(/[\w-][\w.-]*)+@[0-9a-f]{40}", re.ASCII)
 NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?: (\S.*))?")
 PLAIN = re.compile(r"(?!.*: )[A-Za-z0-9_$(./].*(?<!:)")
@@ -217,12 +218,15 @@ def check_uses(node):
 
 
 def check_action(action, files):
-    """An action is a row of steps, one of them runs the script, and nothing stands in it that is not in TOP and STEP."""
+    """An action is a row of steps, one of them runs the script, and nothing stands in it that is not in TOP, FETCH and RUN."""
     runs = action.get("runs")
     if set(action) - TOP or not isinstance(runs, dict) or set(runs) != {"using", "steps"} or runs["using"] != "composite" or not isinstance(runs["steps"], list):
         raise Bad("it is not an action with steps, or a name stands in it that is not allowed")
-    if any(not isinstance(step, dict) or set(step) - STEP for step in runs["steps"]):
-        raise Bad("a step with a name that is not allowed")
+    for step in runs["steps"]:
+        if not isinstance(step, dict) or ("uses" in step) == ("run" in step) or set(step) - (RUN if "run" in step else FETCH):
+            raise Bad("a step with a name that is not allowed")
+        if step.get("shell", "bash") != "bash":  # GitHub starts bash so that it stops at the first mistake
+            raise Bad("a shell that is not bash")
     check_uses(action)
     command = [COMMAND.fullmatch(str(step["run"])) for step in runs["steps"] if "run" in step]
     if len(command) != 1 or not command[0] or command[0][1] not in files or command[0][1].startswith("test_"):

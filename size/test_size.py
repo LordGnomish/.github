@@ -91,7 +91,7 @@ The largest files that are written by hand:
      100 100.txt
       99 99.txt
       98 98.txt
-Binary files, each counts as 1:
+Binary files, 1 for every 10,000 bytes:
        1 a.bin
 The files that are not written by hand:
        1 made/a.bin
@@ -123,10 +123,12 @@ This is too big. Cut it into smaller ones. Or bring an entry into {size.LIST} fi
 
     def test_a_binary_file(self):
         self.commit({f"{number}.bin": BINARY for number in range(7)})
-        named = self.expect(7).partition("Binary files, each counts as 1:")[2]
+        named = self.expect(7).partition("Binary files, 1 for every 10,000 bytes:")[2]
         self.assertEqual(re.findall(r"1 (\d\.bin)", named), [f"{number}.bin" for number in range(7)])
         self.commit({"0.bin": BINARY[:50], "1.bin": None, "2.bin": None, "new/2.bin": BINARY})  # shorter, deleted, moved
         self.expect(1)
+        self.commit({"9999.bin": b"\0" * 9999, "10000.bin": b"\0" * 10000, "größe:HEAD": b"\0" * 25000})
+        self.expect(6)
 
     def test_a_binary_file_that_is_text_now(self):
         self.commit({"a": BINARY, "b": BINARY})
@@ -226,6 +228,14 @@ class TheList(Repository):
         self.expect(601, red=True)
         self.commit({size.LIST: bigger(7, 2000), "b.txt": lines(900)})
         self.expect(901, limit=900, red=True)
+
+    def test_a_pull_request_that_breaks_the_list_is_red_itself(self):
+        self.commit({size.LIST: "limits = 5"})
+        code, said = self.run_size("HEAD^1", "HEAD")
+        self.assertEqual(code, 1)
+        self.assertIn(f"{size.LIST} in HEAD has mistakes", said)
+        self.commit({size.LIST: None})  # and whoever repairs it is stopped by the base, so it must never get there
+        self.assertIn(f"{size.LIST} in HEAD^1 has mistakes", self.run_size("HEAD^1", "HEAD")[1])
 
     def test_a_pull_request_that_puts_its_own_file_into_the_list(self):
         self.commit({size.LIST: listed("a.txt"), "a.txt": lines(598)})

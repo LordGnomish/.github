@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Counts the lines that a pull request adds, and is red if more than 600 of them are written by hand.
 
-A file that was only moved adds nothing. A binary file counts as 1.
+A file that was only moved adds nothing. A binary file counts as 1 for every 10,000 bytes that it begins.
 
 In GitHub it needs no arguments: HEAD is the merge of the pull request into the newest base, and BASE its first parent.
 On this computer: size.py BASE HEAD [NUMBER]. The number matters only if the pull request has an entry in the list.
@@ -95,16 +95,16 @@ def mistakes(data):
                 yield from (f"[[{kind}]] {field} = {value!r} is not allowed" for field, value in entry.items() if not is_good(field, value))
 
 
-def read_list(base):
-    """The list in BASE. The one in HEAD is never read, or a pull request could make room for itself."""
-    if not git("ls-tree", "--full-tree", base, LIST):
+def read_list(commit):
+    """The list in this commit. Red if somebody has made a mistake in it."""
+    if not git("ls-tree", "--full-tree", commit, LIST):
         return {}
     try:
-        data = tomllib.loads(git("cat-file", "blob", f"{base}:{LIST}"))
+        data = tomllib.loads(git("cat-file", "blob", f"{commit}:{LIST}"))
     except tomllib.TOMLDecodeError as why:
-        sys.exit(f"{LIST} in {base} is not toml: {why}")
+        sys.exit(f"{LIST} in {commit} is not toml: {why}")
     if found := list(mistakes(data)):
-        sys.exit("\n".join([f"{LIST} in {base} has mistakes. The first lines of size.py say how it is written.", *found]))
+        sys.exit("\n".join([f"{LIST} in {commit} has mistakes. The first lines of size.py say how it is written.", *found]))
     return data
 
 
@@ -142,7 +142,7 @@ def changed_files(empty, base, head, *paths):
 
 
 def added_lines(base, head):
-    """How many lines each file adds, and the names of the binary ones. A binary file counts as 1."""
+    """How many lines each file adds, and the names of the binary ones."""
     empty = git("hash-object", "-t", "tree", os.devnull).strip()  # what git calls a folder without files
     lines, binary = {}, set()
     for name, added in changed_files(empty, base, head):
@@ -150,7 +150,8 @@ def added_lines(base, head):
             [(_, added)] = changed_files(empty, empty, head, f":(top,literal){name}")
         if added == "-":
             binary.add(name)
-        lines[name] = 1 if added == "-" else int(added)
+            added = 1 + int(git("cat-file", "-s", f"{head}:{name}")) // 10000
+        lines[name] = int(added)
     return lines, binary
 
 
@@ -166,7 +167,8 @@ def show(title, files):
 def main():
     base, head, number = arguments()
     check_history(base, head)
-    data = read_list(base)
+    data = read_list(base)  # the one in HEAD allows nothing, or a pull request could make room for itself
+    read_list(head)  # but with a mistake in it, every pull request would be red after this one
     own_limits = [entry["limit"] for entry in data.get("pull_request", []) if entry["number"] == number]
     limit = min(own_limits, default=data.get("limit", LIMIT))  # the lowest, if somebody has written two entries
     paths = [entry["path"] for entry in data.get("not_written_by_hand", [])]
@@ -180,7 +182,7 @@ def main():
     print(f"Not written by hand: {sum(count for _, count in others)} added lines")
     print(f"Limit: {limit}")
     show("The largest files that are written by hand:", sorted(by_hand, key=lambda file: -file[1])[:5])
-    show("Binary files, each counts as 1:", [(name, count) for name, count in by_hand if name in binary])
+    show("Binary files, 1 for every 10,000 bytes:", [(name, count) for name, count in by_hand if name in binary])
     show("The files that are not written by hand:", others)
     if total > limit:
         print(f"This is too big. Cut it into smaller ones. Or bring an entry into {LIST} first, with a pull request of its own.")
