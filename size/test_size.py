@@ -128,8 +128,8 @@ This is too big. Cut it into smaller ones. Or bring an entry into {size.LIST} fi
         self.assertEqual(re.findall(r"1 (\d\.bin)", named), [f"{number}.bin" for number in range(7)])
         self.commit({"0.bin": BINARY[:50], "1.bin": None, "2.bin": None, "new/2.bin": BINARY})  # shorter, deleted, moved
         self.expect(1)
-        self.commit({"9999.bin": b"\0" * 9999, "10000.bin": b"\0" * 10000, "größe:HEAD": b"\0" * 25000})
-        self.expect(6)
+        self.commit({name: b"\0" * size for name, size in {"a": 9999, "b": 10000, "c": 10001, "größe:HEAD": 20000}.items()})
+        self.assertEqual(re.findall(r"(\d) (?:a|b|c|größe:HEAD)\n", self.expect(6).partition("Binary")[2]), ["1", "1", "2", "2"])
 
     def test_a_binary_file_that_is_text_now(self):
         self.commit({"a": BINARY, "b": BINARY})

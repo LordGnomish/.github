@@ -150,7 +150,7 @@ def added_lines(base, head):
             [(_, added)] = changed_files(empty, empty, head, f":(top,literal){name}")
         if added == "-":
             binary.add(name)
-            added = 1 + int(git("cat-file", "-s", f"{head}:{name}")) // 10000
+            added = max(1, -(-int(git("cat-file", "-s", f"{head}:{name}")) // 10000))
         lines[name] = int(added)
     return lines, binary
 
