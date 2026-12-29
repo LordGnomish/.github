@@ -13,11 +13,15 @@ database for both. It only reads. The exceptions of a repository stand in its .g
     reason = "we never ask for the local time"
     last_day = 2027-02-15           # at most 60 days away
 
-An entry counts only if the base has the same hole. So a pull request cannot bring a hole and excuse it.
+An entry counts only for a hole that the base has too, in the same lock file, because its reason is about that place.
+So a pull request cannot bring a hole and excuse it, and before a lock file moves, its hole has to be repaired.
+A database that was last changed more than 7 days ago is red. Only the one for Swift changes seldom, so its age is just
+named. Whether a lock file fits its manifest is not looked at here: cargo --locked and npm ci do that.
 """
 
 import argparse
 import datetime
+import email.utils
 import hashlib
 import http.client
 import io
@@ -187,6 +191,9 @@ def get_database(kind, address, place):
         stop(f"The database for {kind} is cut off or broken: {error!r}")
     now, checksum = datetime.datetime.now(datetime.UTC), hashlib.sha256(content).hexdigest()
     print(f"Database for {kind}: fetched {now:%Y-%m-%d %H:%M:%S} UTC, last changed {changed}, SHA-256 {checksum}")
+    date = email.utils.parsedate_tz(changed)
+    if kind != "SwiftURL" and (not date or now.timestamp() - email.utils.mktime_tz(date) > 7 * 24 * 60 * 60):
+        stop(f"The database for {kind} was last changed more than 7 days ago, or it does not say when")
 
 
 def copy_locks(commit, place):
@@ -253,10 +260,11 @@ def mistake(entry, mine, before, today):
         return f"has a last day that is more than {MOST_DAYS} days away"
     if not mine:
         return "is for a hole that is not there. Delete it"
+    old = {(hole.library, hole.lock, number) for hole in before for number in hole.numbers}
+    if new := sorted({str(hole.lock) for hole in mine if not any((hole.library, hole.lock, number) in old for number in hole.numbers)}):
+        return f"is for a hole that the base does not have in {', '.join(new)}. No entry excuses it there. For a move: repair the hole first, then move the file"
     if set(map(str, entry["versions"])) != (versions := {hole.version for hole in mine}):
         return f"has to name the versions that have this hole now: {', '.join(sorted(versions))}"
-    if not any(old.library == hole.library and set(old.numbers) & set(hole.numbers) for old in before for hole in mine):
-        return "is for a hole that the base does not have. A pull request cannot bring a hole and excuse it"
     return None
 
 

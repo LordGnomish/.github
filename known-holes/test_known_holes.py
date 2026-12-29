@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -36,17 +37,12 @@ def advisory(number, name="holey", kind="crates.io", end=("fixed", "2.0.0"), ver
 
 
 ADVISORIES = {kind: [advisory("TEST-1", name, kind)] for kind, name in NAMES.items()}
-ADVISORIES["crates.io"] += [
-    advisory("TEST-0", withdrawn="2026-01-01T00:00:00Z"),
-    advisory("TEST-2", "tired", mark="unmaintained", summary="Nobody is there", aliases=["COPY-2"]),
-    advisory("COPY-2", "tired", summary="Nobody is there"),
-    advisory("TEST-3", "tired-and-holey", mark="unmaintained", summary="Nobody is there", aliases=["COPY-3"]),
-    advisory("COPY-3", "tired-and-holey", summary="Anybody can come in"),
-    advisory("TEST-4", "renamed", versions=["1.0.0"]),
-    advisory("COPY-4", "renamed", versions=["1.1.0"], aliases=["CVE-4"]),
-    advisory("TEST-5", versions=["1.2.0"]),
-    advisory("TEST-6", end=("last_affected", "0.9.0")),
-]
+RUST, NOBODY = ADVISORIES["crates.io"], {"mark": "unmaintained", "summary": "Nobody is there"}
+RUST += [advisory("TEST-0", withdrawn="2026-01-01T00:00:00Z"), advisory("TEST-5", versions=["1.2.0"]), advisory("TEST-6", end=("last_affected", "0.9.0"))]
+RUST += [advisory("TEST-2", "tired", aliases=["COPY-2"], **NOBODY), advisory("COPY-2", "tired", summary="Nobody is there")]
+RUST += [advisory("TEST-3", "tired-and-holey", aliases=["COPY-3"], **NOBODY), advisory("COPY-3", "tired-and-holey", summary="Anybody can come in")]
+RUST += [advisory("TEST-4", "renamed", versions=["1.0.0"]), advisory("COPY-4", "renamed", versions=["1.1.0"], aliases=["CVE-4"])]
+RUST += [advisory("TEST-7", "holey-too", aliases=["CVE-1"])]
 
 
 def setUpModule():
@@ -73,6 +69,7 @@ GREEN = []  # no reason to be red
 HOLE, REPAIRED = {"Cargo.lock": crate("1.0.0")}, {"Cargo.lock": crate("2.0.0")}
 GO = "module example.com/ours\ngo {}\nrequire example.com/{} v1.0.0\n"
 NPM = json.dumps({"lockfileVersion": 3, "packages": {"node_modules/holey": {"version": "1.0.0"}}})
+ALL = HOLE | {"package-lock.json": NPM, "go.mod": GO.format("1.22", "holey"), "Package.resolved": pins(), "requirements.txt": "holey==1.0.0"}
 GOOD = {"number": "TEST-1", "kind": "crates.io", "name": "holey", "versions": ["1.0.0"], "needed_by": "our door"}
 GOOD |= {"reason": "nobody comes this way", "last_day": TODAY + datetime.timedelta(days=60)}
 
@@ -88,7 +85,7 @@ def entries(*changes):
 
 class Holes(unittest.TestCase):
     def expect(self, reasons, main, change=None, scanner=f"file://{PLACE}/osv-scanner", database=f"file://{PLACE}/database"):
-        """Main with these files, or a pull request that changes some of them, is red for exactly these reasons, in this order."""
+        """Main with these files, or a pull request that changes some or takes them away, is red for exactly these reasons, in this order."""
         with tempfile.TemporaryDirectory(dir=PLACE) as place:
 
             def git(*words):
@@ -97,7 +94,7 @@ class Holes(unittest.TestCase):
             def commit(files):
                 for path, text in files.items():
                     Path(place, path).parent.mkdir(parents=True, exist_ok=True)
-                    Path(place, path).write_text(text)
+                    Path(place, path).unlink() if text is None else Path(place, path).write_text(text)
                 git("add", "--all")
                 git("commit", "--allow-empty", "--message=Something")
 
@@ -120,25 +117,19 @@ class Holes(unittest.TestCase):
         return done.stdout
 
     def test_a_known_hole(self):
-        locks = {
-            "Cargo.lock": crate("1.0.0"),
-            "web/package-lock.json": NPM,
-            "npm-shrinkwrap.json": NPM,
-            "go.mod": GO.format("1.22", "holey"),
-            "old/go.mod": GO.format("1.16", "fine"),
-            "Package.resolved": pins(),
-            "old/Package.resolved": json.dumps({"object": {"pins": [{"repositoryURL": "http://example.com/ours/holey", "state": {"version": "1.0.0"}}]}}),
-            "ssh/Package.resolved": pins(address="git@example.com:ours/holey.git"),
-            "ssh/too/Package.resolved": pins(address="ssh://git@www.example.com/ours/holey/"),
-            "requirements-all.txt": "Holey[more] == 1.0.0 ; python_version > '3'  # because",
-            "requirements/test.txt": "# why \\\r\nholey==1.0.0 \\\r\n  --hash=sha256:0",
-        }
+        locks = HOLE | {"web/package-lock.json": NPM, "npm-shrinkwrap.json": NPM, "go.mod": GO.format("1.22", "holey"), "old/go.mod": GO.format("1.16", "fine")}
+        locks |= {"Package.resolved": pins(), "ssh/Package.resolved": pins(address="git@example.com:ours/holey.git")}
+        locks["ssh/too/Package.resolved"] = pins(address="ssh://git@www.example.com/ours/holey/")
+        locks["old/Package.resolved"] = json.dumps({"object": {"pins": [{"repositoryURL": "http://example.com/ours/holey", "state": {"version": "1.0.0"}}]}})
+        locks["requirements-all.txt"] = "Holey[more] == 1.0.0 ; python_version > '3'  # because"
+        locks["requirements/test.txt"] = "# why \\\r\nholey==1.0.0 \\\r\n  --hash=sha256:0"
         reasons = [f"holey 1.0.0 in {path} has a known hole: CVE-1, TEST-1" for path in sorted(locks)]
         self.expect(reasons, locks | {"old/go.sum": "example.com/holey v1.0.0 h1:0\n"})
 
     def test_a_hole_that_comes_with_its_entry(self):
         self.expect(["the base does not have", "has a known hole"], REPAIRED, HOLE | entries())
-        self.expect(["the base does not have", "crates.io holey 1.0.0", "npm holey 1.0.0"], {"package-lock.json": NPM}, HOLE | entries())
+        too = {"Cargo.lock": crate("1.0.0") + crate("1.0.0", "holey-too")} | entries({"number": "CVE-1"}, {"number": "CVE-1", "name": "holey-too"})
+        self.expect(["CVE-1 for crates.io holey-too is for a hole that the base", "holey-too 1.0.0 in Cargo.lock has a known hole"], HOLE, too)
 
     def test_an_entry_without_a_hole_in_the_base(self):
         self.expect(["is not there"], REPAIRED, entries())
@@ -159,17 +150,25 @@ class Holes(unittest.TestCase):
     def test_an_entry_for_a_hole_that_is_gone(self):
         self.expect(["Delete it"], HOLE | entries(), REPAIRED)
         self.expect(["Delete it"], REPAIRED | entries())
+        self.expect(GREEN, HOLE | {"other/Cargo.lock": crate("1.0.0")} | entries(), REPAIRED)  # it is still in the other place
 
     def test_a_new_advisory(self):
         self.expect(["has a known hole"], HOLE, {"README.md": "Something else"})
         self.expect(GREEN, HOLE, REPAIRED)
-        holes = HOLE | {"package-lock.json": NPM, "go.mod": GO.format("1.22", "holey"), "Package.resolved": pins(), "requirements.txt": "holey==1.0.0"}
-        self.expect(GREEN, holes, entries(*({"kind": kind.removesuffix("URL"), "name": name} for kind, name in NAMES.items())))
+        self.expect(GREEN, ALL, entries(*({"kind": kind.removesuffix("URL"), "name": name} for kind, name in NAMES.items())))
 
     def test_a_library_in_another_version(self):
         self.expect(["now: 1.1.0", "has a known hole"], HOLE | entries(), {"Cargo.lock": crate("1.1.0")})
         self.expect(GREEN, HOLE | entries(), {"Cargo.lock": crate("1.1.0")} | entries({"versions": ["1.1.0"]}))
-        self.expect(GREEN, HOLE | entries(), {"other/Cargo.lock": crate("1.1.0")} | entries({"versions": ["1.1.0", "1.0.0"]}))
+        self.expect(GREEN, HOLE | entries(), {"Cargo.lock": crate("1.1.0") + crate("1.0.0")} | entries({"versions": ["1.1.0", "1.0.0"]}))
+
+    def test_a_hole_in_another_place(self):
+        place = "that the base does not have in other/Cargo.lock. No entry excuses it there. For a move: repair the hole first, then move the file"
+        other, both = {"other/Cargo.lock": crate("1.0.0")}, entries({"versions": ["1.1.0", "1.0.0"]})
+        for change in other, {"other/Cargo.lock": crate("1.1.0")} | both:  # a second program
+            self.expect([place, " in Cargo.lock has a known hole", " in other/Cargo.lock has a known hole"], HOLE | entries(), change)
+        for first in None, crate("2.0.0"):  # the file was only moved, or the first program is repaired
+            self.expect([place, " in other/Cargo.lock has a known hole"], HOLE | entries(), other | {"Cargo.lock": first})
 
     def test_another_number_for_the_same_hole(self):
         self.expect(GREEN, HOLE, entries({"number": "CVE-1", "name": "Holey"}))
@@ -182,37 +181,23 @@ class Holes(unittest.TestCase):
         self.expect(["crates.io tired-and-holey 1.0.0 in Cargo.lock has a known hole"], {"Cargo.lock": crate("1.0.0", "tired-and-holey")})
 
     def test_a_manifest_and_its_lock_file(self):
-        manifests = {
-            "Cargo.toml": '[target."cfg(unix)".dependencies.fine]\ngit = "https://example.com/fine"',
-            "Package.swift": '.package(\n  url: "https://example.com/fine", from: "1.0.0")',
-            "own/Package.swift": '.package(id: "example.fine", from: "1.0.0")',
-            "Ours.xcodeproj/project.pbxproj": "isa = XCRemoteSwiftPackageReference;",
-        }
-        for table in "dependencies", "dev-dependencies", "build-dependencies", "workspace.dependencies":
-            manifests[f"{table}/Cargo.toml"] = f'[{table}]\nfine = "1"'
+        swift, xcode = '.package(url: "https://example.com/fine", from: "1.0.0")', "isa = XCRemoteSwiftPackageReference;"
+        manifests = {"Package.swift": swift.replace("(", "(\n  "), "own/Package.swift": '.package(id: "example.fine", from: "1.0.0")'}
+        manifests |= {"Ours.xcodeproj/project.pbxproj": xcode, "Cargo.toml": '[target."cfg(unix)".dependencies.fine]\ngit = "https://example.com/fine"'}
+        manifests |= {f"{kind}dependencies/Cargo.toml": f'[{kind}dependencies]\nfine = "1"' for kind in ("", "dev-", "build-", "workspace.")}
         for table in "dependencies", "devDependencies", "optionalDependencies", "peerDependencies":
             manifests[f"{table}/package.json"] = json.dumps({table: {"fine": ""}})
         for table in "project.dependencies", "project.optional-dependencies.all", "dependency-groups.all", "build-system.requires":
             manifests[f"{table}/pyproject.toml"] = f'{table} = ["path"]'
         others = {"Cargo.lock": "", "a/Cargo.lock": crate("2.0.0"), "go.mod": GO.format("1.22", "fine")}  # empty, elsewhere, of another kind
         self.expect([f"RED: {path} names a library" for path in sorted(manifests)], manifests | others)
-        xcode = "xcworkspace/xcshareddata/swiftpm/Package.resolved"
-        files = {
-            "a strange name \udcff": "",
-            "Cargo.toml": '[package]\nname = "ours"\n[dependencies]\nown = { path = "own" }\n[features]\nfine = []',
-            "package.json": '{"scripts": {"dependencies": "ls"}, "dependencies": {}}',
-            "Package.swift": '// .package(url: "https://example.com/fine")\n.package(name: "own", path: "../own")',
-            "pyproject.toml": "[tool.any]",
-            "rust/Cargo.lock": crate("2.0.0"),
-            "rust/a/b/Cargo.toml": "[dependencies]\nfine.workspace = true",
-            "ios/Ours.xcodeproj/project.pbxproj": "isa = XCRemoteSwiftPackageReference;",
-            "ios/Own/Package.swift": '.package(url: "https://example.com/fine", from: "1.0.0")',
-            f"ios/Ours.xcodeproj/project.{xcode}": pins("2.0.0"),
-            "mac/Own/Package.swift": '.package(url: "https://example.com/fine", from: "1.0.0")',
-            f"mac/Ours.{xcode}": pins("2.0.0"),
-            "python/pyproject.toml": 'build-system.requires = ["fine"]',
-            "python/requirements/all.txt": "fine==1",
-        }
+        files = {"a strange name \udcff": "", "pyproject.toml": "[tool.any]", "package.json": '{"scripts": {"dependencies": "ls"}, "dependencies": {}}'}
+        files["Cargo.toml"] = '[package]\nname = "ours"\n[dependencies]\nown = { path = "own" }\n[features]\nfine = []'
+        files |= {"rust/Cargo.lock": crate("2.0.0"), "rust/a/b/Cargo.toml": "[dependencies]\nfine.workspace = true"}
+        files |= {"python/requirements/all.txt": "fine==1", "python/pyproject.toml": 'build-system.requires = ["fine"]'}
+        deep = "xcworkspace/xcshareddata/swiftpm/Package.resolved"
+        files |= {f"ios/Ours.xcodeproj/project.{deep}": pins("2.0.0"), "ios/Ours.xcodeproj/project.pbxproj": xcode, "ios/Own/Package.swift": swift}
+        files |= {f"mac/Ours.{deep}": pins("2.0.0"), "mac/Own/Package.swift": swift, "Package.swift": f'// {swift}\n.package(name: "own", path: "../own")'}
         self.expect(GREEN, files)
 
     def test_open_requirements(self):
@@ -233,9 +218,8 @@ class Holes(unittest.TestCase):
         self.expect(["is a/package-lock.json)"], HOLE | {"a/package-lock.json": json.dumps({"packages": git})})
         self.expect(["is a/Cargo.lock)"], HOLE | {"a/Cargo.lock": "[[package"})
         self.expect(GREEN, {"Cargo.lock": "[[package"}, REPAIRED)
-        self.expect(["package.json in HEAD"], {"package.json": "{"})
-        self.expect([".github/known-holes.toml in HEAD"], {".github/known-holes.toml": "[hole]\nnumber = 'TEST-1'"})
-        self.expect(["Package.resolved in HEAD"], {"Package.resolved": '{"version": 4}'})
+        for path, text in ("package.json", "{"), (".github/known-holes.toml", "[hole]\nnumber = 'TEST-1'"), ("Package.resolved", '{"version": 4}'):
+            self.expect([f"{path} in HEAD"], {path: text})
 
     def test_a_database_that_is_not_whole(self):
         def answer(server, content, length):
@@ -246,12 +230,22 @@ class Holes(unittest.TestCase):
         whole = (PLACE / "database/crates.io/all.zip").read_bytes()
         first = 30 + len("TEST-1.json")  # there its first file begins
         damaged, empty = whole[:first] + b"\xff" + whole[first + 1 :], b"PK\5\6" + bytes(18)
-        broken, missing = "The database for crates.io is ", "could not be fetched completely"
-        for content, lost, reason in (whole[:900], 0, broken), (damaged, 0, broken), (b"<html>", 0, broken), (empty, 0, broken), (whole, 1, missing):
+        missing, broken = "could not be fetched completely", [(text, 0, "database for crates.io is ") for text in (whole[:900], damaged, b"<html>", empty)]
+        for content, lost, reason in *broken, (whole, 1, missing), (whole, 0, "it does not say when"):
             with self.subTest(content=content[:50]), socket.create_server(("127.0.0.1", 0)) as server:
                 threading.Thread(target=answer, args=[server, content, len(content) + lost], daemon=True).start()
                 self.expect([reason], REPAIRED, database=f"http://127.0.0.1:{server.getsockname()[1]}")
         self.expect([missing], REPAIRED, database=f"file://{PLACE}/nothing-there")
+
+    def test_an_old_database(self):
+        shutil.copytree(PLACE / "database", PLACE / "old")
+        for old in None, *NAMES:
+            for kind in NAMES:
+                changed = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=7.01 if kind == old else 6.99)
+                os.utime(PLACE / "old" / kind / "all.zip", (0, changed.timestamp()))
+            with self.subTest(old=old):
+                red = [f"The database for {old} was last changed more than 7 days ago"] if old not in (None, "SwiftURL") else ["has a known hole"] * 5
+                self.expect(red, ALL, database=f"file://{PLACE}/old")
 
     def test_another_checksum(self):
         (PLACE / "other").write_text(f"#!/bin/sh\ntouch {PLACE}/started\n")
