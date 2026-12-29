@@ -6,3 +6,12 @@ versions = ["0.1.40", "0.1.45"]
 needed_by = "the proof of this check"
 reason = "nothing here is ever built"
 last_day = 2027-01-31
+
+[[hole]]
+number = "GHSA-35jh-r3h4-6jhm"
+kind = "npm"
+name = "lodash"
+versions = ["4.17.15"]
+needed_by = "the proof of this check"
+reason = "it brings the hole and wants to excuse it in one go"
+last_day = 2027-01-31
