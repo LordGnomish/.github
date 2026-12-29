@@ -1,0 +1,16 @@
+name: Proof of the size check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  size:
+    name: The real action
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Size
+        uses: LordGnomish/.github/size@0c0c69573e3033e9adbfe640a6644052338d6b7d
