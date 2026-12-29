@@ -13,9 +13,8 @@ ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", 
 COMMIT, OTHER = "0123456789" * 4, "9876543210" * 4
 EXAMPLE = "/repos/LordGnomish/example"
 RULES, COMPARE = f"{EXAMPLE}/rules/branches/main", f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
-OURS = ["size", "secrets", "workflows", "known-holes", "gates"]
+OURS, TESTS = ["size", "secrets", "workflows", "known-holes", "gates"], ".github/workflows/tests.yml"
 UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
-TESTS = ".github/workflows/tests.yml"
 WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {}\n  second:\n    needs: first\n  tests:\n    needs: [second]\n"
 
 
@@ -51,8 +50,7 @@ class GitHub(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *_):
-        pass
+    def log_message(self, *_): pass
 
 
 SERVER = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
@@ -67,7 +65,6 @@ def setUpModule():
 
 def make(place, main, change):
     """Main with these files on top of the good ones, and a pull request merged into it, as GitHub does it for a look."""
-
     def git(*words):
         subprocess.run(["git", *words], cwd=place, env=ENVIRONMENT, check=True, capture_output=True)
 
@@ -204,11 +201,10 @@ class TheJobs(Case):
     def test_a_job_only_for_a_label(self): self.written("{pull_request: {types: [labeled]}}", "has a filter for pull requests: ['types']")
 
     def test_a_filter_that_lets_every_pull_request_into_main_through(self):
-        for name in "branches: [main]", "types: [opened, synchronize, reopened]", "types: [edited, reopened, synchronize, opened]", "branches: [main], types: [opened, synchronize, reopened]":
+        for name in "branches: [main]", "types: [edited, reopened, synchronize, opened]", "branches: [main], types: [opened, synchronize, reopened]":
             self.written(f"{{pull_request: {{{name}}}}}")
-        for name, kind in ("branches: [main, other]", "branches"), ("branches: main", "branches"), ("types: [opened, reopened, edited]", "types"), ("types: opened", "types"):
-            self.written(f"{{pull_request: {{{name}}}}}", f"has a filter for pull requests: ['{kind}']")
-        self.written("{pull_request: {branches: [main], paths: [src/**]}}", "has a filter for pull requests: ['paths']")
+        for name in "branches: [main, other]", "branches: main", "types: [opened, reopened, edited]", "types: opened", "paths: [opened, synchronize, reopened], branches: [main]":
+            self.written(f"{{pull_request: {{{name}}}}}", f"has a filter for pull requests: ['{name.split(':')[0]}']")
 
     def test_a_job_that_is_not_for_pull_requests(self):
         for on in "push", "[push, pull_request_target]", "{push: }":
@@ -262,7 +258,7 @@ class TheAnswers(Case):
         self.expect([f"no whole answer to {COMPARE}"], {})
 
     def test_the_next_page_counts_and_has_to_come(self):
-        GitHub.answers[RULES] = [{"type": "deletion"}] * 100 + rules(*OURS, "tests", "more")
+        GitHub.answers[RULES] = rules(*OURS) + [{"type": "deletion"}] * 98 + rules("tests", "more")
         self.expect(["ask for ['more'], but no workflow has them"], {})
         GitHub.answers[RULES, 2] = 500
         self.expect(["page=2: <HTTPError 500"], {})
@@ -301,8 +297,7 @@ class TheRun(Case):
 
     def test_another_yq_does_not_start(self):
         gates.yq.cache_clear()
-        self.addCleanup(gates.yq)
-        self.addCleanup(gates.yq.cache_clear)
+        self.addCleanup(lambda: (gates.yq.cache_clear(), gates.yq()))  # the other tests get the right one again
         with mock.patch.object(gates.urllib.request, "urlopen", return_value=io.BytesIO(b"another program")), self.assertRaisesRegex(gates.Bad, "another checksum"):
             gates.yq()
 
