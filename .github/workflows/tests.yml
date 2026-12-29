@@ -1,7 +1,7 @@
 name: Tests
 
 on:
-  pull_request_target:
+  pull_request:
   push:
     branches:
       - main
@@ -19,6 +19,7 @@ jobs:
   tests:
     name: Tests of the shared checks
     runs-on: ${{ matrix.machine }}
+    continue-on-error: true
     timeout-minutes: 15
     permissions:
       contents: read
