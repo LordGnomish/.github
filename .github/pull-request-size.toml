@@ -1,0 +1,6 @@
+# Only this list on main counts. size/size.py says what may stand in it.
+
+[[pull_request]]
+number = 13
+limit = 650
+reason = "one check, and three points of its audit have made it 40 lines longer"
