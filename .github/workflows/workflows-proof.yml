@@ -16,4 +16,4 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: LordGnomish/.github/workflows@0fe9c9f38a9a3a3b4a8ccdb9f43459eb47f369fb
+      - uses: LordGnomish/.github/workflows@cursor/c16-3-workflows-check-ff28
