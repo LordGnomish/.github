@@ -1,9 +1,8 @@
 name: Workflows
 description: Red if a workflow of this repository is not right. workflows.py says what it looks at.
 
-# Give it a job of its own. The job needs contents read and the event pull_request.
-# The comparison with the trusted base only holds if this action comes from a commit that is already on main,
-# or from a checkout of that base, never from the candidate of the pull request.
+# The calling job sets GH_TOKEN to github.token in its env. The composite step inherits that env.
+# gh-actions-lock --verify needs the token. The run step of this action has no env of its own.
 runs:
   using: composite
   steps:
