@@ -13,4 +13,4 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Size
-        uses: LordGnomish/.github/size@0c0c69573e3033e9adbfe640a6644052338d6b7d
+        uses: LordGnomish/.github/size@142ad5263105ad47a39c42de4217645731944261
