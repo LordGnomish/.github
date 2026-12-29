@@ -1,6 +1,6 @@
 """Is gates.py red when it has to be? Each look makes a real repository. Only what GitHub answers is invented, by a small server."""
 
-import contextlib, http.server, io, json, os, re, subprocess, sys, tempfile, threading, unittest
+import contextlib, http.server, io, json, os, re, subprocess, sys, tempfile, threading, tomllib, unittest, urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -12,28 +12,42 @@ ENVIRONMENT |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto",
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
 COMMIT, OTHER = "0123456789" * 4, "9876543210" * 4
 EXAMPLE = "/repos/LordGnomish/example"
-COMPARE = f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
+RULES, COMPARE = f"{EXAMPLE}/rules/branches/main", f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
 OURS = ["size", "secrets", "workflows", "known-holes", "gates"]
 UBUNTU, HOME = "ubuntu-24.04", "[self-hosted, linux]"
+TESTS = ".github/workflows/tests.yml"
+WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {}\n  second:\n    needs: first\n  tests:\n    needs: [second]\n"
 
 
 def caller(machine=UBUNTU, commit=COMMIT):
     return (HERE / "caller.yml").read_text().replace("COMMIT", commit).replace("MACHINE", machine)
 
 
-GOOD = {gates.GATES: caller()}
+GOOD = {gates.GATES: caller(), TESTS: WORKFLOW}
+
+
+def rules(*names):
+    """What GitHub says about main. Only one kind of rule asks for jobs."""
+    checks = [{"context": name, "integration_id": 15368} for name in names]
+    return [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]
 
 
 class GitHub(http.server.BaseHTTPRequestHandler):
-    """It answers only to somebody with the token. A number is an error, and bytes go out as they are."""
+    """It answers in pages, and only to somebody with the token. A number is an error, and bytes go out as they are."""
 
     answers = {}
 
     def do_GET(self):
-        answer = self.answers.get(self.path, 404) if self.headers["Authorization"] == "Bearer invented" else 401
-        body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        path, _, query = self.path.partition("?")
+        words = dict(urllib.parse.parse_qsl(query))
+        page, size = int(words.get("page", 1)), min(int(words.get("per_page", 30)), 100)
+        answer = self.answers.get((path, page), self.answers.get(path, 404)) if self.headers["Authorization"] == "Bearer invented" else 401
+        part = answer[(page - 1) * size:page * size] if isinstance(answer, list) else answer
+        body = answer if isinstance(answer, bytes) else json.dumps(part).encode()
         self.send_response(answer if isinstance(answer, int) else 200)
         self.send_header("Content-Length", str(len(body) + body.endswith(b"~")))  # after a ~ the line breaks one byte too early
+        if isinstance(answer, list) and len(answer) > page * size:
+            self.send_header("Link", f'<{path}?page=1>; rel="first", <{path}?page={page + 1}>; rel="next"')
         self.end_headers()
         self.wfile.write(body)
 
@@ -48,6 +62,7 @@ def setUpModule():
     threading.Thread(target=SERVER.serve_forever, daemon=True).start()
     unittest.addModuleCleanup(SERVER.server_close)
     unittest.addModuleCleanup(SERVER.shutdown)
+    gates.yq()  # once for all tests, and with the settings of this computer
 
 
 def make(place, main, change):
@@ -73,7 +88,7 @@ def make(place, main, change):
 
 class Case(unittest.TestCase):
     def setUp(self):
-        GitHub.answers = {COMPARE: {"status": "ahead"}}
+        GitHub.answers = {COMPARE: {"status": "ahead"}, RULES: rules(*OURS, "tests")}
 
     def variables(self, place, change, private):
         """What GitHub sets for a run. If private is None, the event does not name the repository."""
@@ -126,7 +141,7 @@ class TheFile(Case):
 
     def test_gates_yml_with_other_ends_of_lines(self): self.expect(["Line 1 is"], {gates.GATES: caller().replace("\n", "\r\n")})
 
-    def test_gates_yml_is_gone(self): self.expect(["there is no .github/workflows/gates.yml"], {gates.GATES: None})
+    def test_gates_yml_is_gone(self): self.expect(["there is no .github/workflows/gates.yml", "but no workflow has them"], {gates.GATES: None})
 
     def test_another_commit_in_one_of_its_places(self):
         for name in OURS[0], OURS[-1]:
@@ -163,6 +178,98 @@ class TheFile(Case):
             self.expect(reasons, None, {gates.GATES: caller(machine)}, private=None)
 
 
+class TheJobs(Case):
+    def written(self, on, *reasons):
+        """The workflow with the job that main asks for begins like this."""
+        self.expect(reasons, {TESTS: WORKFLOW.replace("on:\n  push:\n  pull_request:", f"on: {on}")})
+
+    def test_a_job_of_gates_yml_that_github_does_not_ask_for(self):
+        for name in OURS[0], OURS[-1]:
+            GitHub.answers[RULES] = rules("tests", *(one for one in OURS if one != name))
+            self.expect([f"do not ask for ['{name}'], but {gates.GATES} has them"], {})
+
+    def test_a_job_with_a_filter_for_paths(self):
+        for name in "paths", "paths-ignore":
+            self.written(f"{{pull_request: {{{name}: [docs/**]}}}}", f"ask for 'tests' in '{TESTS}', but its workflow has a filter for pull requests: ['{name}']")
+
+    def test_a_job_only_for_another_branch(self):
+        for name in "branches: [other]", "branches-ignore: [main]":
+            self.written(f"{{pull_request: {{{name}}}}}", "has a filter")
+
+    def test_a_job_only_for_a_label(self): self.written("{pull_request: {types: [labeled]}}", "has a filter for pull requests: ['types']")
+
+    def test_a_filter_that_lets_all_through_is_a_filter_too(self):
+        for name in "branches: [main]", "types: [opened, synchronize, reopened]":
+            self.written(f"{{pull_request: {{{name}}}}}", "has a filter")
+
+    def test_a_job_that_is_not_for_pull_requests(self):
+        for on in "push", "[push, pull_request_target]", "{push: }":
+            self.written(on, "is not for pull requests")
+        for on in "pull_request", "[push, pull_request]", "{pull_request: {}}":
+            self.written(on)
+
+    def test_a_job_with_an_if(self):
+        for condition in "false", "always()", "":
+            self.expect(["but the job 'tests' has an if"], {TESTS: WORKFLOW.replace("tests:", f"tests:\n    if: {condition}")})
+
+    def test_a_job_that_waits_for_a_job_with_an_if(self):
+        self.expect(["but the job 'second' has an if"], {TESTS: WORKFLOW.replace("second:", "second:\n    if: false")})
+        self.expect(["but the job 'first' has an if"], {TESTS: WORKFLOW.replace("first: {}", "first: {if: false}")})
+        self.expect([], {TESTS: WORKFLOW + "  last:\n    needs: tests\n    if: always()\n"})  # nobody waits for this one
+
+    def test_a_job_that_no_workflow_has(self): self.expect(["ask for ['tests'], but no workflow has them"], {TESTS: WORKFLOW.replace("tests:", "other:")})
+
+    def test_a_second_job_with_the_same_name_has_to_run_too(self):
+        self.expect(["in '.github/workflows/more.yaml', but"], {".github/workflows/more.yaml": "on: push\njobs: {x: {name: tests}}\n"})
+
+    def test_what_github_calls_a_job(self):
+        matrix = {"strategy": {"matrix": {"box": ["a", "b"], "python": [3.12, True]}}}
+        for job, called in (
+            ({}, ["key"]), ({"name": "Tests"}, ["Tests"]), (matrix, ["key (a, 3.12)", "key (a, true)", "key (b, 3.12)", "key (b, true)"]),
+            ({"name": "Tests", "strategy": {"matrix": {"box": ["a"]}}}, ["Tests (a)"]), ({"name": "On ${{ matrix.box }}!"} | matrix, ["On a!", "On a!", "On b!", "On b!"]),
+            ({"strategy": {"matrix": "${{ fromJSON(x) }}"}}, []), ({"strategy": {"matrix": {"box": "${{ fromJSON(x) }}"}}}, []), ({"strategy": {"fail-fast": True}}, ["key"]),
+        ):
+            self.assertEqual(list(gates.names("key", job)), called)
+        GitHub.answers[RULES] = rules(*OURS, "Tests (a)", "Tests (b)")
+        for boxes, reasons in ("[a, b]", []), ("[a]", ["ask for ['Tests (b)'], but no workflow has them"]):
+            self.expect(reasons, {TESTS: WORKFLOW.replace("tests:", f"tests:\n    name: Tests\n    strategy: {{matrix: {{box: {boxes}}}}}")})
+
+    def test_a_workflow_that_cannot_be_read(self):
+        for text in "jobs: [", "", "a: 1", WORKFLOW + "---\n" + WORKFLOW, WORKFLOW.replace("first\n", "nobody\n"):
+            self.expect([f"'{TESTS}' is no workflow that can be read"], {TESTS: text})
+
+
+class TheAnswers(Case):
+    def test_github_answers_with_an_error(self):
+        for address, status in (COMPARE, 500), (RULES, 403), (RULES, 404):
+            GitHub.answers = {COMPARE: {"status": "ahead"}, RULES: rules(*OURS, "tests"), address: status}
+            self.expect([f"no whole answer to {address}"], {})
+
+    def test_github_answers_with_half_of_an_answer(self):
+        whole = json.dumps(rules(*OURS, "tests")).encode()
+        for half in whole[:-9], whole + b" ~", b"", b'{"message": "later"}', b"null", b'[{"type": "required_status_checks"}]':
+            GitHub.answers[RULES] = half
+            self.expect([f"no whole answer to {RULES}"], {})
+        GitHub.answers |= {RULES: rules(*OURS, "tests"), COMPARE: b"{}"}
+        self.expect([f"no whole answer to {COMPARE}"], {})
+
+    def test_the_next_page_counts_and_has_to_come(self):
+        GitHub.answers[RULES] = [{"type": "deletion"}] * 100 + rules(*OURS, "tests", "more")
+        self.expect(["ask for ['more'], but no workflow has them"], {})
+        GitHub.answers[RULES, 2] = 500
+        self.expect(["page=2: <HTTPError 500"], {})
+
+    def test_github_answers_with_no_rule(self):
+        for answer in [], rules():
+            GitHub.answers[RULES] = answer
+            self.expect([f"do not ask for {sorted(OURS)}"], {})
+
+    def test_a_question_without_the_token(self): self.expect(["HTTPError 401"] * 2, {}, GITHUB_TOKEN="")
+
+    def test_a_real_run_asks_only_github(self):
+        self.expect(["a real run asks only https://api.github.com, and not http://127.0.0.1"] * 2, {}, GITHUB_ACTIONS="true")
+
+
 class TheRun(Case):
     def test_the_action_in_github(self):
         action = (HERE / "action.yml").read_text()
@@ -183,10 +290,21 @@ class TheRun(Case):
         for change, variables in ({}, {"GITHUB_BASE_REF": "other"}), (None, {"GITHUB_REF": "refs/heads/other"}), (None, {"GITHUB_REF": "refs/tags/main"}):
             self.expect(["this is only for main and for a pull request into it"], change, **variables)
 
-    def test_github_gives_no_whole_answer(self):
-        for answer in 404, 500, b"{}", b'{"status": "ahead', b'{"status": "ahead"} ~':
-            GitHub.answers[COMPARE] = answer
-            self.expect([f"no whole answer to {COMPARE}"], {})
-        self.expect(["HTTPError 401"], {}, GITHUB_TOKEN="")
+    def test_another_yq_does_not_start(self):
+        gates.yq.cache_clear()
+        self.addCleanup(gates.yq)
+        self.addCleanup(gates.yq.cache_clear)
+        with mock.patch.object(gates.urllib.request, "urlopen", return_value=io.BytesIO(b"another program")), self.assertRaisesRegex(gates.Bad, "another checksum"):
+            gates.yq()
 
-    def test_a_real_run_asks_only_github(self): self.expect(["a real run asks only https://api.github.com"], {}, GITHUB_ACTIONS="true")
+    def test_caller_yml_calls_every_check_and_filters_nothing(self):
+        found = json.loads(subprocess.run([gates.yq(), "-o=json"], input=(HERE / "caller.yml").read_bytes(), capture_output=True, check=True).stdout)
+        self.assertEqual(found["on"], {"pull_request": None, "push": {"branches": ["main"]}, "schedule": [{"cron": "41 3 * * *"}]})
+        self.assertEqual((found["permissions"], list(found["jobs"])), ({"contents": "read"}, OURS))
+        self.assertEqual(sorted(OURS), sorted(tomllib.loads((HERE.parent / "checks.toml").read_text())["checks"]))  # a new check comes in here, too
+        for name, job in found["jobs"].items():
+            self.assertEqual((job["runs-on"], job["steps"][-1]["uses"], job.keys() - {"runs-on", "env", "steps"}), ("MACHINE", f"LordGnomish/.github/{name}@COMMIT", set()))
+        steps = {name: [step.get("if") or step.get("with") for step in job["steps"]] for name, job in found["jobs"].items()}
+        self.assertEqual(steps["size"], ["github.event_name == 'pull_request'"])
+        self.assertEqual(steps["secrets"], [{"persist-credentials": False, "fetch-depth": 0}, None])
+        self.assertEqual([found["jobs"][name]["env"] for name in ("workflows", "gates")], [{"GH_TOKEN": "${{ github.token }}"}, {"GITHUB_TOKEN": "${{ github.token }}"}])
