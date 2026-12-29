@@ -37,8 +37,7 @@ def git(*words):
 
 
 def fetch(url):
-    with urllib.request.urlopen(url, timeout=60) as response:
-        return response.read()
+    return urllib.request.urlopen(url, timeout=60).read()
 
 
 @functools.cache
@@ -98,17 +97,14 @@ def walk_uses(node):
 
 
 def is_public():
-    path = os.environ.get("GITHUB_EVENT_PATH")
-    repo = {}
+    path, repo = os.environ.get("GITHUB_EVENT_PATH"), {}
     if path and Path(path).is_file():
         try:
             repo = json.loads(Path(path).read_text()).get("repository") or {}
         except (OSError, json.JSONDecodeError):
             repo = {}
-    if "private" in repo:
-        return not repo["private"]
-    if repo.get("visibility"):
-        return repo["visibility"] != "private"
+    if "private" in repo or repo.get("visibility"):
+        return not repo["private"] if "private" in repo else repo["visibility"] != "private"
     if os.environ.get("GITHUB_ACTIONS") == "true":
         return True
     return os.environ.get("WORKFLOWS_PUBLIC", "public").lower() != "private"
@@ -134,12 +130,14 @@ def labels_of(job, runs):
 
 
 def runner_ok(job, public):
-    labels = labels_of(job, job.get("runs-on"))
+    runs, labels = job.get("runs-on"), labels_of(job, job.get("runs-on"))
     if not labels:
         return False
     if public:
         return all(label in HOSTED for label in labels)
-    return all(label == "self-hosted" or "self-hosted" in label for label in labels)
+    if isinstance(runs, str):
+        return all(label == "self-hosted" for label in labels) if MATRIX.fullmatch(runs.strip()) else runs == "self-hosted"
+    return isinstance(runs, list) and "self-hosted" in labels and not any(label in HOSTED or "${{" in label for label in labels)
 
 
 def write_counts(data, text):
@@ -160,19 +158,29 @@ def write_counts(data, text):
                 walk(child)
 
     walk(data)
-    reasons = sum(1 for line in text.splitlines() if WRITE_LINE.fullmatch(line))
+    reasons, depth = 0, None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip(" "))
+        depth = None if depth is not None and line.strip() and indent <= depth else depth
+        depth = indent if re.match(r"^\s*permissions:\s*(#.*)?$", line) else depth
+        reasons += depth is not None and bool(WRITE_LINE.fullmatch(line))
     return writes, reasons, write_all
+
+
+def clean_tree(root):
+    place, skip = Path(tempfile.mkdtemp(prefix="workflows-tree-")), Path(root) / ".github" / "actionlint.yaml"
+    for path in Path(root).rglob("*"):
+        if ".git" in path.relative_to(root).parts or path == skip or path.is_symlink() or not path.is_file():
+            continue
+        (place / path.relative_to(root)).parent.mkdir(parents=True, exist_ok=True)
+        (place / path.relative_to(root)).write_bytes(path.read_bytes())
+    return place
 
 
 def findings_from_tools(root, files):
     found, names = [], {path.name: str(path.relative_to(root)) for path in files}
-    place = Path(tempfile.mkdtemp(prefix="workflows-yaml-"))
-    copies = []
-    for path in files:
-        copy = place / path.name
-        copy.write_text(path.read_text())
-        copies.append(str(copy))
-    done = run(tool("actionlint")[0], "-shellcheck=", "-pyflakes=", "-format", "{{json .}}", *copies, cwd=place)
+    tree = clean_tree(root)
+    done = run(tool("actionlint")[0], "-shellcheck=", "-pyflakes=", "-format", "{{json .}}", *[str(path.relative_to(root)) for path in files], cwd=tree)
     if done.returncode not in (0, 1) or (done.returncode and not done.stdout.strip()):
         raise Bad((done.stderr or "a workflow cannot be read").strip().splitlines()[0])
     for error in json.loads(done.stdout or "[]"):
@@ -186,11 +194,7 @@ def findings_from_tools(root, files):
     if done.returncode in (1, 2, 3) or (done.returncode and "[" not in done.stdout):
         raise Bad((done.stderr or "a workflow cannot be read").strip().splitlines()[-1])
     for error in json.loads(done.stdout[done.stdout.find("["):] or "[]"):
-        path = ""
-        try:
-            path = error["locations"][0]["symbolic"]["key"]["Local"]["verbatim_path"]
-        except (KeyError, IndexError, TypeError):
-            path = ""
+        path = (((error.get("locations") or [{}])[0].get("symbolic") or {}).get("key") or {}).get("Local", {}).get("verbatim_path", "")
         found.append(("zizmor", names.get(Path(path).name, path), error.get("ident", ""), error.get("desc", "")))
     return found
 
@@ -205,25 +209,22 @@ def check_lock(root):
     if not token:
         raise Bad("gh-actions-lock --verify needs GH_TOKEN. Set GH_TOKEN to github.token in the calling job.")
     done = run(tool("actions-lock")[0], "--verify", "--json", cwd=root, env={**os.environ, "GH_TOKEN": token})
-    if done.returncode == 2 or not done.stdout.strip():
-        raise Bad("the lock cannot be read")
     try:
-        report = json.loads(done.stdout)
-    except json.JSONDecodeError as error:
-        raise Bad("the lock cannot be read") from error
+        report = json.loads(done.stdout) if done.returncode != 2 and done.stdout.strip() else None
+    except json.JSONDecodeError:
+        report = None
+    if not isinstance(report, dict):
+        raise Bad("the lock cannot be read")
     if not report.get("valid"):
         raise Bad("the lock does not fit, or a workflow stands outside of it")
 
 
 def read_toml(commit, name):
-    if commit:
-        if not git("ls-tree", "--full-tree", commit, name):
-            return {}
-        text = git("cat-file", "blob", f"{commit}:{name}")
-    elif Path(name).is_file():
-        text = Path(name).read_text()
-    else:
+    if commit and not git("ls-tree", "--full-tree", commit, name):
         return {}
+    if not commit and not Path(name).is_file():
+        return {}
+    text = git("cat-file", "blob", f"{commit}:{name}") if commit else Path(name).read_text()
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
@@ -240,32 +241,31 @@ def exceptions(today):
         if not isinstance(entry, dict) or set(entry) != {"id", "reason", "until"} or not all(isinstance(entry[k], str) and entry[k].strip() for k in entry):
             raise Bad("an exception needs id, reason and until")
         last = datetime.date.fromisoformat(entry["until"])
-        if last < today:
-            raise Bad(f"an exception is expired: {entry['id']}")
-        if last > today + datetime.timedelta(days=60):
-            raise Bad(f"an exception is stale: {entry['id']}")
+        if last < today or last > today + datetime.timedelta(days=60):
+            raise Bad(f"an exception is {'expired' if last < today else 'stale'}: {entry['id']}")
         allowed.append(entry["id"])
     return allowed
 
 
 def snapshot(commit):
     place = Path(tempfile.mkdtemp(prefix="workflows-base-"))
-    for name in git("ls-tree", "-r", "--name-only", commit, ".github").splitlines():
+    for name in git("ls-tree", "-r", "--name-only", commit).splitlines():
         target = place / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(git("cat-file", "blob", f"{commit}:{name}"))
+        blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{name}"], capture_output=True, check=False)
+        if blob.returncode:
+            raise Bad("the base cannot be read")
+        target.write_bytes(blob.stdout)
     subprocess.run(["git", "init", "-q"], cwd=place, check=False, capture_output=True)
     return place
 
 
 def job_names(job_id, job):
     name = job.get("name") if isinstance(job.get("name"), str) else job_id
-    if isinstance(name, str) and "${{" in name:
-        values = matrix_values(job, name)
-        if values is None:
-            raise Bad("a check name with an expression that is not a matrix list")
-        return values
-    return [name]
+    values = matrix_values(job, name) if isinstance(name, str) and "${{" in name else [name]
+    if values is None:
+        raise Bad("a check name with an expression that is not a matrix list")
+    return values
 
 
 def collect(root):
@@ -273,7 +273,6 @@ def collect(root):
     trees = {path: load_yaml(path) for path in files}
     check_lock(root)
     problems, names, public = findings_from_tools(root, files), {}, is_public()
-    problems = [item for item in problems if item[2] != "self-repository"]
     for path, data in trees.items():
         if any(not isinstance(uses, str) for uses in walk_uses(data)):
             raise Bad("uses is not a string")
@@ -317,10 +316,8 @@ def look(base, head):
             base_count[item] -= 1
             used.append(item)
     rest = [item for item, count in remain.items() for _ in range(count)]
-    print(f"Looked at {len(files)} workflow files")
-    print(f"actionlint {tool('actionlint')[1]}, zizmor {tool('zizmor')[1]}, yq {tool('yq')[1]}, actions-lock {tool('actions-lock')[1]}")
-    print(f"Entries of the list that were used: {len(used)}")
-    print(*[f"used: {item}" for item in used], *rest, sep="\n")
+    print(f"Looked at {len(files)} workflow files\nactionlint {tool('actionlint')[1]}, zizmor {tool('zizmor')[1]}, yq {tool('yq')[1]}, actions-lock {tool('actions-lock')[1]}")
+    print(f"Entries of the list that were used: {len(used)}", *[f"used: {item}" for item in used], *rest, sep="\n")
     return bool(rest)
 
 
