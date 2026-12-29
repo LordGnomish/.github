@@ -203,9 +203,12 @@ class TheJobs(Case):
 
     def test_a_job_only_for_a_label(self): self.written("{pull_request: {types: [labeled]}}", "has a filter for pull requests: ['types']")
 
-    def test_a_filter_that_lets_all_through_is_a_filter_too(self):
-        for name in "branches: [main]", "types: [opened, synchronize, reopened]":
-            self.written(f"{{pull_request: {{{name}}}}}", "has a filter")
+    def test_a_filter_that_lets_every_pull_request_into_main_through(self):
+        for name in "branches: [main]", "types: [opened, synchronize, reopened]", "types: [edited, reopened, synchronize, opened]", "branches: [main], types: [opened, synchronize, reopened]":
+            self.written(f"{{pull_request: {{{name}}}}}")
+        for name, kind in ("branches: [main, other]", "branches"), ("branches: main", "branches"), ("types: [opened, reopened, edited]", "types"), ("types: opened", "types"):
+            self.written(f"{{pull_request: {{{name}}}}}", f"has a filter for pull requests: ['{kind}']")
+        self.written("{pull_request: {branches: [main], paths: [src/**]}}", "has a filter for pull requests: ['paths']")
 
     def test_a_job_that_is_not_for_pull_requests(self):
         for on in "push", "[push, pull_request_target]", "{push: }":
@@ -306,7 +309,7 @@ class TheRun(Case):
     def test_caller_yml_calls_every_check_and_filters_nothing(self):
         found = json.loads(subprocess.run([gates.yq(), "-o=json"], input=(HERE / "caller.yml").read_bytes(), capture_output=True, check=True).stdout)
         self.assertEqual(re.findall(r"uses: (?!LordGnomish/\.github/[a-z-]+@COMMIT\n|[\w/-]+@[0-9a-f]{40} # v).*", (HERE / "caller.yml").read_text()), [])
-        self.assertEqual(found["on"], {"pull_request": None, "push": {"branches": ["main"]}, "schedule": [{"cron": "41 3 * * *"}]})
+        self.assertEqual(found["on"], {"pull_request": {"types": ["opened", "synchronize", "reopened", "edited"]}, "push": {"branches": ["main"]}, "schedule": [{"cron": "41 3 * * *"}]})
         self.assertEqual((found["permissions"], list(found["jobs"])), ({"contents": "read"}, OURS))
         self.assertEqual(sorted(OURS), sorted(tomllib.loads((HERE.parent / "checks.toml").read_text())["checks"]))  # a new check comes in here, too
         for name, job in found["jobs"].items():

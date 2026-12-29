@@ -5,12 +5,13 @@
    with, and main of the shared repository has to have it. MACHINE stands for ubuntu-24.04, and in a private repository
    for one list like [self-hosted, linux].
 2. The rules of main do not ask for a job of gates.yml, or they ask for a job that does not run for every pull request.
-   Its workflow may have no filter for pull requests, whatever the filter says. The job may have no if, and no job that
-   it waits for may have one. A job inside of a called workflow, or one that gets its name from include or exclude in a
-   matrix, is not found here, so main cannot ask for it.
+   Its workflow may have no filter for pull requests but these two: branches with main alone, and types with at least
+   the three that GitHub takes by itself. The job may have no if, and no job that it waits for may have one. A job
+   inside of a called workflow, or one that gets its name from include or exclude in a matrix, is not found here, so
+   main cannot ask for it.
 
-A pull request into another branch is red, because its result would still count when somebody turns it to main. After
-that, close it and open it again.
+A pull request into another branch is red, because its result would still count when somebody turns it to main. When that
+happens, GitHub starts the workflow once more, because caller.yml has the type edited.
 """
 
 import functools, hashlib, http.client, itertools, json, os, re, subprocess, sys, tempfile, urllib.request
@@ -129,14 +130,22 @@ def names(key, job):
             yield f"{name} ({', '.join(values.values())})" if values else name
 
 
+def filters(given):
+    """What may keep the workflow away from a pull request into main."""
+    for name, value in (given or {}).items():
+        takes_all = isinstance(value, list) and {"opened", "synchronize", "reopened"} <= set(value)
+        if not (name == "types" and takes_all or name == "branches" and value == ["main"]):
+            yield name
+
+
 def reasons(workflow, key):
     """Why a job does not run for every pull request."""
     on, waiting, seen = workflow["on"], [key], set()
     events = on if isinstance(on, dict) else dict.fromkeys([on] if isinstance(on, str) else on)
     if "pull_request" not in events:
         yield "its workflow is not for pull requests"
-    elif events["pull_request"]:
-        yield f"its workflow has a filter for pull requests: {list(events['pull_request'])}"
+    elif found := list(filters(events["pull_request"])):
+        yield f"its workflow has a filter for pull requests: {found}"
     while waiting:
         if (one := waiting.pop()) not in seen:
             seen.add(one)
