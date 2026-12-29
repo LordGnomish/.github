@@ -197,7 +197,8 @@ def get_database(kind, address, place):
     now, checksum = datetime.datetime.now(datetime.UTC), hashlib.sha256(content).hexdigest()
     print(f"Database for {kind}: fetched {now:%Y-%m-%d %H:%M:%S} UTC, last changed {changed}, SHA-256 {checksum}")
     date = email.utils.parsedate_tz(changed)
-    if kind != "SwiftURL" and not (date and 0 <= now.timestamp() - email.utils.mktime_tz(date) <= 7 * 24 * 60 * 60):
+    # Five minutes, because the clock of a machine may be a little late, and a database is often only seconds old.
+    if kind != "SwiftURL" and not (date and -5 * 60 <= now.timestamp() - email.utils.mktime_tz(date) <= 7 * 24 * 60 * 60):
         stop(f"The database for {kind} does not say that it was changed in the last 7 days")
 
 
