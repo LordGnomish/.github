@@ -92,7 +92,7 @@ class ARedOne(unittest.TestCase):
     def test_a_test_counts_only_if_it_ran_and_passed(self):
         self.all_red(
             {
-                "it does not pass": ("do not pass", {"a/test_a.py": TEST.replace("True)", "False)")}),
+                "it does not pass": ("test_a.T.test_a\nTraceback", {"a/test_a.py": TEST.replace("True)", "False)")}),
                 "it was left out": ("left out", {"a/test_a.py": TEST.replace("    def", "    @unittest.skip('later')\n    def")}),
                 "it is expected to fail": ("expected to fail", {"a/test_a.py": TEST.replace("    def", "    @unittest.expectedFailure\n    def").replace("True)", "False)")}),
                 "it was expected to fail": ("expected to fail", {"a/test_a.py": TEST.replace("    def", "    @unittest.expectedFailure\n    def")}),

@@ -54,6 +54,8 @@ class Report(unittest.TestResult):
 result = Report()
 unittest.TestLoader().discover(".", pattern="test_*.py").run(result)
 kinds = ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses")
+for test, why in result.failures + result.errors:
+    print(test.id(), why, sep="\n", file=sys.stderr)
 with open(sys.argv[1], "w") as out:
     json.dump({"ran": result.ran} | {kind: len(getattr(result, kind)) for kind in kinds}, out)
 """
@@ -133,7 +135,8 @@ def ran_tests(folder):
     with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False) as handle:
         path = Path(handle.name)
     try:
-        done = subprocess.run([sys.executable, "-I", "-B", "-c", RUNNER, str(path)], cwd=folder, capture_output=True, text=True, check=False)
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", RUNNER, str(path)], cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
+        print(done.stderr, end="", file=sys.stderr)
         if done.returncode:
             raise Bad("its tests do not pass")
         try:
