@@ -28,8 +28,8 @@ class TheCheck(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.repo = Path(folder.name, "repo")
-        self.repo.mkdir()
+        self.repo = Path(folder.name, ".github", "repo")
+        self.repo.mkdir(parents=True)
         self.git("init", "-q", "-b", "main")
         self.commit({YML: GOOD, "README.md": "ok\n"})
         self.lock()
@@ -87,42 +87,32 @@ class TheCheck(unittest.TestCase):
         self.assertEqual(code, 0, said)
         return said
 
-    def test_a_good_workflow_is_green(self):
-        self.assertIn("Looked at 1 workflow files", self.green())
+    def test_a_good_workflow_is_green(self): self.assertIn("Looked at 1 workflow files", self.green())
 
-    def test_no_lock_is_red(self):
-        self.red("gh actions-lock", {".github/workflows/actions.lock": None})
+    def test_no_lock_is_red(self): self.red("gh actions-lock", {".github/workflows/actions.lock": None})
 
-    def test_a_missing_token_is_red(self):
-        self.assertIn("GH_TOKEN", self.run_check("HEAD^1", "HEAD", GH_TOKEN="", GITHUB_TOKEN="")[1])
+    def test_a_missing_token_is_red(self): self.assertIn("GH_TOKEN", self.run_check("HEAD^1", "HEAD", GH_TOKEN="", GITHUB_TOKEN="")[1])
 
-    def test_a_workflow_without_permissions(self):
-        self.red("without permissions", self.change(GOOD.replace("permissions:\n  contents: read\njobs:", "jobs:")))
+    def test_a_workflow_without_permissions(self): self.red("without permissions", self.change(GOOD.replace("permissions:\n  contents: read\njobs:", "jobs:")))
 
     def test_write_in_a_flow_mapping_is_red(self):
         self.red("without a word why", self.change(GOOD.replace("permissions:\n  contents: read\njobs:", "permissions: {contents: write}\njobs:")))
 
-    def test_quoted_write_is_red(self):
-        self.red("without a word why", self.change(GOOD.replace("contents: read", 'contents: "write"', 1)))
+    def test_quoted_write_is_red(self): self.red("without a word why", self.change(GOOD.replace("contents: read", 'contents: "write"', 1)))
 
-    def test_write_with_an_empty_comment_is_red(self):
-        self.red("without a word why", self.change(GOOD.replace("contents: read", "contents: write #", 1)))
+    def test_write_with_an_empty_comment_is_red(self): self.red("without a word why", self.change(GOOD.replace("contents: read", "contents: write #", 1)))
 
-    def test_write_all_is_red(self):
-        self.red("without a word why", self.change(GOOD.replace("permissions:\n  contents: read\njobs:", "permissions: write-all\njobs:")))
+    def test_write_all_is_red(self): self.red("without a word why", self.change(GOOD.replace("permissions:\n  contents: read\njobs:", "permissions: write-all\njobs:")))
 
     def test_a_decoy_write_reason_outside_permissions_is_red(self):
         decoy = GOOD.replace("permissions:\n  contents: read\njobs:", "permissions:\n  contents: write\njobs:")
         self.red("without a word why", self.change(decoy.replace("      - run: python3 -I -B tests.py\n", "      - run: |\n          contents: write # decoy reason here\n")))
 
-    def test_a_title_of_a_pull_request_inside_of_a_script(self):
-        self.red("template-injection", self.change(INJECT))
+    def test_a_title_of_a_pull_request_inside_of_a_script(self): self.red("template-injection", self.change(INJECT))
 
-    def test_a_public_repository_with_self_hosted(self):
-        self.red("runner", self.change(GOOD.replace("ubuntu-24.04", "self-hosted")))
+    def test_a_public_repository_with_self_hosted(self): self.red("runner", self.change(GOOD.replace("ubuntu-24.04", "self-hosted")))
 
-    def test_ubuntu_home_is_red(self):
-        self.red("runner", self.change(GOOD.replace("ubuntu-24.04", "ubuntu-home")))
+    def test_ubuntu_home_is_red(self): self.red("runner", self.change(GOOD.replace("ubuntu-24.04", "ubuntu-home")))
 
     def test_self_hosted_via_matrix_include_is_red(self):
         runs = "    runs-on: ${{ matrix.machine }}\n    strategy:\n      matrix:\n        machine: [ubuntu-24.04]\n        include:\n          - machine: self-hosted\n"
@@ -131,8 +121,7 @@ class TheCheck(unittest.TestCase):
     def test_a_runner_expression_that_is_not_exactly_matrix_is_red(self):
         self.red("runner", self.change(GOOD.replace("    runs-on: ubuntu-24.04\n", "    runs-on: home-${{ matrix.m }}\n    strategy:\n      matrix:\n        m: [one]\n")))
 
-    def test_a_private_repository_on_ubuntu_is_red(self):
-        self.red("runner", {}, WORKFLOWS_PUBLIC="private")
+    def test_a_private_repository_on_ubuntu_is_red(self): self.red("runner", {}, WORKFLOWS_PUBLIC="private")
 
     def test_a_private_list_with_self_hosted_and_linux_is_green(self):
         self.green(self.change(GOOD.replace("runs-on: ubuntu-24.04", "runs-on: [self-hosted, linux]")), WORKFLOWS_PUBLIC="private")
@@ -152,21 +141,29 @@ class TheCheck(unittest.TestCase):
     def test_continue_on_error_on_a_job_is_red(self):
         self.red("continue-on-error", self.change(GOOD.replace("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    continue-on-error: true\n")))
 
-    def test_a_workflow_with_pull_request_target(self):
-        self.red("pull_request_target", self.change(GOOD.replace("pull_request:", "pull_request_target:")))
+    def test_a_workflow_with_pull_request_target(self): self.red("pull_request_target", self.change(GOOD.replace("pull_request:", "pull_request_target:")))
 
-    def test_two_jobs_in_two_workflows_with_the_same_name(self):
-        self.red("same name", {".github/workflows/other.yml": GOOD.replace("name: Tests\non:", "name: Other\non:")})
+    def test_two_jobs_in_two_workflows_with_the_same_name(self): self.red("same name", {".github/workflows/other.yml": GOOD.replace("name: Tests\non:", "name: Other\non:")})
 
     def test_a_matrix_name_is_substituted_before_the_duplicate_check(self):
         named = GOOD.replace("    name: Tests\n", "    name: ${{ matrix.n }}\n    strategy:\n      matrix:\n        n:\n          - Tests\n")
         self.red("same name", {YML: named, ".github/workflows/other.yml": GOOD.replace("name: Tests\non:", "name: Other\non:")})
 
-    def test_a_workflow_that_cannot_be_read(self):
-        self.red("cannot be read", self.change("jobs: [\n"))
+    def test_a_workflow_that_cannot_be_read(self): self.red("cannot be read", self.change("jobs: [\n"))
 
     def test_duplicate_yaml_keys_are_red(self):
         self.red("duplicat", self.change(GOOD.replace("    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    runs-on: ubuntu-22.04\n")))
+
+    def test_a_repository_inside_dot_github_with_workflows_action_is_green(self):
+        action = "name: Local\ndescription: ok\nruns:\n  using: composite\n  steps:\n    - run: echo ok\n      shell: bash\n"
+        self.green({"workflows/action.yml": action})
+
+    def test_a_called_workflow_that_is_not_allowed_is_red(self):
+        sha, head = "0" * 40, "jobs:\n  tests:\n    name: Tests\n    runs-on: ubuntu-24.04\n"
+        for uses, public in ((f"somebody/else/.github/workflows/x.yml@{sha}", "public"), (f"LordGnomish/.github-x/.github/workflows/x.yml@{sha}", "public"),
+                             (f"somebody/else/.github/workflows/x.yml@{sha}", "private")):
+            body = GOOD.replace(head, f"jobs:\n  call:\n    uses: {uses}\n  tests:\n    name: Tests\n    runs-on: ubuntu-24.04\n")
+            self.red("called workflow", self.change(body), WORKFLOWS_PUBLIC=public)
 
     def test_a_local_action_with_a_pull_request_title_in_a_script_is_red(self):
         action = "name: Local\nruns:\n  using: composite\n  steps:\n    - run: echo ${{ github.event.pull_request.title }}\n      shell: bash\n"
@@ -203,8 +200,7 @@ class TheCheck(unittest.TestCase):
         self.red("stale", {".github/workflow-exceptions.toml": '[[finding]]\nid = "x"\nreason = "later"\nuntil = "2099-01-01"\n'})
 
     def test_a_first_exception_can_be_added_for_a_finding_of_the_base(self):
-        self.commit(self.change(INJECT))
-        self.lock()
+        self.commit(self.change(INJECT)); self.lock()
         findings = [line for line in self.run_check("HEAD^1", "HEAD")[1].splitlines() if line.startswith(("zizmor:", "actionlint:"))]
         self.green({".github/workflow-exceptions.toml": "".join(f'[[finding]]\nid = {json.dumps(item)}\nreason = "already there"\nuntil = "{UNTIL}"\n' for item in findings)})
 
@@ -213,8 +209,7 @@ class TheCheck(unittest.TestCase):
         self.red("template-injection", self.change(INJECT) | {".github/workflow-exceptions.toml": listing})
 
     def test_one_exception_cannot_excuse_a_second_occurrence(self):
-        self.commit(self.change(INJECT))
-        self.lock()
+        self.commit(self.change(INJECT)); self.lock()
         finding = next(line for line in self.run_check("HEAD^1", "HEAD")[1].splitlines() if "template-injection" in line)
         other = INJECT.replace("name: Tests\non:", "name: Other\non:").replace("    name: Tests\n", "    name: Other\n")
         listing = f"[[finding]]\nid = {json.dumps(finding)}\nreason = \"one\"\nuntil = \"{UNTIL}\"\n"

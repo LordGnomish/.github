@@ -7,11 +7,9 @@ from pathlib import Path
 
 WRITE_LINE = re.compile(r"^\s*[\w-]+:\s*write\s+#\s*\S+(?:\s+\S+)+\s*$")
 MATRIX = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$")
-HOSTED = {
-    "ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-22.04", "ubuntu-22.04-arm", "ubuntu-26.04",
-    "ubuntu-slim", "windows-latest", "windows-2025", "windows-2022", "windows-11-arm",
-    "macos-latest", "macos-26", "macos-15", "macos-14", "macos-26-intel", "macos-15-intel",
-}
+CALLED = re.compile(r"^(?:\.github/workflows/|LordGnomish/\.github/\.github/workflows/)[A-Za-z0-9._-]+\.yml(?:@[0-9a-f]{40})?$")
+HOSTED = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-22.04", "ubuntu-22.04-arm", "ubuntu-26.04", "ubuntu-slim",
+          "windows-latest", "windows-2025", "windows-2022", "windows-11-arm", "macos-latest", "macos-26", "macos-15", "macos-14", "macos-26-intel", "macos-15-intel"}
 TOOLS = {
     "actionlint": ("1.7.12", True, "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
                    "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8", "actionlint"),
@@ -167,13 +165,18 @@ def write_counts(data, text):
     return writes, reasons, write_all
 
 
+def tool_error(text):
+    said = next((line.strip() for line in (text or "").splitlines() if line.strip()), "a workflow cannot be read")[:180]
+    return said.replace(os.environ.get("GH_TOKEN") or "\0", "***").replace(os.environ.get("GITHUB_TOKEN") or "\0", "***")
+
+
 def clean_tree(root):
     place, skip = Path(tempfile.mkdtemp(prefix="workflows-tree-")), Path(root) / ".github" / "actionlint.yaml"
     for path in Path(root).rglob("*"):
-        if ".git" in path.relative_to(root).parts or path == skip or path.is_symlink() or not path.is_file():
-            continue
+        if ".git" in path.relative_to(root).parts or path == skip or path.is_symlink() or not path.is_file(): continue
         (place / path.relative_to(root)).parent.mkdir(parents=True, exist_ok=True)
         (place / path.relative_to(root)).write_bytes(path.read_bytes())
+    subprocess.run(["git", "init", "-q"], cwd=place, check=False, capture_output=True)
     return place
 
 
@@ -182,17 +185,17 @@ def findings_from_tools(root, files):
     tree = clean_tree(root)
     done = run(tool("actionlint")[0], "-shellcheck=", "-pyflakes=", "-format", "{{json .}}", *[str(path.relative_to(root)) for path in files], cwd=tree)
     if done.returncode not in (0, 1) or (done.returncode and not done.stdout.strip()):
-        raise Bad((done.stderr or "a workflow cannot be read").strip().splitlines()[0])
+        raise Bad(tool_error(done.stderr))
     for error in json.loads(done.stdout or "[]"):
         if error.get("kind") == "syntax-check":
             raise Bad(error.get("message") or "a workflow cannot be read")
         if error.get("kind") == "runner-label":
             continue
         found.append(("actionlint", names.get(Path(error.get("filepath", "")).name, ""), error.get("kind", ""), error.get("message", "")))
-    inputs = [str(path) for path in [*files, *action_files(root)]]
-    done = run(tool("zizmor")[0], "--offline", "--strict-collection", "--no-config", "--no-ignores", "--format=json-v1", *inputs, cwd=root)
+    inputs = [str(path.relative_to(root)) for path in [*files, *action_files(root)]]
+    done = run(tool("zizmor")[0], "--offline", "--strict-collection", "--no-config", "--no-ignores", "--format=json-v1", *inputs, cwd=tree)
     if done.returncode in (1, 2, 3) or (done.returncode and "[" not in done.stdout):
-        raise Bad(f"zizmor {done.returncode}: " + " | ".join((done.stderr or "a workflow cannot be read").strip().splitlines()[-8:]))
+        raise Bad(tool_error(done.stderr))
     for error in json.loads(done.stdout[done.stdout.find("["):] or "[]"):
         path = (((error.get("locations") or [{}])[0].get("symbolic") or {}).get("key") or {}).get("Local", {}).get("verbatim_path", "")
         found.append(("zizmor", names.get(Path(path).name, path), error.get("ident", ""), error.get("desc", "")))
@@ -220,13 +223,10 @@ def check_lock(root):
 
 
 def read_toml(commit, name):
-    if commit and not git("ls-tree", "--full-tree", commit, name):
+    if (commit and not git("ls-tree", "--full-tree", commit, name)) or (not commit and not Path(name).is_file()):
         return {}
-    if not commit and not Path(name).is_file():
-        return {}
-    text = git("cat-file", "blob", f"{commit}:{name}") if commit else Path(name).read_text()
     try:
-        return tomllib.loads(text)
+        return tomllib.loads(git("cat-file", "blob", f"{commit}:{name}") if commit else Path(name).read_text())
     except tomllib.TOMLDecodeError as error:
         raise Bad(f"{name} is not toml: {error}") from error
 
@@ -250,14 +250,19 @@ def exceptions(today):
 def snapshot(commit):
     place = Path(tempfile.mkdtemp(prefix="workflows-base-"))
     for name in git("ls-tree", "-r", "--name-only", commit).splitlines():
-        target = place / name
-        target.parent.mkdir(parents=True, exist_ok=True)
+        (place / name).parent.mkdir(parents=True, exist_ok=True)
         blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{name}"], capture_output=True, check=False)
         if blob.returncode:
             raise Bad("the base cannot be read")
-        target.write_bytes(blob.stdout)
+        (place / name).write_bytes(blob.stdout)
     subprocess.run(["git", "init", "-q"], cwd=place, check=False, capture_output=True)
     return place
+
+
+def called_ok(uses):
+    local = isinstance(uses, str) and uses.startswith("./") and uses.endswith(".yml") and "@" not in uses and CALLED.fullmatch(uses[2:])
+    remote = isinstance(uses, str) and re.fullmatch(r"LordGnomish/\.github/\.github/workflows/[A-Za-z0-9._-]+\.yml@[0-9a-f]{40}", uses)
+    return bool(local or remote)
 
 
 def job_names(job_id, job):
@@ -271,6 +276,8 @@ def job_names(job_id, job):
 def collect(root):
     files = workflow_files(root)
     trees = {path: load_yaml(path) for path in files}
+    if any("uses" in job and not called_ok(job.get("uses")) for data in trees.values() for job in (data.get("jobs") or {}).values() if isinstance(job, dict)):
+        raise Bad("a called workflow that is not allowed")
     check_lock(root)
     problems, names, public = findings_from_tools(root, files), {}, is_public()
     for path, data in trees.items():
@@ -325,9 +332,7 @@ def main():
     try:
         merge = re.fullmatch(r"refs/pull/(\d+)/merge", os.environ.get("GITHUB_REF", ""))
         base, head = (sys.argv[1], sys.argv[2]) if len(sys.argv) >= 3 else ("HEAD^1", "HEAD") if merge else ((sys.argv[1], "HEAD") if len(sys.argv) == 2 else ("", "HEAD"))
-        if base:
-            git("rev-parse", "--verify", base)
-            git("rev-parse", "--verify", head)
+        base and git("rev-parse", "--verify", base) and git("rev-parse", "--verify", head)
         return look(base, head)
     except (Bad, ValueError) as error:
         print(str(error), file=sys.stderr)
