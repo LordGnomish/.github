@@ -21,7 +21,8 @@ TOOLS = {
     "actions-lock": ("0.5.1", False, "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-amd64",
                      "94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a", ""),
 }
-CACHE = Path(tempfile.mkdtemp(prefix="workflows-tools-"))
+WORK = tempfile.TemporaryDirectory(prefix="workflows-")  # it goes away at the end: a machine of our own is not thrown away after a run
+QUESTION = "--verify"  # this one asks GitHub, too
 
 
 class Bad(Exception):
@@ -45,7 +46,7 @@ def tool(name):
     blob = fetch(url)
     if hashlib.sha256(blob).hexdigest() != digest:
         raise Bad(f"{name} does not have its checksum")
-    path = CACHE / name
+    path = Path(WORK.name, name)
     path.write_bytes(tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz").extractfile(inner).read() if packed else blob)
     path.chmod(0o700)
     return path, version
@@ -160,7 +161,7 @@ def tool_error(text):
 
 
 def clean_tree(root):
-    place, skip = Path(tempfile.mkdtemp(prefix="workflows-tree-")), Path(root) / ".github" / "actionlint.yaml"
+    place, skip = Path(tempfile.mkdtemp(dir=WORK.name)), Path(root) / ".github" / "actionlint.yaml"
     for path in Path(root).rglob("*"):
         if ".git" in path.relative_to(root).parts or path == skip or path.is_symlink() or not path.is_file(): continue
         (place / path.relative_to(root)).parent.mkdir(parents=True, exist_ok=True)
@@ -196,13 +197,16 @@ def check_lock(root):
     if lock.is_symlink() or not lock.is_file(): raise Bad("the lock cannot be read")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token: raise Bad("gh-actions-lock --verify needs GH_TOKEN. Set GH_TOKEN to github.token in the calling job.")
-    done = run(tool("actions-lock")[0], "--verify", "--json", cwd=root, env={**os.environ, "GH_TOKEN": token})
+    done = run(tool("actions-lock")[0], QUESTION, "--json", cwd=root, env={**os.environ, "GH_TOKEN": token})
     try:
         report = json.loads(done.stdout) if done.returncode != 2 and done.stdout.strip() else None
     except json.JSONDecodeError:
         report = None
-    if not isinstance(report, dict): raise Bad("the lock cannot be read")
-    if not report.get("valid"): raise Bad("the lock does not fit, or a workflow stands outside of it")
+    if not isinstance(report, dict): raise Bad(f"the lock cannot be read: {tool_error(done.stderr)}")
+    if done.returncode == 0 and report.get("valid") is True: return
+    findings = report.get("findings") if isinstance(report.get("findings"), list) else []
+    silent = [str(item.get("detail")) for item in findings if isinstance(item, dict) and item.get("category") == "repo-unavailable"]
+    raise Bad(f"GitHub did not answer, so nobody knows whether the lock fits: {tool_error(silent[0])}" if silent else "the lock does not fit, or a workflow stands outside of it")
 
 
 def read_toml(commit, name):
@@ -230,7 +234,7 @@ def exceptions(today):
 
 
 def snapshot(commit):
-    place = Path(tempfile.mkdtemp(prefix="workflows-base-"))
+    place = Path(tempfile.mkdtemp(dir=WORK.name))
     for name in git("ls-tree", "-r", "--name-only", commit).splitlines():
         (place / name).parent.mkdir(parents=True, exist_ok=True)
         blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{name}"], capture_output=True, check=False)
