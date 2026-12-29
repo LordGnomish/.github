@@ -1,37 +1,46 @@
 #!/usr/bin/env python3
 """Does this repository call all shared checks, and does GitHub wait for them? It only reads. This is red:
 
-1. .github/workflows/gates.yml is not caller.yml, byte for byte. COMMIT stands for the commit that this check was called
-   with, and main of the shared repository has to have it. MACHINE stands for ubuntu-24.04, and in a private repository
-   for one list like [self-hosted, linux].
-2. The rules of main do not ask for a job of gates.yml, or they ask for a job that does not run for every pull request.
-   Its workflow may have no filter for pull requests but branches with main alone, and types with the three that GitHub
-   takes by itself. The job may have no if, and no job that it waits for may have one. A job inside of a called workflow,
-   or one that gets its name from include or exclude in a matrix, is not found here, so main cannot ask for it.
-3. A file has changed that may only change in two steps. .github/protected.toml names these files:
+1. .github/workflows/gates.yml is not caller.yml, byte for byte, or it is no ordinary file (100644). COMMIT stands for the
+   commit that this check was called with, and main of the shared repository has to have it. MACHINE stands for
+   ubuntu-24.04, and in a private repository for one list like [self-hosted, linux]. The list in the base counts. Another
+   one needs an entry for gates.yml, as in 4.
+2. A job of another workflow in a private repository runs for pull requests, itself or because another workflow calls it,
+   and not on the machines of gates.yml. So nothing that is not in main yet comes to a machine that may deploy, for
+   example. Which machines a job may name at all is looked at in workflows/.
+3. The rules of main do not ask for a job of gates.yml, or they ask for a job that does not run for every pull request.
+   Only GitHub Actions (integration_id 15368) may say that it was good, and only one job may have its name. Its workflow
+   may have no filter for pull requests but branches with main alone, and types with the three that GitHub takes by
+   itself. The job may have no if and no continue-on-error, and no job that it waits for may have one. A job inside of a
+   called workflow, or one that gets its name from include or exclude in a matrix, is not found here, so main cannot ask
+   for it.
+4. A file has changed that may only change in two steps. .github/protected.toml names these files:
 
        files = ["tests.py", ".gitleaks.toml"]  # also one that is not there, so that nobody can just bring it
 
        [[change]]
        path = "tests.py"
-       sha256 = "..."  # of the new content, as sha256sum says it, or the word gone
+       sha256 = "..."  # of the new content, as sha256sum says it, or the word gone, or the word free
        reason = "One more folder is allowed."
        last_day = 2027-02-15  # at most 60 days away
 
    One pull request brings the entry. The next one changes the file and takes the entry away again. Only the base counts.
-   The list itself can always change. In the shared repository a check or a test leaves checks.toml in the same two steps.
+   A path leaves the list in the same two steps, with the word free. Everything else in the list can always change. The
+   mode of a protected file never changes. In the shared repository a check or a test leaves checks.toml in two steps too.
 
 A pull request into another branch is red, because its result would still count when somebody turns it to main. Then
 GitHub starts the workflow again, because caller.yml has the type edited.
 """
 
-import datetime, functools, hashlib, http.client, itertools, json, os, re, subprocess, sys, tempfile, tomllib, urllib.request
+import collections, datetime, functools, hashlib, http.client, itertools, json, os, re, subprocess, sys, tempfile, tomllib, urllib.request
 from pathlib import Path
 
 SHARED = "LordGnomish/.github"
 GATES = ".github/workflows/gates.yml"
 LIST = ".github/protected.toml"
 FIELDS = {"path": str, "sha256": str, "reason": str, "last_day": datetime.date}
+MODES = {"100644", "100755"}
+Job = collections.namedtuple("Job", "path key text events reasons names")  # the names are what GitHub calls it
 MOST_DAYS = 60
 NO_FILE = "a link or a folder"
 GITHUB = "https://api.github.com"
@@ -69,7 +78,7 @@ def read(files, path):
 
 def sha256(files, path):
     """The SHA-256 of a file, or the word gone. A link or a folder in its place gets neither, so no entry fits it."""
-    if files.get(path, ("",))[0] in ("100644", "100755"):
+    if files.get(path, ("",))[0] in MODES:
         return hashlib.sha256(read(files, path)).hexdigest()
     return NO_FILE if path in files or any(other.startswith(f"{path}/") for other in files) else "gone"
 
@@ -98,7 +107,19 @@ def is_private():
     return ask(f"/repos/{os.environ['GITHUB_REPOSITORY']}", lambda answer: answer["private"])[0]
 
 
-def caller_problems(head):
+def machine_of(base, head, private):
+    """What has to stand in gates.yml for MACHINE. In a private repository the base says it."""
+    def named(files):
+        text = read(files, GATES).decode(errors="surrogateescape") if GATES in files else ""
+        found = re.search(r"\[self-hosted(, [\w.-]+)*\]", text, re.ASCII)
+        return found and found[0]
+    if not private:
+        return "ubuntu-24.04"
+    may_change = (GATES, sha256(head, GATES)) in allowed_by(base)
+    return not may_change and named(base) or named(head) or "[self-hosted, linux]"
+
+
+def caller_problems(head, machine):
     """Is gates.yml the file that it has to be?"""
     # GitHub puts an action into a folder that has the name of its commit. In here it leaves GITHUB_ACTION_REF empty.
     commit = Path(os.environ["GITHUB_ACTION_PATH"]).parent.name
@@ -106,10 +127,11 @@ def caller_problems(head):
         raise Bad(f"gates/ was called with {commit!r}, and not with a full commit")
     if GATES not in head:
         raise Bad(f"there is no {GATES}")
-    found, machine = read(head, GATES).decode(errors="surrogateescape"), "ubuntu-24.04"
-    if is_private():
-        own = re.search(r"\[self-hosted(, [\w.-]+)*\]", found, re.ASCII)
-        machine = own[0] if own else "[self-hosted, linux]"
+    found = read(head, GATES).decode(errors="surrogateescape")
+    if head[GATES][0] != "100644":
+        yield f"{GATES} has mode {head[GATES][0]}, and it has to be 100644"
+    if machine is None:
+        return
     right = Path(__file__).with_name("caller.yml").read_bytes().decode().replace("COMMIT", commit).replace("MACHINE", machine)
     for number, (line, wanted) in enumerate(itertools.zip_longest(found.split("\n"), right.split("\n")), 1):
         if line != wanted:
@@ -121,14 +143,16 @@ def caller_problems(head):
 
 
 def asked_jobs():
-    """What GitHub calls the jobs that the rules of main ask for. It answers in pages."""
-    asked = set()
+    """The contexts that main asks for, and those whose integration_id is not GitHub Actions."""
+    asked, wrong = set(), []
     for page in itertools.count(1):
         found, more = ask(f"/repos/{os.environ['GITHUB_REPOSITORY']}/rules/branches/main?per_page=100&page={page}", lambda rules: [
-            check["context"] for rule in rules if rule["type"] == "required_status_checks" for check in rule["parameters"]["required_status_checks"]])
-        asked.update(found)
+            (check["context"], check.get("integration_id")) for rule in rules if rule["type"] == "required_status_checks"
+            for check in rule["parameters"]["required_status_checks"]])
+        asked.update(name for name, _ in found)
+        wrong.extend(one for one in found if one[1] != 15368)
         if not more:
-            return asked
+            return asked, wrong
 
 
 @functools.cache
@@ -163,10 +187,9 @@ def filters(given):
     return [name for name, value in (given or {}).items() if not (value == ["main"] if name == "branches" else name == "types" and usual <= {*value})]
 
 
-def reasons(workflow, key):
+def reasons(workflow, events, key):
     """Why a job does not run for every pull request."""
-    on, waiting, seen = workflow["on"], [key], set()
-    events = on if isinstance(on, dict) else dict.fromkeys([on] if isinstance(on, str) else on)
+    waiting, seen = [key], set()
     if "pull_request" not in events:
         yield "its workflow is not for pull requests"
     elif found := filters(events["pull_request"]):
@@ -174,37 +197,56 @@ def reasons(workflow, key):
     while waiting:
         if (one := waiting.pop()) not in seen:
             seen.add(one)
-            if "if" in workflow["jobs"][one]:
+            job = workflow["jobs"][one]
+            if "if" in job:
                 yield f"the job {one!r} has an if"
-            needs = workflow["jobs"][one].get("needs") or []
+            if "continue-on-error" in job:
+                yield f"the job {one!r} has continue-on-error"
+            needs = job.get("needs") or []
             waiting += [needs] if isinstance(needs, str) else needs
 
 
 def jobs_of(files):
-    """Every job of every workflow: where it is, what GitHub calls it, and why it does not run for every pull request."""
+    """Every job of every workflow."""
     for path in files:
         if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", path):
             try:
                 done = subprocess.run([yq(), "-o=json"], input=read(files, path), capture_output=True, check=True)
                 workflow = json.loads(done.stdout)
+                on = workflow["on"]
+                events = on if isinstance(on, dict) else dict.fromkeys([on] if isinstance(on, str) else on)
                 for key, job in workflow["jobs"].items():
-                    for name in names(key, job):
-                        yield path, name, list(reasons(workflow, key))
+                    yield Job(path, key, job, events, list(reasons(workflow, events, key)), list(names(key, job)))
             except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError) as error:
                 raise Bad(f"{path!r} is no workflow that can be read here: {error!r}") from error
 
 
-def job_problems(head):
-    """Do the rules of main ask for every job of gates.yml, and does every job that they ask for always run?"""
-    asked, jobs = asked_jobs(), list(jobs_of(head))
+def job_problems(head, machine):
+    """Do required checks have the right origin, one job, a full run, and a safe machine?"""
+    asked, wrong = asked_jobs()
+    jobs = list(jobs_of(head))
+    called = [(job.path, name, job.reasons) for job in jobs for name in job.names]
     print(f"The rules of main ask for {sorted(asked)}")
-    if missing := {name for path, name, _ in jobs if path == GATES} - asked:
+    for name, number in wrong:
+        yield f"the rules of main name {name!r}, but its integration_id is {number!r}, and not 15368"
+    if missing := {name for path, name, _ in called if path == GATES} - asked:
         yield f"the rules of main do not ask for {sorted(missing)}, but {GATES} has them"
-    if missing := asked - {name for _, name, _ in jobs}:
+    if missing := asked - {name for _, name, _ in called}:
         yield f"the rules of main ask for {sorted(missing)}, but no workflow has them"
-    for path, name, why in jobs:
+    places = {}
+    for path, name, _ in called:
+        places.setdefault(name, []).append(path)
+    for name in sorted(asked & places.keys()):
+        if len(places[name]) > 1:
+            yield f"the rules of main ask for {name!r}, but it has more than one job in {places[name]}"
+    for path, name, why in called:
         if name in asked and why:
             yield f"the rules of main ask for {name!r} in {path!r}, but {' and '.join(why)}"
+    if machine and machine.startswith("["):
+        for job in jobs:
+            asked = job.text.get("runs-on")
+            if job.path != GATES and asked and {"pull_request", "workflow_call"} & {*job.events} and asked != machine[1:-1].split(", "):
+                yield f"{job.path!r} job {job.key!r} runs for pull requests, but not on {machine}, the machines of {GATES}"
 
 
 def read_list(files):
@@ -223,13 +265,21 @@ def mistake(entry):
     today = datetime.datetime.now(datetime.UTC).date()
     if not isinstance(entry, dict) or {name: type(value) for name, value in entry.items()} != FIELDS or not entry["reason"].strip():
         return f"needs {', '.join(FIELDS)}, and nothing else"
-    if not re.fullmatch("gone|[0-9a-f]{64}", entry["sha256"]):
-        return "has a sha256 that is no SHA-256, and not the word gone"
+    if not re.fullmatch("gone|free|[0-9a-f]{64}", entry["sha256"]):
+        return "has a sha256 that is no SHA-256, and not the word gone or free"
     if entry["last_day"] < today:
         return "is over. Delete it"
     if entry["last_day"] > today + datetime.timedelta(days=MOST_DAYS):
         return f"has a last day that is more than {MOST_DAYS} days away"
     return None
+
+
+def allowed_by(base):
+    """What the good entries of the base allow: a path, and the SHA-256 or the word that it may get."""
+    try:
+        return {(entry["path"], entry["sha256"]) for entry in read_list(base)[1] if not mistake(entry)}
+    except Bad:
+        return set()
 
 
 def names_in_checks(files):
@@ -241,21 +291,42 @@ def names_in_checks(files):
         return set()
 
 
+def mode_problem(base, head, path):
+    """An entry can allow content, but never a different mode of a regular file."""
+    old = base[path][0] if path in base else "100644"
+    new = head.get(path, ("",))[0]
+    if old in MODES and new in MODES and old != new and sha256(base, path) != NO_FILE:
+        return f"{path!r} has mode {new}, but it has to be {old}"
+    return None
+
+
 def change_problems(base, head):
-    """Has a protected file changed without an entry in the base?"""
+    """Has a protected file changed or left the list without an entry in the base?"""
+    allowed = allowed_by(base)
     try:
-        paths, entries = read_list(base)
+        paths, _ = read_list(base)
+        protected = True
         print(f"Protected: {paths}")
         changes = dict.fromkeys(paths, "is protected and has changed")
     except Bad:  # nobody knows what it protects, so a pull request may repair the list and change nothing else
         different = sorted(path for path, _ in base.items() ^ head.items() if path != LIST)
-        entries, changes = [], dict.fromkeys(different, "has changed, but first the list of the base needs a repair")
-    allowed = {(entry["path"], entry["sha256"]) for entry in entries if not mistake(entry)}
+        paths, protected = [], False
+        changes = dict.fromkeys(different, "has changed, but first the list of the base needs a repair")
     if os.environ["GITHUB_REPOSITORY"] == SHARED and (lost := names_in_checks(base) - names_in_checks(head)):
         changes["checks.toml"] = f"has lost {sorted(lost)}"
     for path, what in changes.items():
+        if protected and (why := mode_problem(base, head, path)):
+            yield why
         if (new := sha256(head, path)) != sha256(base, path) and (path, new) not in allowed:
             yield f"{path!r} {what}. It is now: {new}. In the base {LIST} has no good entry for that"
+    if protected:
+        try:
+            left = set(paths) - set(read_list(head)[0])
+        except Bad:
+            left = set()
+        for path in dict.fromkeys(paths):
+            if path in left and (path, "free") not in allowed:
+                yield f"{path!r} has left the files of {LIST}. Its base entry needs sha256 = 'free'"
 
 
 def entry_problems(head):
@@ -267,7 +338,9 @@ def entry_problems(head):
     for number, entry in enumerate(entries, 1):
         if why := mistake(entry):
             yield f"entry {number} of {LIST} {why}"
-        elif sha256(head, entry["path"]) == entry["sha256"]:
+        elif entry["sha256"] == "free" and entry["path"] not in paths:
+            yield f"entry {number} of {LIST} was used. Delete it"
+        elif entry["sha256"] != "free" and entry["path"] in paths and sha256(head, entry["path"]) == entry["sha256"]:
             yield f"entry {number} of {LIST} was used. Delete it"
 
 
@@ -277,7 +350,12 @@ def main():
     red, base, head = [], files_of("HEAD^1" if ref.startswith("refs/pull/") else "HEAD"), files_of("HEAD")
     if not re.fullmatch(r"refs/(heads/main|pull/\d+/merge)", ref) or into != "main":
         red.append(f"this is only for main and for a pull request into it, and not for {ref!r} into {into!r}")
-    for look in caller_problems(head), job_problems(head), change_problems(base, head), entry_problems(head):
+    try:
+        machine = machine_of(base, head, is_private())
+    except (Bad, OSError) as why:
+        machine = None
+        red.append(why)
+    for look in caller_problems(head, machine), job_problems(head, machine), change_problems(base, head), entry_problems(head):
         try:
             for why in look:
                 red.append(why)

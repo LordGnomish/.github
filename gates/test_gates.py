@@ -15,7 +15,8 @@ EXAMPLE = "/repos/LordGnomish/example"
 RULES, COMPARE = f"{EXAMPLE}/rules/branches/main", f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
 OURS, TESTS = ["size", "secrets", "workflows", "known-holes", "gates"], ".github/workflows/tests.yml"
 UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
-WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {}\n  second:\n    needs: first\n  tests:\n    needs: [second]\n"
+WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {runs-on: MACHINE}\n"
+WORKFLOW += "  second:\n    needs: first\n    runs-on: MACHINE\n  tests:\n    needs: [second]\n    runs-on: MACHINE\n"
 LISTED = 'files = ["tests.py", "scanner.toml"]\n'  # the second one is not there
 CHECKS = '[checks.a]\ntests = ["test_a.T.test_1", "test_a.T.test_2"]\n[checks.b]\ntests = ["test_b.T.test_1"]\n'
 
@@ -71,22 +72,31 @@ def setUpModule():
     gates.yq()  # once for all tests, and with the settings of this computer
 
 
-def make(place, main, change):
+def make(place, main, change, machine=UBUNTU):
     """Main with these files on top of the good ones, and a pull request merged into it, as GitHub does it for a look."""
     def git(*words):
-        subprocess.run(["git", *words], cwd=place, env=ENVIRONMENT, check=True, capture_output=True)
+        return subprocess.run(["git", *words], cwd=place, env=ENVIRONMENT, check=True, capture_output=True).stdout
 
-    def commit(files):  # None takes a file away, and a Path makes a link
+    def commit(files):  # None takes a file away, a Path makes a link, and (mode, text) writes the index directly
+        modes = {}
         for name, text in files.items():
             file = Path(place, name)
             file.parent.mkdir(parents=True, exist_ok=True)
             file.unlink(missing_ok=True)
+            if isinstance(text, tuple):
+                mode, text = text
+                modes[name] = mode
+            if isinstance(text, str):
+                text = text.replace("MACHINE", machine)
             if isinstance(text, Path):
                 file.symlink_to(text)
             elif text is not None:
                 file.write_text(text, errors="surrogateescape")
                 file.chmod(0o755 if name == "tests.py" else 0o644)
         git("add", "--all")
+        for name, mode in modes.items():
+            number = git("hash-object", "-w", name).decode().strip()
+            git("update-index", "--cacheinfo", f"{mode},{number},{name}")
         git("commit", "--allow-empty", "--message=x")
 
     git("init", "--initial-branch=main")
@@ -113,9 +123,17 @@ class Case(unittest.TestCase):
 
     def expect(self, reasons, change=None, main=(), private=False, **more):
         """Main, or a pull request with this change, is red for exactly these reasons, in this order."""
+        main = dict(main)
+        event_private = GitHub.answers.get(EXAMPLE, {}).get("private") if private is None else private
+        machine = UBUNTU
+        if event_private:
+            text = (change or {}).get(gates.GATES, main.get(gates.GATES, GOOD[gates.GATES]))
+            text = text[1] if isinstance(text, tuple) else text
+            own = re.search(r"\[self-hosted(, [\w.-]+)*\]", text, re.ASCII) if isinstance(text, str) else None
+            machine = own[0] if own else OWN
         said = io.StringIO()
         with tempfile.TemporaryDirectory() as place:
-            make(place, dict(main), change)
+            make(place, main, change, machine)
             with mock.patch.dict(os.environ, self.variables(place, change, private) | more, clear=True), contextlib.chdir(place), contextlib.redirect_stdout(said):
                 red = gates.main()
         self.compare(reasons, red, said.getvalue())
@@ -156,6 +174,10 @@ class TheFile(Case):
         self.expect([r"is 'name: Gates\udcff', and it has to be 'name: Gates'", "is no workflow that can be read"], {gates.GATES: text})
 
     def test_gates_yml_is_gone(self): self.expect(["there is no .github/workflows/gates.yml", "but no workflow has them"], {gates.GATES: None})
+
+    def test_gates_yml_has_to_be_an_ordinary_file(self):
+        for mode in "100755", "120000":  # the second is a link whose blob is the whole expected caller
+            self.expect([f"{gates.GATES} has mode {mode}, and it has to be 100644"], {gates.GATES: (mode, caller())})
 
     def test_another_commit_in_one_of_its_places(self):
         for name in OURS[0], OURS[-1]:
@@ -204,6 +226,16 @@ class TheJobs(Case):
             GitHub.answers[RULES] = rules("tests", *(one for one in OURS if one != name))
             self.expect([f"do not ask for ['{name}'], but {gates.GATES} has them"], {})
 
+    def test_a_required_check_has_to_be_github_actions(self):
+        answer = rules(*OURS, "tests")
+        check = answer[1]["parameters"]["required_status_checks"][-1]
+        for number in 12345, None:
+            check["integration_id"] = number
+            GitHub.answers[RULES] = answer
+            self.expect([f"integration_id is {number!r}, and not 15368"], {})
+        del check["integration_id"]
+        self.expect(["integration_id is None, and not 15368"], {})
+
     def test_a_job_with_a_filter_for_paths(self):
         for name in "paths", "paths-ignore":
             self.written(f"{{pull_request: {{{name}: [docs/**]}}}}", f"ask for 'tests' in '{TESTS}', but its workflow has a filter for pull requests: ['{name}']")
@@ -230,15 +262,38 @@ class TheJobs(Case):
         for condition in "false", "always()", "":
             self.expect(["but the job 'tests' has an if"], {TESTS: WORKFLOW.replace("tests:", f"tests:\n    if: {condition}")})
 
+    def test_continue_on_error_never_makes_a_required_job_green(self):
+        for value in "true", "false", '"${{ always() }}"':
+            changed = WORKFLOW.replace("tests:", f"tests:\n    continue-on-error: {value}")
+            self.expect(["but the job 'tests' has continue-on-error"], {TESTS: changed})
+        changed = WORKFLOW.replace("second:", "second:\n    continue-on-error: false")
+        self.expect(["but the job 'second' has continue-on-error"], {TESTS: changed})
+        self.expect([], {TESTS: WORKFLOW + "  last:\n    runs-on: MACHINE\n    continue-on-error: true\n"})
+
     def test_a_job_that_waits_for_a_job_with_an_if(self):
         self.expect(["but the job 'second' has an if"], {TESTS: WORKFLOW.replace("second:", "second:\n    if: false")})
-        self.expect(["but the job 'first' has an if"], {TESTS: WORKFLOW.replace("first: {}", "first: {if: false}")})
-        self.expect([], {TESTS: WORKFLOW + "  last:\n    needs: tests\n    if: always()\n"})  # nobody waits for this one
+        first = "first: {runs-on: MACHINE}"
+        self.expect(["but the job 'first' has an if"], {TESTS: WORKFLOW.replace(first, "first: {if: false, runs-on: MACHINE}")})
+        self.expect([], {TESTS: WORKFLOW + "  last:\n    needs: tests\n    if: always()\n    runs-on: MACHINE\n"})  # nobody waits for this one
 
     def test_a_job_that_no_workflow_has(self): self.expect(["ask for ['tests'], but no workflow has them"], {TESTS: WORKFLOW.replace("tests:", "other:")})
 
     def test_a_second_job_with_the_same_name_has_to_run_too(self):
-        self.expect(["in '.github/workflows/more.yaml', but"], {".github/workflows/more.yaml": "on: push\njobs: {x: {name: tests}}\n"})
+        path = ".github/workflows/more.yaml"
+        more = "on: pull_request\njobs: {x: {name: tests, runs-on: MACHINE}}\n"
+        self.expect([f"more than one job in ['{path}', '{TESTS}']"], {path: more})
+
+    def test_two_jobs_with_one_name(self):
+        extra = "  extra: {name: tests, runs-on: MACHINE}\n"
+        self.expect([f"more than one job in ['{TESTS}', '{TESTS}']"], {TESTS: WORKFLOW + extra})
+        unused = extra.replace("name: tests", "name: unused") + "  last: {name: unused, runs-on: MACHINE}\n"
+        self.expect([], {TESTS: WORKFLOW + unused})
+
+    def test_two_jobs_of_one_matrix_with_one_name(self):
+        called = "tests ${{ github.event_name }}"  # the matrix values do not occur in this expression
+        GitHub.answers[RULES] = rules(*OURS, called)
+        job = f"tests:\n    name: {called}\n    strategy: {{matrix: {{box: [a, b]}}}}\n"
+        self.expect([f"more than one job in ['{TESTS}', '{TESTS}']"], {TESTS: WORKFLOW.replace("tests:\n", job)})
 
     def test_what_github_calls_a_job(self):
         matrix = {"strategy": {"matrix": {"box": ["a", "b"], "python": [3.12, True]}}}
@@ -255,6 +310,29 @@ class TheJobs(Case):
     def test_a_workflow_that_cannot_be_read(self):
         for text in "jobs: [", "", "a: 1", WORKFLOW + "---\n" + WORKFLOW, WORKFLOW + "---\n[", WORKFLOW.replace("first\n", "nobody\n"):
             self.expect([f"'{TESTS}' is no workflow that can be read"], {TESTS: text})
+
+
+class TheMachines(Case):
+    """In a private repository. What a job of a public one may name is looked at in workflows/."""
+
+    def test_a_job_for_pull_requests_runs_on_the_machines_of_the_caller(self):
+        for machine in UBUNTU, "self-hosted", "[linux, self-hosted]", "[self-hosted, linux, box]", '"${{ matrix.os }}"':
+            change = {TESTS: WORKFLOW.replace("runs-on: MACHINE", f"runs-on: {machine}", 1)}
+            self.expect([f"{TESTS!r} job 'first' runs for pull requests, but not on {OWN}"], change, {gates.GATES: caller(OWN)}, private=True)
+            self.expect([], change)
+
+    def test_a_job_that_no_pull_request_can_start_may_run_somewhere_else(self):
+        for on, reasons in ("push", []), ("[push, workflow_dispatch]", []), ("[push, pull_request]", ["job 'x' runs"]), ("{workflow_call: {}}", ["job 'x' runs"]):
+            more = {".github/workflows/more.yml": f"on: {on}\njobs: {{x: {{runs-on: [self-hosted, linux, deploy]}}, y: {{uses: $/.github/workflows/tests.yml}}}}\n"}
+            self.expect(reasons, more, {gates.GATES: caller(OWN)}, private=True)
+
+    def test_the_machines_are_those_of_the_base(self):
+        box = "[self-hosted, linux, box]"
+        main, change = {gates.GATES: caller(OWN)}, {gates.GATES: caller(box), TESTS: WORKFLOW}
+        red = [f"gates.yml is not caller.yml of {COMMIT}", *(f"job '{job}' runs for pull requests" for job in ("first", "second", "tests"))]
+        self.expect(red, change, main, private=True)
+        self.expect([], change, main | {gates.LIST: LISTED + entry(gates.GATES, caller(box))}, private=True)
+        self.expect([*red, "is over"], change, main | {gates.LIST: LISTED + entry(gates.GATES, caller(box), days=-1)}, private=True)
 
 
 class TheAnswers(Case):
@@ -356,8 +434,42 @@ class TwoSteps(Case):
             self.expect([self.CHANGED + "a link or a folder", "names 'tests.py', but git has no file"], change | {gates.LIST: LISTED}, allowed)
 
     def test_the_list_is_deleted_together_with_the_change(self):
-        for text in None, 'files = ["scanner.toml"]\n':
-            self.expect([self.CHANGED], {"tests.py": "new\n", gates.LIST: text})
+        for text, left in (None, ["tests.py", "scanner.toml"]), ('files = ["scanner.toml"]\n', ["tests.py"]):
+            reasons = [self.CHANGED, *(f"{path!r} has left" for path in left)]
+            self.expect(reasons, {"tests.py": "new\n", gates.LIST: text})
+
+    def test_a_path_leaves_the_list_only_with_free_in_the_base(self):
+        without = 'files = ["scanner.toml"]\n'
+        free = entry("tests.py", None).replace('sha256 = "gone"', 'sha256 = "free"')
+        over = entry("tests.py", None, days=-1).replace('sha256 = "gone"', 'sha256 = "free"')
+        left = "'tests.py' has left the files"
+        self.expect([left], {gates.LIST: without})
+        self.expect([left, "entry 1 of .github/protected.toml was used"], {gates.LIST: without + free})
+        self.expect([left], {gates.LIST: without}, {gates.LIST: LISTED + over})
+        self.expect([], {gates.LIST: without}, {gates.LIST: LISTED + free})
+
+    def test_a_free_entry_is_used_as_soon_as_its_path_leaves(self):
+        without = 'files = ["scanner.toml"]\n'
+        free = entry("tests.py", None).replace('sha256 = "gone"', 'sha256 = "free"')
+        main = {gates.LIST: LISTED + free}
+        self.expect(["entry 1 of .github/protected.toml was used"], {gates.LIST: without + free}, main)
+        self.expect([], {gates.LIST: without}, main)
+
+    def test_entries_that_do_not_allow_a_change_stay_allowed(self):
+        entries = entry("tests.py", "new\n") * 2 + entry("other.py", "old\n")
+        self.expect([], None, {gates.LIST: LISTED + entries, "other.py": "old\n"})
+
+    def test_a_protected_file_keeps_its_mode(self):
+        for path, old in (("tests.py", "old\n"), ("new.py", None)):
+            listed = f'files = ["{path}"]\n'
+            main = {gates.LIST: listed}
+            if old is not None:
+                main[path] = ("100644", old)
+            mode = f"{path!r} has mode 100755, but it has to be 100644"
+            reasons = [mode] if old is not None else [mode, f"{path!r} is protected and has changed"]
+            self.expect(reasons, {path: ("100755", old or "new\n")}, main)
+            allowed = main | {gates.LIST: listed + entry(path, "new\n")}
+            self.expect([mode], {path: ("100755", "new\n"), gates.LIST: listed}, allowed)
 
     def test_the_two_steps(self):
         one, more = LISTED + entry("tests.py", "some other day\n"), entry("scanner.toml", "some other day\n")
@@ -391,7 +503,8 @@ class TwoSteps(Case):
 
     def test_a_name_in_the_list_that_would_protect_nothing(self):
         wrong = ["folder", "folder/", "/tests.py", "./tests.py", "folder/../tests.py"]
-        self.expect([f"names '{name}', but git has no file" for name in wrong], {gates.LIST: f"files = {json.dumps(wrong)}\n", "folder/a": "a\n"})
+        listed = f"files = {json.dumps(wrong)}\n"
+        self.expect([f"names '{name}', but git has no file" for name in wrong], {}, {gates.LIST: listed, "folder/a": "a\n"})
 
     def test_a_list_that_names_itself_can_still_change(self):
         itself = f'files = ["{gates.LIST}"]\n'
