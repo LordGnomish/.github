@@ -19,6 +19,7 @@
        last_day = 2027-02-15  # at most 60 days away
 
    One pull request brings the entry. The next one changes the file and takes the entry away again. Only the base counts.
+   In the shared repository a check or a test leaves checks.toml in the same way.
 
 A pull request into another branch is red, because its result would still count when somebody turns it to main. After
 that, close it and open it again.
@@ -225,6 +226,15 @@ def mistake(entry):
     return None
 
 
+def names_in_checks(files):
+    """Every check in checks.toml, and every test with its check in front. If nobody can read them, there are none."""
+    try:
+        checks = tomllib.loads(read(files, "checks.toml").decode())["checks"]
+        return {*checks, *(f"{name}/{test}" for name, check in checks.items() for test in check["tests"])}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return set()
+
+
 def change_problems(base, head):
     """Has a protected file changed without an entry in the base?"""
     try:
@@ -235,6 +245,8 @@ def change_problems(base, head):
         different = sorted(path for path, _ in base.items() ^ head.items() if path != LIST)
         entries, changes = [], dict.fromkeys(different, "has changed, but first the list of the base needs a repair")
     allowed = {(entry["path"], entry["sha256"]) for entry in entries if not mistake(entry)}
+    if os.environ["GITHUB_REPOSITORY"] == SHARED and (lost := names_in_checks(base) - names_in_checks(head)):
+        changes["checks.toml"] = f"has lost {sorted(lost)}"
     for path, what in changes.items():
         if (new := sha256(head, path)) != sha256(base, path) and (path, new) not in allowed:
             yield f"{path!r} {what}. It is now: {new}. In the base {LIST} has no good entry for that"

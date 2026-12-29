@@ -18,13 +18,14 @@ UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
 TESTS = ".github/workflows/tests.yml"
 WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {}\n  second:\n    needs: first\n  tests:\n    needs: [second]\n"
 LISTED = 'files = ["tests.py", "scanner.toml"]\n'  # the second one is not there
+CHECKS = '[checks.a]\ntests = ["test_a.T.test_1", "test_a.T.test_2"]\n[checks.b]\ntests = ["test_b.T.test_1"]\n'
 
 
 def caller(machine=UBUNTU, commit=COMMIT):
     return (HERE / "caller.yml").read_text().replace("COMMIT", commit).replace("MACHINE", machine)
 
 
-GOOD = {gates.GATES: caller(), TESTS: WORKFLOW, gates.LIST: LISTED, "tests.py": "old\n"}
+GOOD = {gates.GATES: caller(), TESTS: WORKFLOW, gates.LIST: LISTED, "tests.py": "old\n", "checks.toml": CHECKS}
 
 
 def rules(*names):
@@ -392,3 +393,23 @@ class TwoSteps(Case):
 
     def test_a_folder_in_the_list_would_protect_nothing(self):
         self.expect([f"names '{name}', but that is a link or a folder" for name in ("folder", "folder/")], {gates.LIST: 'files = ["folder", "folder/"]\n', "folder/a": "a\n"})
+
+
+class TheSharedRepository(Case):
+    def shared(self, reasons, checks, main=()):
+        GitHub.answers[f"/repos/{gates.SHARED}/rules/branches/main"] = rules(*OURS, "tests")
+        self.expect(reasons, {"checks.toml": checks, gates.LIST: LISTED}, main, GITHUB_REPOSITORY=gates.SHARED)
+
+    def test_a_check_that_is_gone_from_checks_toml(self):
+        less = CHECKS.partition("[checks.b]")[0]
+        self.shared(["'checks.toml' has lost ['b', 'b/test_b.T.test_1']. It is now: "], less)
+        self.shared(["'checks.toml' has lost ['a', 'a/test_a.T.test_1', 'a/test_a.T.test_2', 'b', 'b/test_b.T.test_1']. It is now: gone"], None)
+        self.shared(["'checks.toml' has lost ['a', "], "[checks")
+        self.shared([], less, {gates.LIST: LISTED + entry("checks.toml", less)})
+        self.expect([], {"checks.toml": less})  # another repository can have a file with this name
+
+    def test_one_test_that_is_gone_from_checks_toml(self):
+        self.shared(["'checks.toml' has lost ['a/test_a.T.test_2']"], CHECKS.replace(', "test_a.T.test_2"', ""))
+        self.shared(["'checks.toml' has lost ['a/test_a.T.test_2']"], CHECKS.replace("test_a.T.test_2", "test_a.T.test_3"))
+
+    def test_checks_toml_with_more(self): self.shared([], CHECKS + '[checks.c]\ntests = ["test_c.T.test_1"]\n')
