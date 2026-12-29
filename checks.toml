@@ -86,3 +86,17 @@ tests = [
     "test_known_holes.Holes.test_a_log_that_is_not_as_it_should_be", "test_known_holes.Holes.test_a_database_that_is_not_whole", "test_known_holes.Holes.test_an_old_database",
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
+
+[checks.gates]
+files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
+tests = [
+    "test_gates.TheFile.test_a_good_pull_request_and_a_good_main", "test_gates.TheFile.test_gates_yml_with_one_line_less", "test_gates.TheFile.test_gates_yml_with_one_line_more",
+    "test_gates.TheFile.test_gates_yml_in_another_order", "test_gates.TheFile.test_gates_yml_with_other_ends_of_lines", "test_gates.TheFile.test_gates_yml_is_gone",
+    "test_gates.TheFile.test_another_commit_in_one_of_its_places", "test_gates.TheFile.test_another_commit_than_the_one_that_gates_was_called_with",
+    "test_gates.TheFile.test_a_commit_that_main_of_the_shared_repository_does_not_have", "test_gates.TheFile.test_a_branch_or_a_tag_in_place_of_the_commit",
+    "test_gates.TheFile.test_a_private_repository_with_ubuntu_in_one_place", "test_gates.TheFile.test_a_private_repository_with_a_list_that_does_not_begin_with_self_hosted",
+    "test_gates.TheFile.test_a_public_repository_with_a_machine_of_its_own", "test_gates.TheFile.test_two_different_machines",
+    "test_gates.TheFile.test_the_run_of_every_day_asks_whether_it_is_private", "test_gates.TheRun.test_the_action_in_github",
+    "test_gates.TheRun.test_a_pull_request_into_another_branch_and_other_events", "test_gates.TheRun.test_github_gives_no_whole_answer",
+    "test_gates.TheRun.test_a_real_run_asks_only_github",
+]

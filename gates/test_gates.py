@@ -1,0 +1,192 @@
+"""Is gates.py red when it has to be? Each look makes a real repository. Only what GitHub answers is invented, by a small server."""
+
+import contextlib, http.server, io, json, os, re, subprocess, sys, tempfile, threading, unittest
+from pathlib import Path
+from unittest import mock
+
+import gates
+
+HERE = Path(__file__).resolve().parent
+ENVIRONMENT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+ENVIRONMENT |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false"}  # a new git tidies up later, on its own
+ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+COMMIT, OTHER = "0123456789" * 4, "9876543210" * 4
+EXAMPLE = "/repos/LordGnomish/example"
+COMPARE = f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
+OURS = ["size", "secrets", "workflows", "known-holes", "gates"]
+UBUNTU, HOME = "ubuntu-24.04", "[self-hosted, linux]"
+
+
+def caller(machine=UBUNTU, commit=COMMIT):
+    return (HERE / "caller.yml").read_text().replace("COMMIT", commit).replace("MACHINE", machine)
+
+
+GOOD = {gates.GATES: caller()}
+
+
+class GitHub(http.server.BaseHTTPRequestHandler):
+    """It answers only to somebody with the token. A number is an error, and bytes go out as they are."""
+
+    answers = {}
+
+    def do_GET(self):
+        answer = self.answers.get(self.path, 404) if self.headers["Authorization"] == "Bearer invented" else 401
+        body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        self.send_response(answer if isinstance(answer, int) else 200)
+        self.send_header("Content-Length", str(len(body) + body.endswith(b"~")))  # after a ~ the line breaks one byte too early
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+SERVER = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
+
+
+def setUpModule():
+    threading.Thread(target=SERVER.serve_forever, daemon=True).start()
+    unittest.addModuleCleanup(SERVER.server_close)
+    unittest.addModuleCleanup(SERVER.shutdown)
+
+
+def make(place, main, change):
+    """Main with these files on top of the good ones, and a pull request merged into it, as GitHub does it for a look."""
+
+    def git(*words):
+        subprocess.run(["git", *words], cwd=place, env=ENVIRONMENT, check=True, capture_output=True)
+
+    def commit(files):  # None takes a file away
+        for name, text in files.items():
+            Path(place, name).parent.mkdir(parents=True, exist_ok=True)
+            Path(place, name).unlink() if text is None else Path(place, name).write_text(text)
+        git("add", "--all")
+        git("commit", "--allow-empty", "--message=x")
+
+    git("init", "--initial-branch=main")
+    commit(GOOD | main)
+    if change is not None:
+        commit(change)
+        git("reset", "--hard", "HEAD^")
+        git("merge", "--no-ff", "--no-edit", "ORIG_HEAD")
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        GitHub.answers = {COMPARE: {"status": "ahead"}}
+
+    def variables(self, place, change, private):
+        """What GitHub sets for a run. If private is None, the event does not name the repository."""
+        event = Path(place, ".git/event.json")
+        event.write_text(json.dumps({} if private is None else {"repository": {"private": private}}))
+        ref, into = ("refs/heads/main", "") if change is None else ("refs/pull/7/merge", "main")
+        return ENVIRONMENT | {
+            "GITHUB_ACTION_PATH": f"/any/_actions/LordGnomish/.github/{COMMIT}/gates", "GITHUB_REPOSITORY": "LordGnomish/example",
+            "GITHUB_REF": ref, "GITHUB_BASE_REF": into, "GITHUB_EVENT_PATH": str(event), "GITHUB_TOKEN": "invented",
+            "GITHUB_API_URL": f"http://127.0.0.1:{SERVER.server_port}"}
+
+    def expect(self, reasons, change=None, main=(), private=False, **more):
+        """Main, or a pull request with this change, is red for exactly these reasons, in this order."""
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as place:
+            make(place, dict(main), change)
+            with mock.patch.dict(os.environ, self.variables(place, change, private) | more, clear=True), contextlib.chdir(place), contextlib.redirect_stdout(said):
+                red = gates.main()
+        self.compare(reasons, red, said.getvalue())
+
+    def compare(self, reasons, red, said):
+        found = [line for line in said.splitlines() if line.startswith("RED: ")]
+        self.assertEqual((red, len(found)), (bool(reasons), len(reasons)), said)
+        for reason, line in zip(reasons, found, strict=True):
+            self.assertIn(reason, line)
+        self.assertNotIn("invented", said)  # the token
+
+
+class TheFile(Case):
+    def differs(self, text, line, right, private=False):
+        self.expect([f" is {line!r}, and it has to be {right!r}"], {gates.GATES: text}, private=private)
+
+    def test_a_good_pull_request_and_a_good_main(self):
+        self.expect([], {"README.md": "new\n"})
+        self.expect([])
+        for machine in HOME, "[self-hosted]", "[self-hosted, Linux, X64, box_1.a]":
+            self.expect([], {gates.GATES: caller(machine)}, private=True)
+
+    def test_gates_yml_with_one_line_less(self):
+        self.differs(caller().replace("  contents: read\n\n", "  contents: read\n"), "jobs:", "")
+        self.differs(caller()[:-1], None, "")  # only the last end of a line
+
+    def test_gates_yml_with_one_line_more(self):
+        self.differs(caller() + "# more\n", "# more", "")
+        self.differs(caller().replace("jobs:\n", "env: {A: b}\njobs:\n"), "env: {A: b}", "jobs:")
+
+    def test_gates_yml_in_another_order(self):
+        one, two = "          persist-credentials: false", "          fetch-depth: 0"
+        self.differs(caller().replace(f"{one}\n{two}", f"{two}\n{one}"), two, one)
+
+    def test_gates_yml_with_other_ends_of_lines(self): self.expect(["Line 1 is"], {gates.GATES: caller().replace("\n", "\r\n")})
+
+    def test_gates_yml_is_gone(self): self.expect(["there is no .github/workflows/gates.yml"], {gates.GATES: None})
+
+    def test_another_commit_in_one_of_its_places(self):
+        for name in OURS[0], OURS[-1]:
+            self.expect([f"LordGnomish/.github/{name}@{OTHER}', and it has to be"], {gates.GATES: caller().replace(f"{name}@{COMMIT}", f"{name}@{OTHER}")})
+
+    def test_another_commit_than_the_one_that_gates_was_called_with(self): self.expect([f"size@{OTHER}', and"], {gates.GATES: caller(commit=OTHER)})
+
+    def test_a_commit_that_main_of_the_shared_repository_does_not_have(self):
+        for status, reasons in ("diverged", ["does not have"]), ("behind", ["does not have"]), ("identical", []):
+            GitHub.answers[COMPARE] = {"status": status}
+            self.expect(reasons, {})
+
+    def test_a_branch_or_a_tag_in_place_of_the_commit(self):
+        for name in "main", "v1", COMMIT[:7], COMMIT + "0":
+            GitHub.answers[f"/repos/LordGnomish/.github/compare/{name}...main"] = {"status": "identical"}
+            self.expect([f"was called with '{name}'"], {gates.GATES: caller(commit=name)}, GITHUB_ACTION_PATH=f"/any/_actions/LordGnomish/.github/{name}/gates")
+
+    def test_a_private_repository_with_ubuntu_in_one_place(self):
+        for text in caller(HOME).replace(HOME, UBUNTU, 1), UBUNTU.join(caller(HOME).rsplit(HOME, 1)), caller():
+            self.differs(text, f"    runs-on: {UBUNTU}", f"    runs-on: {HOME}", private=True)
+
+    def test_a_private_repository_with_a_list_that_does_not_begin_with_self_hosted(self):
+        for machine in "[linux, self-hosted]", "self-hosted", "[self-hosted-not]", "[self-hosted, linux] ":
+            self.differs(caller(machine), f"    runs-on: {machine}", f"    runs-on: {HOME}", private=True)
+
+    def test_a_public_repository_with_a_machine_of_its_own(self): self.differs(caller(HOME), f"    runs-on: {HOME}", f"    runs-on: {UBUNTU}")
+
+    def test_two_different_machines(self):
+        self.differs(caller(HOME).replace(HOME, "[self-hosted, box]", 1), f"    runs-on: {HOME}", "    runs-on: [self-hosted, box]", private=True)
+
+    def test_the_run_of_every_day_asks_whether_it_is_private(self):
+        for answer, machine, reasons in ({"private": True}, HOME, []), ({"private": True}, UBUNTU, ["Line"]), ({"private": False}, UBUNTU, []), (404, UBUNTU, [f"no whole answer to {EXAMPLE}:"]):
+            GitHub.answers[EXAMPLE] = answer
+            self.expect(reasons, None, {gates.GATES: caller(machine)}, private=None)
+
+
+class TheRun(Case):
+    def test_the_action_in_github(self):
+        action = (HERE / "action.yml").read_text()
+        with tempfile.TemporaryDirectory() as place, tempfile.TemporaryDirectory() as tools:
+            make(place, {}, {"json.py": "raise SystemExit\n", gates.GATES: "# more\n" + caller()})  # Python must not take this json.py
+            subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{place}", f"{tools}/work"], check=True)
+            Path(tools, "python3").symlink_to(sys.executable)
+            Path(tools, COMMIT).mkdir()
+            Path(tools, COMMIT, "gates").symlink_to(HERE)
+            outside = {name: value for name, value in os.environ.items() if not name.startswith("GITHUB_")}
+            github = self.variables(place, {}, False) | {"GITHUB_ACTION_PATH": f"{tools}/{COMMIT}/gates", "PATH": f"{tools}:{os.environ['PATH']}", "PYTHONPATH": ".", "TMPDIR": tools}
+            done = subprocess.run(["bash", "-c", re.search("run: (.*)", action)[1]], cwd=f"{tools}/work", env=outside | github, capture_output=True, text=True, check=False)
+            self.assertEqual((done.stderr, len(os.listdir(tools))), ("", 3))  # nothing stays behind
+        self.compare(["Line 1 is '# more'"], bool(done.returncode), done.stdout)
+        self.assertIn("persist-credentials: false", action)
+
+    def test_a_pull_request_into_another_branch_and_other_events(self):
+        for change, variables in ({}, {"GITHUB_BASE_REF": "other"}), (None, {"GITHUB_REF": "refs/heads/other"}), (None, {"GITHUB_REF": "refs/tags/main"}):
+            self.expect(["this is only for main and for a pull request into it"], change, **variables)
+
+    def test_github_gives_no_whole_answer(self):
+        for answer in 404, 500, b"{}", b'{"status": "ahead', b'{"status": "ahead"} ~':
+            GitHub.answers[COMPARE] = answer
+            self.expect([f"no whole answer to {COMPARE}"], {})
+        self.expect(["HTTPError 401"], {}, GITHUB_TOKEN="")
+
+    def test_a_real_run_asks_only_github(self): self.expect(["a real run asks only https://api.github.com"], {}, GITHUB_ACTIONS="true")
