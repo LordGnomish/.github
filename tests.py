@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Runs the tests of every shared check.
+
+checks.toml names every check, its files, and its tests. This compares that list
+with the source and with the tests that ran. A name that is gone, new, renamed,
+skipped or expected to fail is red, and so is a file or a folder that nobody has
+named, a hidden one and a link. Every action comes with its full commit.
+
+Always start it with python3 -I -B. Without -I Python takes a json.py from here in
+place of its own, before this file can say anything about it.
+"""
+
+import ast
+import functools
+import hashlib
+import io
+import json
+import platform
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+ACTIONLINT = "1.7.12"
+ARCHIVES = {
+    ("Linux", "x86_64"): ("linux_amd64", "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),
+    ("Linux", "aarch64"): ("linux_arm64", "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"),
+}
+FILES = {".git", ".gitignore", "LICENSE", "README.md", "checks.toml", "test_tests.py", "tests.py"}  # .git is a file in a second working folder
+TOP = {"name", "description", "inputs", "outputs", "runs"}
+STEP = {"name", "uses", "with", "env", "run", "shell", "working-directory"}  # no if and no continue-on-error: a step that is there also counts
+PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(/[\w-][\w.-]*)+@[0-9a-f]{40}", re.ASCII)
+NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?: (\S.*))?")
+PLAIN = re.compile(r"(?!.*: )[A-Za-z0-9_$(./].*(?<!:)")
+COMMAND = re.compile(r'python3 -I "\$GITHUB_ACTION_PATH/([a-z][a-z0-9_]*\.py)"')
+RUNNER = r"""
+import json, sys, unittest
+
+class Report(unittest.TestResult):
+    def __init__(self):
+        super().__init__()
+        self.ran = []
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.ran.append(test.id())
+
+result = Report()
+unittest.TestLoader().discover(".", pattern="test_*.py").run(result)
+kinds = ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses")
+with open(sys.argv[1], "w") as out:
+    json.dump({"ran": result.ran} | {kind: len(getattr(result, kind)) for kind in kinds}, out)
+"""
+
+
+class Bad(Exception):
+    """A form that is not allowed."""
+
+
+def listed_checks():
+    path = ROOT / "checks.toml"
+    if path.is_symlink() or not path.is_file():
+        raise Bad("checks.toml is missing or a link")
+    checks = tomllib.loads(path.read_text()).get("checks")
+    if not isinstance(checks, dict):
+        raise Bad("checks.toml has no checks table")
+    listed = {}
+    for name, body in checks.items():
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+            raise Bad(f"{name} is not the name of a folder")
+        if not isinstance(body, dict) or set(body) != {"files", "tests"}:
+            raise Bad(f"{name} must name its files and its tests")
+        files, tests = body["files"], body["tests"]
+        if not isinstance(files, list) or not isinstance(tests, list) or not all(isinstance(one, str) for one in [*files, *tests]):
+            raise Bad(f"{name} must name its files and its tests")
+        if len(files) != len(set(files)) or len(tests) != len(set(tests)):
+            raise Bad(f"{name} names something twice")
+        listed[name] = {"files": files, "tests": tests}
+    return listed
+
+
+def layout_problems(listed):
+    """Whatever lies around without a name: Python would take a json.py next to this file in place of its own."""
+    found = [f"{name} is gone" for name in listed if not (ROOT / name).is_dir()]
+    for path in sorted(ROOT.iterdir()):
+        if path.is_symlink():
+            found.append(f"{path.name} is a link")
+        elif path.name not in ({*listed, ".github", ".git"} if path.is_dir() else FILES):
+            found.append(f"{path.name} is something that nobody has named")
+    for path in sorted((ROOT / ".github").rglob("*")):
+        name = str(path.relative_to(ROOT))
+        if path.is_symlink():
+            found.append(f"{name} is a link")
+        elif not re.fullmatch(r"\.github/(workflows|actionlint\.yaml|workflows/[a-z][a-z0-9-]*\.yml)", name):
+            found.append(f"{name} is something that nobody has named")
+    return found
+
+
+def folder_files(folder):
+    names = []
+    for path in sorted(folder.iterdir()):
+        if path.is_symlink():
+            raise Bad(f"{path.name} is a link")
+        if path.name.startswith("."):
+            raise Bad(f"{path.name} is hidden")
+        if path.is_dir():
+            raise Bad(f"{path.name} is a folder that nobody has named")
+        names.append(path.name)
+    return names
+
+
+def source_tests(folder):
+    names = []
+    for path in sorted(folder.glob("test_*.py")):
+        tree = ast.parse(path.read_text(), filename=path.name)
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef) and item.name.startswith("test"):
+                        names.append(f"{path.stem}.{node.name}.{item.name}")
+    if len(names) != len(set(names)):
+        raise Bad("two tests have the same name, and only the last one runs")
+    return names
+
+
+def ran_tests(folder):
+    with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False) as handle:
+        path = Path(handle.name)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", RUNNER, str(path)], cwd=folder, capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise Bad("its tests do not pass")
+        try:
+            return json.loads(path.read_text())
+        except json.JSONDecodeError as error:
+            raise Bad("its tests do not pass") from error
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def same_names(kind, listed, found):
+    listed, found = set(listed), set(found)
+    problems = []
+    if gone := sorted(listed - found):
+        problems.append(f"{kind} gone: {gone}")
+    if new := sorted(found - listed):
+        problems.append(f"{kind} new: {new}")
+    return problems
+
+
+def read_yaml(text):
+    """The few forms of YAML that our own files need: a name with a value, with a block below it, or with a text after |, and lists of those.
+
+    Everything else is refused, so it does not matter what YAML makes of quotes, braces, anchors and tabs. The text after | is left out.
+    """
+    if not re.fullmatch(r"[\n -~]*", text):
+        raise Bad("a sign that is not allowed")
+    rows, inside = [], None
+    for line in text.split("\n"):
+        deep = len(line) - len(line.lstrip(" "))
+        if inside is not None and (deep > inside or not line.strip()):
+            continue
+        inside = None
+        body = line.strip().partition(" #")[0].rstrip()
+        if not body or body.startswith("#"):
+            continue
+        if body.startswith("- "):
+            rows.append((deep, None))
+            deep, body = deep + 2, body[2:]
+        rows.append((deep, body))
+        if body.endswith(": |"):
+            inside = deep
+    value = block(rows, 0)
+    if rows:
+        raise Bad(f"a form that is not allowed: {rows[0][1]}")
+    return value
+
+
+def block(rows, deep):
+    """Everything that stands at this depth. It takes its rows away. A row with None begins an item of a list."""
+    is_list = bool(rows) and rows[0][1] is None
+    result = [] if is_list else {}
+    while rows and rows[0][0] == deep and (rows[0][1] is None) == is_list:
+        if is_list:
+            rows.pop(0)
+            result.append(block(rows, deep + 2) if NAME.fullmatch(rows[0][1]) else plain(rows.pop(0)[1]))
+            continue
+        body = rows.pop(0)[1]
+        found = NAME.fullmatch(body)
+        if not found or found[1] in result:
+            raise Bad(f"a form that is not allowed: {body}")
+        if found[2] is None:
+            result[found[1]] = block(rows, deep + 2) if rows and rows[0][0] > deep else None
+        else:
+            result[found[1]] = "|" if found[2] == "|" else plain(found[2])
+    if not result:
+        raise Bad("a form that is not allowed: nothing stands where something has to stand")
+    return result
+
+
+def plain(text):
+    if not PLAIN.fullmatch(text):
+        raise Bad(f"a form that is not allowed: {text}")
+    return text
+
+
+def check_uses(node):
+    if isinstance(node, dict) and "uses" in node and not (isinstance(node["uses"], str) and PINNED.fullmatch(node["uses"])):
+        raise Bad(f"an action without a full commit: {node['uses']}")
+    for child in node.values() if isinstance(node, dict) else node if isinstance(node, list) else ():
+        check_uses(child)
+
+
+def check_action(action, files):
+    """An action is a row of steps, one of them runs the script, and nothing stands in it that is not in TOP and STEP."""
+    runs = action.get("runs")
+    if set(action) - TOP or not isinstance(runs, dict) or set(runs) != {"using", "steps"} or runs["using"] != "composite" or not isinstance(runs["steps"], list):
+        raise Bad("it is not an action with steps, or a name stands in it that is not allowed")
+    if any(not isinstance(step, dict) or set(step) - STEP for step in runs["steps"]):
+        raise Bad("a step with a name that is not allowed")
+    check_uses(action)
+    command = [COMMAND.fullmatch(str(step["run"])) for step in runs["steps"] if "run" in step]
+    if len(command) != 1 or not command[0] or command[0][1] not in files or command[0][1].startswith("test_"):
+        raise Bad("it has to run one script of its own folder, and nothing else")
+
+
+@functools.cache
+def actionlint():
+    """The program, fresh from its release. A copy that lies around somewhere could be another one."""
+    kind, digest = ARCHIVES.get((platform.system(), platform.machine()), ("", ""))
+    if not kind:
+        raise Bad("it has no checksum here for this machine")
+    with urllib.request.urlopen(f"https://github.com/rhysd/actionlint/releases/download/v{ACTIONLINT}/actionlint_{ACTIONLINT}_{kind}.tar.gz", timeout=60) as response:
+        archive = response.read()
+    if hashlib.sha256(archive).hexdigest() != digest:
+        raise Bad("it does not have its checksum")
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as files:
+        return files.extractfile("actionlint").read()
+
+
+def workflow_problems():
+    """Our own workflows stand in the same few forms as an action, so one reader is enough. actionlint knows whether GitHub understands them."""
+    files = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+    if not files:
+        return ["no workflow runs this"]
+    found = []
+    for path in files:
+        try:
+            check_uses(read_yaml(path.read_text()))
+        except Bad as error:
+            found.append(f"{path.name}: {error}")
+    with tempfile.TemporaryDirectory() as place:
+        program = Path(place, "actionlint")
+        try:
+            program.write_bytes(actionlint())
+        except (Bad, OSError) as error:
+            return [*found, f"actionlint: {error}"]
+        program.chmod(0o700)
+        options = ["-config-file", ROOT / ".github" / "actionlint.yaml", "-shellcheck=", "-pyflakes="]
+        done = subprocess.run([program, *options, *files], cwd=ROOT, capture_output=True, text=True, check=False)
+    if done.returncode:
+        print(done.stdout + done.stderr, file=sys.stderr)
+        found.append("a workflow is not right")
+    return found
+
+
+def problems(name, spec):
+    folder = ROOT / name
+    if folder.is_symlink() or not folder.is_dir():
+        return ["a check that was deleted"]
+    try:
+        files = folder_files(folder)
+    except Bad as error:
+        return [str(error)]
+    found = same_names("a file", spec["files"], files)
+    action = folder / "action.yml"
+    if "action.yml" not in files or not action.is_file():
+        found.append("it has no action.yml")
+    else:
+        try:
+            check_action(read_yaml(action.read_text()), files)
+        except Bad as error:
+            found.append(str(error))
+    try:
+        source = source_tests(folder)
+    except (Bad, SyntaxError, OSError) as error:
+        return [*found, f"its tests cannot be read: {error}"]
+    found.extend(same_names("a test", spec["tests"], source))
+    if not spec["tests"]:
+        found.append("it has no tests")
+        return found
+    try:
+        result = ran_tests(folder)
+    except Bad as error:
+        return [*found, str(error)]
+    found.extend(same_names("a test that ran", spec["tests"], result["ran"]))
+    if result["skipped"]:
+        found.append("a test was left out")
+    if result["expectedFailures"] or result["unexpectedSuccesses"]:
+        found.append("a test is expected to fail")
+    if result["failures"] or result["errors"]:
+        found.append("its tests do not pass")
+    return found
+
+
+def main():
+    try:
+        listed = listed_checks()
+    except (Bad, tomllib.TOMLDecodeError) as error:
+        print(str(error), file=sys.stderr)
+        return True
+    other = [*layout_problems(listed), *workflow_problems()]
+    wrong = {name: found for name, spec in listed.items() if (found := problems(name, spec))}
+    for item in other:
+        print(item, file=sys.stderr)
+    for name, found in wrong.items():
+        print(f"{name}: {'; '.join(found)}", file=sys.stderr)
+    print(f"{len(listed)} checks, {len(wrong) + len(other)} with a problem")
+    return bool(wrong or other)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
