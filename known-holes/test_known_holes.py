@@ -41,8 +41,7 @@ RUST, NOBODY = ADVISORIES["crates.io"], {"mark": "unmaintained", "summary": "Nob
 RUST += [advisory("TEST-0", withdrawn="2026-01-01T00:00:00Z"), advisory("TEST-5", versions=["1.2.0"]), advisory("TEST-6", end=("last_affected", "0.9.0"))]
 RUST += [advisory("TEST-2", "tired", aliases=["COPY-2"], **NOBODY), advisory("COPY-2", "tired", summary="Nobody is there")]
 RUST += [advisory("TEST-3", "tired-and-holey", aliases=["COPY-3"], **NOBODY), advisory("COPY-3", "tired-and-holey", summary="Anybody can come in")]
-RUST += [advisory("TEST-4", "renamed", versions=["1.0.0"]), advisory("COPY-4", "renamed", versions=["1.1.0"], aliases=["CVE-4"])]
-RUST += [advisory("TEST-7", "holey-too", aliases=["CVE-1"])]
+RUST += [advisory("TEST-4", "renamed", versions=["1.0.0"], aliases=["CVE-4", "CVE-1"]), advisory("COPY-4", "renamed", versions=["1.1.0"], aliases=["CVE-4"])]
 
 
 def setUpModule():
@@ -52,8 +51,7 @@ def setUpModule():
             for one in advisories:
                 pack.writestr(f"{one['id']}.json", json.dumps(one))
     (PLACE / "settings").write_text("[user]\nname = Somebody\nemail = somebody@example.com\n[maintenance]\nauto = false\n")
-    program = Path(copy).read_bytes() if (copy := os.environ.get("OSV_SCANNER")) else known_holes.fetch(known_holes.SCANNER)[0]
-    (PLACE / "osv-scanner").write_bytes(program)
+    (PLACE / "osv-scanner").write_bytes(Path(copy).read_bytes() if (copy := os.environ.get("OSV_SCANNER")) else known_holes.fetch(known_holes.SCANNER)[0])
     (PLACE / "python3").symlink_to(sys.executable)  # so that the action takes the same Python as the tests
 
 
@@ -67,10 +65,11 @@ def pins(version="1.0.0", address="https://example.com/ours/Holey"):
 
 GREEN = []  # no reason to be red
 HOLE, REPAIRED = {"Cargo.lock": crate("1.0.0")}, {"Cargo.lock": crate("2.0.0")}
+SECOND, ELSEWHERE = {"other/Cargo.lock": crate("1.0.0")}, {"lock": "other/Cargo.lock"}  # a second program with the hole, and what its entry has
 GO = "module example.com/ours\ngo {}\nrequire example.com/{} v1.0.0\n"
 NPM = json.dumps({"lockfileVersion": 3, "packages": {"node_modules/holey": {"version": "1.0.0"}}})
 ALL = HOLE | {"package-lock.json": NPM, "go.mod": GO.format("1.22", "holey"), "Package.resolved": pins(), "requirements.txt": "holey==1.0.0"}
-GOOD = {"number": "TEST-1", "kind": "crates.io", "name": "holey", "versions": ["1.0.0"], "needed_by": "our door"}
+GOOD = {"number": "TEST-1", "kind": "crates.io", "name": "holey", "lock": "Cargo.lock", "versions": ["1.0.0"], "needed_by": "our door"}
 GOOD |= {"reason": "nobody comes this way", "last_day": TODAY + datetime.timedelta(days=60)}
 
 
@@ -128,8 +127,8 @@ class Holes(unittest.TestCase):
 
     def test_a_hole_that_comes_with_its_entry(self):
         self.expect(["the base does not have", "has a known hole"], REPAIRED, HOLE | entries())
-        too = {"Cargo.lock": crate("1.0.0") + crate("1.0.0", "holey-too")} | entries({"number": "CVE-1"}, {"number": "CVE-1", "name": "holey-too"})
-        self.expect(["CVE-1 for crates.io holey-too is for a hole that the base", "holey-too 1.0.0 in Cargo.lock has a known hole"], HOLE, too)
+        too = {"Cargo.lock": crate("1.0.0") + crate("1.0.0", "renamed")} | entries({"number": "CVE-1"}, {"number": "CVE-1", "name": "renamed"})
+        self.expect(["CVE-1 for crates.io renamed in Cargo.lock is for a hole that the base", "renamed 1.0.0 in Cargo.lock has a known hole"], HOLE, too)
 
     def test_an_entry_without_a_hole_in_the_base(self):
         self.expect(["is not there"], REPAIRED, entries())
@@ -139,7 +138,10 @@ class Holes(unittest.TestCase):
     def test_an_entry_for_another_version_or_library(self):
         others = {"versions": ["1.0.1"]}, {"versions": []}, {"kind": "npm"}, {"name": "tired"}, {"number": "TEST-2"}
         self.expect(["now: 1.0.0"] * 2 + ["is not there"] * 3 + ["has a known hole"], HOLE | entries(*others))
-        self.expect(["npm holey 1.0.0 in web/package-lock.json has a known hole"], HOLE | entries() | {"web/package-lock.json": NPM})
+
+    def test_an_entry_for_another_lock_file(self):
+        self.expect(["crates.io holey 1.0.0 in other/Cargo.lock has a known hole"], HOLE | SECOND | entries())
+        self.expect(GREEN, HOLE | SECOND | entries({}, ELSEWHERE))
 
     def test_an_entry_that_lacks_something_or_is_over(self):
         reasons = [f"nothing usable as {field}" for field in (*GOOD, "reason", "last_day")] + ["is over", "more than 60 days", "has a known hole"]
@@ -150,36 +152,29 @@ class Holes(unittest.TestCase):
     def test_an_entry_for_a_hole_that_is_gone(self):
         self.expect(["Delete it"], HOLE | entries(), REPAIRED)
         self.expect(["Delete it"], REPAIRED | entries())
-        self.expect(GREEN, HOLE | {"other/Cargo.lock": crate("1.0.0")} | entries(), REPAIRED)  # it is still in the other place
 
     def test_a_new_advisory(self):
         self.expect(["has a known hole"], HOLE, {"README.md": "Something else"})
-        self.expect(GREEN, HOLE, REPAIRED)
-        self.expect(GREEN, ALL, entries(*({"kind": kind.removesuffix("URL"), "name": name} for kind, name in NAMES.items())))
+        self.expect(GREEN, ALL, entries(*({"kind": kind.removesuffix("URL"), "name": NAMES[kind], "lock": lock} for kind, lock in zip(NAMES, ALL, strict=True))))
 
     def test_a_library_in_another_version(self):
         update, named, new = {"Cargo.lock": crate("1.1.0")}, {"versions": ["1.0.0", "1.1.0"]}, {"versions": ["1.1.0"]}
-        red = ["does not count for 1.1.0, which the base does not have in Cargo.lock. Repair the hole, or first bring ", "has a known hole"]
+        red = ["does not count for 1.1.0, which the base does not have there. Repair the hole, or first bring ", "has a known hole"]
         for change in update, update | entries(named), update | entries(new):
             self.expect(red, HOLE | entries(), change)
-        two = {"Cargo.lock": crate("1.0.0") + crate("1.1.0")}
-        self.expect([*red, "has a known hole"], HOLE | entries(), two | entries(named))
+        self.expect([*red, "has a known hole"], HOLE | entries(), {"Cargo.lock": crate("1.0.0") + crate("1.1.0")} | entries(named))
         self.expect(red, HOLE | entries(named | {"last_day": TODAY - datetime.timedelta(days=1)}), update | entries(named))
-        old, both = ({"Cargo.lock": crate(version) + crate(version, "holey-too")} for version in ("1.0.0", "1.1.0"))
-        too = {"number": "CVE-1", "name": "holey-too"}  # the base names the version only for the other library
-        self.expect([f"holey-too {red[0]}", "holey-too 1.1.0 in Cargo.lock has a known hole"], old | entries(named, too), both | entries(named, named | too))
+        second = {"other/Cargo.lock": crate("1.1.0")} | entries(named, named | ELSEWHERE)  # the base names the version only for the first program
+        self.expect([f"in other/Cargo.lock {red[0]}", " in other/Cargo.lock has a known hole"], HOLE | SECOND | entries(named, ELSEWHERE), second)
         # The honest way: a pull request with only the entry, then main, then the pull request with the version.
         for main, change in (entries(), entries(named)), (entries(named), None), (entries(named), update), (entries(named), update | entries(new)):
             self.expect(GREEN, HOLE | main, change)
-        self.expect(["now: 1.0.0, 1.1.0", "has a known hole", "has a known hole"], HOLE | entries(named), two | entries())
+        self.expect(["now: 1.0.0, 1.1.0", " 1.0.0 in", " 1.1.0 in"], HOLE | entries(named), {"Cargo.lock": crate("1.0.0") + crate("1.1.0")} | entries())
 
     def test_a_hole_in_another_place(self):
-        place = "that the base does not have in other/Cargo.lock. No entry excuses it there. For a move: repair the hole first, then move the file"
-        other, both = {"other/Cargo.lock": crate("1.0.0")}, entries({"versions": ["1.1.0", "1.0.0"]})
-        for main, change in (entries(), other), (both, {"other/Cargo.lock": crate("1.1.0")}):  # a second program, and one with a version that may come
-            self.expect([place, " in Cargo.lock has a known hole", " in other/Cargo.lock has a known hole"], HOLE | main, change)
-        for first in None, crate("2.0.0"):  # the file was only moved, or the first program is repaired
-            self.expect([place, " in other/Cargo.lock has a known hole"], HOLE | entries(), other | {"Cargo.lock": first})
+        there = "in other/Cargo.lock is for a hole that the base does not have there. No entry excuses it. For a move: repair the hole first, then move the file"
+        for change in entries({}, ELSEWHERE), {"Cargo.lock": None} | entries(ELSEWHERE), REPAIRED | entries(ELSEWHERE):  # one more, a move, an exchange
+            self.expect([there, " in other/Cargo.lock has a known hole"], HOLE | entries(), SECOND | change)
 
     def test_another_number_for_the_same_hole(self):
         self.expect(GREEN, HOLE, entries({"number": "CVE-1", "name": "Holey"}))
@@ -212,12 +207,10 @@ class Holes(unittest.TestCase):
         self.expect(GREEN, files)
 
     def test_open_requirements(self):
-        web = "https://example.com"
-        lines = ["fine", "fine>=1", "fine==1.*", "fine==1,<2", f"-e git+{web}", f"--editable=git+{web}", f"fine @ {web}"]
-        lines += ["-r any.txt", "-c any.txt", "--requirement=any.txt", "--constraint any.txt"]
+        web, words = "https://example.com", ("-r ", "-c ", "--requirement=", "--constraint ")
+        lines = ["fine", "fine>=1", "fine==1.*", "fine==1,<2", f"-e git+{web}", f"--editable=git+{web}", f"fine @ {web}", *(f"{word}any.txt" for word in words)]
         self.expect([f"requirements.txt leaves open what comes with this line: {line}" for line in lines], {"requirements.txt": "# why\r" + "\n".join(lines)})
-        fixed = [f"--index-url {web}", f"-i {web}", "-e .", "--editable=./own", ".[more]", "fine==1  # not fine>=1"]
-        fixed += ["-r requirements/a.txt", "--requirement=requirements/a.txt", "--constraint requirements/a.txt"]
+        fixed = [f"--index-url {web}", f"-i {web}", "-e .", "--editable=./own", ".[more]", "fine==1  # not 2", *(f"{word}requirements/a.txt" for word in words)]
         self.expect(GREEN, {"requirements.txt": "\n".join(fixed), "requirements/a.txt": "-c ../requirements.txt"})
 
     def test_what_nobody_can_look_at(self):
@@ -232,11 +225,19 @@ class Holes(unittest.TestCase):
         for path, text in ("package.json", "{"), (".github/known-holes.toml", "[hole]\nnumber = 'TEST-1'"), ("Package.resolved", '{"version": 4}'):
             self.expect([f"{path} in HEAD"], {path: text})
 
-    def test_a_lock_file_that_is_passed_over(self):
-        # Nobody knows one that osv-scanner passes over. So here the script itself forgets to hand over all but the first one.
-        script = (HERE / "known_holes.py").read_text().replace("for folder in folders for file in", "for folder in [*folders][:1] for file in")
-        (PLACE / "known_holes.py").write_text(script)
-        self.expect(["osv-scanner did not look at a/Cargo.lock, b/go.mod in HEAD ("], REPAIRED | {"a/Cargo.lock": "", "b/go.mod": "module b"}, action=PLACE)
+    def test_a_log_that_is_not_as_it_should_be(self):
+        # osv-scanner itself always writes the same lines. So here a copy of the script reads its log with a small change.
+        script, every = (HERE / "known_holes.py").read_text(), ALL | {"old/Package.resolved": pins(None)}  # with these files every line comes but one
+        more = " + ''.join(done.stderr[:at.start()] + '#' + done.stderr[at.end():] for at in re.finditer(f'(?<= )[0-9]|{scanner.parent}|$', done.stderr, re.M))"
+        for files, change, reason, times in (
+            (REPAIRED | {"b/go.mod": "module b"}, ".partition('Scanned')[0]", "did not look exactly once at Cargo.lock, b/go.mod in HEAD (", 1),
+            (REPAIRED, " * 2", "did not look exactly once at Cargo.lock in HEAD (", 1),
+            (REPAIRED, ".replace('Cargo.lock file', 'other.lock file')", "/other.lock file and found 1 package", 1),
+            (every, more, "#", 40),  # each line comes again with a # for one number, for our folder or at its end, and the last # is alone
+            ({}, more, "No package sources found#", 1),
+        ):
+            (PLACE / "known_holes.py").write_text(script.replace("    # For a hole", f"    done.stderr = done.stderr{change}\n    # For a hole"))
+            self.assertEqual(self.expect([reason], files, action=PLACE).count(reason), times)
 
     def test_a_database_that_is_not_whole(self):
         def answer(server, content, length):
@@ -245,8 +246,7 @@ class Holes(unittest.TestCase):
                 line.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n".encode() + content)
 
         whole = (PLACE / "database/crates.io/all.zip").read_bytes()
-        first = 30 + len("TEST-1.json")  # there its first file begins
-        damaged, empty = whole[:first] + b"\xff" + whole[first + 1 :], b"PK\5\6" + bytes(18)
+        damaged, empty = whole[:41] + b"\xff" + whole[42:], b"PK\5\6" + bytes(18)  # at 41 its first file begins
         missing, broken = "could not be fetched completely", [(text, 0, "database for crates.io is ") for text in (whole[:900], damaged, b"<html>", empty)]
         for content, lost, reason in *broken, (whole, 1, missing), (whole, 0, "does not say that it was changed in the last 7 days"):
             with self.subTest(content=content[:50]), socket.create_server(("127.0.0.1", 0)) as server:
@@ -258,8 +258,7 @@ class Holes(unittest.TestCase):
         shutil.copytree(PLACE / "database", PLACE / "old")
         for old, days in (None, 6.99), ("npm", -0.01), *((kind, 7.01) for kind in NAMES):
             for kind in NAMES:
-                changed = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=days if kind == old else 6.99)
-                os.utime(PLACE / "old" / kind / "all.zip", (0, changed.timestamp()))
+                os.utime(PLACE / "old" / kind / "all.zip", (0, datetime.datetime.now(datetime.UTC).timestamp() - (days if kind == old else 6.99) * 24 * 60 * 60))
             with self.subTest(old=old, days=days):
                 red = [f"for {old} does not say that it was changed in the last 7 days"] if old not in (None, "SwiftURL") else ["has a known hole"] * 5
                 self.expect(red, ALL, database=f"file://{PLACE}/old")
@@ -274,12 +273,9 @@ class Holes(unittest.TestCase):
 
     def test_what_it_says(self):
         checksum = hashlib.sha256((PLACE / "database/crates.io/all.zip").read_bytes()).hexdigest()
-        lines = [
-            f"osv-scanner 2.8.1, SHA-256 {known_holes.CHECKSUM}",
-            rf"Database for crates.io: fetched {TODAY} \d\d:\d\d:\d\d UTC, last changed .* GMT, SHA-256 {checksum}",
-            r"HEAD \(\w{12}\): 1 libraries in 2 lock files: Cargo.lock, a/Cargo.lock",
-            r"HEAD\^1 \(\w{12}\): 1 libraries in 2 lock files: Cargo.lock, a/Cargo.lock",
-            f"The entry TEST-1 for crates.io holey is used until {TODAY + datetime.timedelta(days=60)}",
-        ]
-        self.assertRegex(self.expect(GREEN, HOLE | {"a/Cargo.lock": ""}, entries()), "^" + "\n".join(lines) + "\n$")
+        lines = [f"osv-scanner 2.8.1, SHA-256 {known_holes.CHECKSUM}"]
+        lines += [rf"Database for crates.io: fetched {TODAY} \d\d:\d\d:\d\d UTC, last changed .* GMT, SHA-256 {checksum}"]
+        lines += [rf"{name} \(\w{{12}}\): 1 libraries in 2 lock files: Cargo.lock, a/Cargo.lock" for name in ("HEAD", r"HEAD\^1")]
+        lines += [f"The entry TEST-1 for crates.io holey in Cargo.lock is used until {TODAY + datetime.timedelta(days=60)}", "$"]
+        self.assertRegex(self.expect(GREEN, HOLE | {"a/Cargo.lock": ""}, entries()), "^" + "\n".join(lines))
         self.assertEqual(ACTION["persist-credentials"], "false")  # no token stays behind

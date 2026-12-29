@@ -78,11 +78,11 @@ tests = [
 files = ["action.yml", "known_holes.py", "test_known_holes.py"]
 tests = [
     "test_known_holes.Holes.test_a_known_hole", "test_known_holes.Holes.test_a_hole_that_comes_with_its_entry", "test_known_holes.Holes.test_an_entry_without_a_hole_in_the_base",
-    "test_known_holes.Holes.test_an_entry_for_another_version_or_library", "test_known_holes.Holes.test_an_entry_that_lacks_something_or_is_over",
-    "test_known_holes.Holes.test_an_entry_for_a_hole_that_is_gone", "test_known_holes.Holes.test_a_new_advisory", "test_known_holes.Holes.test_a_library_in_another_version",
-    "test_known_holes.Holes.test_a_hole_in_another_place", "test_known_holes.Holes.test_another_number_for_the_same_hole",
-    "test_known_holes.Holes.test_a_library_that_nobody_looks_after", "test_known_holes.Holes.test_a_manifest_and_its_lock_file", "test_known_holes.Holes.test_open_requirements",
-    "test_known_holes.Holes.test_what_nobody_can_look_at", "test_known_holes.Holes.test_a_lock_file_that_is_passed_over",
-    "test_known_holes.Holes.test_a_database_that_is_not_whole", "test_known_holes.Holes.test_an_old_database", "test_known_holes.Holes.test_another_checksum",
-    "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
+    "test_known_holes.Holes.test_an_entry_for_another_version_or_library", "test_known_holes.Holes.test_an_entry_for_another_lock_file",
+    "test_known_holes.Holes.test_an_entry_that_lacks_something_or_is_over", "test_known_holes.Holes.test_an_entry_for_a_hole_that_is_gone",
+    "test_known_holes.Holes.test_a_new_advisory", "test_known_holes.Holes.test_a_library_in_another_version", "test_known_holes.Holes.test_a_hole_in_another_place",
+    "test_known_holes.Holes.test_another_number_for_the_same_hole", "test_known_holes.Holes.test_a_library_that_nobody_looks_after",
+    "test_known_holes.Holes.test_a_manifest_and_its_lock_file", "test_known_holes.Holes.test_open_requirements", "test_known_holes.Holes.test_what_nobody_can_look_at",
+    "test_known_holes.Holes.test_a_log_that_is_not_as_it_should_be", "test_known_holes.Holes.test_a_database_that_is_not_whole", "test_known_holes.Holes.test_an_old_database",
+    "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
