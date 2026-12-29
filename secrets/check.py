@@ -16,11 +16,11 @@ What was found and is harmless gets an entry in .github/known-examples.toml, wit
     origin = "Invented for the test of the login."
 
 Only an invented value gets an entry, because the checksum of a real password can be guessed. A real value is made
-worthless, and the owner decides what happens to the history. An entry is for what the base has already. What a pull
-request brings is always red, also a value that has an entry. Whoever needs one builds it out of two parts.
+worthless, and the owner decides what happens to the history. An entry is for what the base has already. A new value is
+red in every single commit, and what the whole change brings in the end is red even with an entry. Whoever needs an
+invented value builds it out of two parts. Whether an entry tells the truth, somebody else has to see in the pull request.
 
 gitleaks looks at the content of files. It does not look at their names, at the text of commits, or into archives.
-Whether an entry tells the truth, somebody else has to see in the pull request.
 Errors of git and gitleaks are not shown, because they could quote a value. Only their number is.
 """
 
@@ -35,7 +35,6 @@ import tarfile
 import tempfile
 import tomllib
 import urllib.request
-from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
@@ -56,7 +55,7 @@ class Problem(Exception):
 class Finding(NamedTuple):
     commit: str
     key: tuple  # what an entry has to name: the rule, the path and the checksum of the value
-    place: str  # exactly where, in words
+    place: str  # the same in words, for people
     value: str
 
 
@@ -128,29 +127,29 @@ def examples(history, commit):
     return excused
 
 
-def findings(gitleaks, history, base, head):
-    """All that gitleaks finds in both commits and in everything before them."""
+def findings(gitleaks, history, base, head, whole):
+    """All that gitleaks finds in these commits and in everything before them."""
     how = "-m --text --no-renames"  # merges count, a file that is not text counts, and a file that was moved is a new one
-    done = run(gitleaks, "git", "--no-banner", "--log-level=error", "--ignore-gitleaks-allow", "--exit-code=0", "--report-format=json", "--report-path=-", f"--log-opts={how} {base} {head} end", folder=history)
+    done = run(gitleaks, "git", "--no-banner", "--log-level=error", "--ignore-gitleaks-allow", "--exit-code=0", "--report-format=json", "--report-path=-", f"--log-opts={how} {base} {head} {whole} end", folder=history)
     found, end = json.loads(done.stdout or "[]"), git(history, "rev-parse", "end")
     if done.stderr or all(one["Commit"] != end for one in found):
         raise Problem("gitleaks has not read everything.")
-    return [finding(history, one) for one in found if one["Commit"] != end]
+    return [finding(history, one, whole) for one in found if one["Commit"] != end]
 
 
-def finding(history, one):
+def finding(history, one, whole):
     commit, path, rule, value = one["Commit"], one["File"], one["RuleID"], one["Secret"]
-    # A rule that only knows the name of a file gives no value. Then the whole file is the value.
-    whole = value.encode() or run("git", "cat-file", "blob", f"{commit}:{path}", folder=history).stdout
-    place = f"{rule} in {path!r}, line {one['StartLine']}, commit {commit}, column {one['StartColumn']}"
-    return Finding(commit, (rule, path, hashlib.sha256(whole).hexdigest()), place, value)
+    # A rule that only knows the name of a file gives no value. Then the content of the file is the value.
+    secret = value.encode() or run("git", "cat-file", "blob", f"{commit}:{path}", folder=history).stdout
+    place = f"{rule} in {path!r}, line {one['StartLine']}, " + ("in the whole change" if commit == whole else f"commit {commit}")
+    return Finding(commit, (rule, path, hashlib.sha256(secret).hexdigest()), place, value)
 
 
-def wrong(found, entries, in_base, brought):
+def wrong(found, entries, in_base, whole):
     """What makes the check red: the reason, and the places."""
     return {
         "New. Take it out of the commits, and make it worthless if it is real. No entry can excuse it:":
-            [one.place for one in found if one.key not in in_base or one.place in brought],
+            [one.place for one in found if one.key not in in_base or one.commit == whole],
         f"In the history of the base, without an entry in {LIST}. An invented value gets one. A real one is made worthless, and the owner decides about the history:":
             [one.place for one in found if one.key in in_base and one.key not in entries],
         "Entries that fit no finding in the history of the base:":
@@ -166,13 +165,11 @@ def check(commits, archive, folder):
     before = set(git(history, "rev-list", base).split())
     new = set(git(history, "rev-list", head).split()) - before
     entries = examples(history, head)
-    found = findings(gitleaks, history, base, head)
+    # The whole change as one commit on top of the base. So it does not matter which way something came in.
+    whole = git(history, "-c", "user.name=x", "-c", "user.email=x@example.com", "commit-tree", f"{head}^{{tree}}", "-p", base, "-m", "x")
+    found = findings(gitleaks, history, base, head, whole)
     in_base = {one.key for one in found if one.commit in before}
-    # A merge is compared with each of its parents. What it only carries on is missing in one of these comparisons.
-    parents = {commit: more for commit, *more in map(str.split, git(history, "rev-list", "--parents", head).split("\n"))}
-    times = Counter(one.place for one in found)
-    brought = {one.place for one in found if one.commit in new and times[one.place] >= len(parents[one.commit])}
-    red = wrong(found, entries, in_base, brought)
+    red = wrong(found, entries, in_base, whole)
 
     lines = [f"gitleaks {VERSION} has looked at {len(before | new)} commits, {len(new)} of them new.", "These entries were used:"]
     lines += [name for key, name in entries.items() if key in in_base] or ["none"]

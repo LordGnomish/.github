@@ -94,11 +94,10 @@ class Case(unittest.TestCase):
         self.git("switch", "--quiet", "main")
         self.git("merge", "--quiet", "--no-ff", "--message=x", name)
 
-    def merge_that_brings(self, files):
-        """A merge commit with something in it that is on neither side."""
+    def merge_that_brings(self, files, meanwhile=None):
         self.pull_request({"a.txt": "a\n"})
         self.git("switch", "--quiet", "main")
-        self.commit({"b.txt": "b\n"})
+        self.commit(meanwhile or {"b.txt": "b\n"})
         self.git("switch", "--quiet", "change")
         self.git("merge", "--quiet", "--no-ff", "--no-commit", "main")
         return self.commit(files)
@@ -175,13 +174,16 @@ class Excused(Case):
         changed = self.commit({"again.txt": f"{token('known')}\n{token('real')}\n"})
         self.red("RED: New", f"github-pat in 'moved.txt', line 1, commit {moved}", f"github-pat in 'again.txt', line 2, commit {changed}")
 
-    def test_a_known_value_that_was_gone_and_comes_back(self):
-        self.commit({"example.txt": "gone\n"})
-        commit = self.merge_that_brings({"example.txt": token("known")})
-        self.red("RED: New", f"github-pat in 'example.txt', line 1, commit {commit}")
+    def test_a_known_value_that_comes_back_with_a_merge_or_with_an_ordinary_commit(self):
+        self.merge_that_brings({"example.txt": token("known")}, meanwhile={"example.txt": "gone\n"})
+        self.red("RED: New", "github-pat in 'example.txt', line 1, in the whole change")
         self.git("switch", "--quiet", "main")
-        [commit] = self.pull_request({"example.txt": token("known")}, name="next")
-        self.red("RED: New", f"github-pat in 'example.txt', line 1, commit {commit}")
+        self.pull_request({"example.txt": token("known")}, name="next")
+        self.red("RED: New", "github-pat in 'example.txt', line 1, in the whole change")
+
+    def test_an_older_branch_with_a_known_value_that_main_still_has(self):
+        self.merge_that_brings({"c.txt": "c\n"})
+        self.green("entry 1: 'github-pat' in 'example.txt'")
 
     def test_an_entry_that_differs_in_one_thing(self):
         value = checksum(token("known"))
