@@ -355,7 +355,7 @@ class TwoSteps(Case):
     def test_a_protected_file_that_is_replaced_by_a_link_or_a_folder(self):
         allowed = {gates.LIST: LISTED + entry("tests.py", "same.py") + entry("tests.py", None)}
         for change in {"tests.py": Path("same.py"), "same.py": "old\n"}, {"tests.py": None, "tests.py/__main__.py": "old\n"}:
-            self.expect([self.CHANGED + "a link or a folder", "names 'tests.py', but that is a link or a folder"], change | {gates.LIST: LISTED}, allowed)
+            self.expect([self.CHANGED + "a link or a folder", "names 'tests.py', but git has no file"], change | {gates.LIST: LISTED}, allowed)
 
     def test_the_list_is_deleted_together_with_the_change(self):
         for text in None, 'files = ["scanner.toml"]\n':
@@ -391,8 +391,13 @@ class TwoSteps(Case):
             self.expect([], {gates.LIST: LISTED}, {gates.LIST: text})
         self.expect([f"'{name}' has changed, but first the list" for name in ("new.py", "tests.py")], {gates.LIST: LISTED, "tests.py": "new\n", "new.py": ""}, {gates.LIST: "files = ["})
 
-    def test_a_folder_in_the_list_would_protect_nothing(self):
-        self.expect([f"names '{name}', but that is a link or a folder" for name in ("folder", "folder/")], {gates.LIST: 'files = ["folder", "folder/"]\n', "folder/a": "a\n"})
+    def test_a_name_in_the_list_that_would_protect_nothing(self):
+        wrong = ["folder", "folder/", "/tests.py", "./tests.py", "folder/../tests.py"]
+        self.expect([f"names '{name}', but git has no file" for name in wrong], {gates.LIST: f"files = {json.dumps(wrong)}\n", "folder/a": "a\n"})
+
+    def test_a_list_that_names_itself_can_still_change(self):
+        itself = f'files = ["{gates.LIST}"]\n'
+        self.expect([], {gates.LIST: itself + entry("tests.py", "new\n")}, {gates.LIST: itself})
 
 
 class TheSharedRepository(Case):

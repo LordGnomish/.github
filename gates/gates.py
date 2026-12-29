@@ -19,7 +19,7 @@
        last_day = 2027-02-15  # at most 60 days away
 
    One pull request brings the entry. The next one changes the file and takes the entry away again. Only the base counts.
-   In the shared repository a check or a test leaves checks.toml in the same way.
+   The list itself can always change. In the shared repository a check or a test leaves checks.toml in the same two steps.
 
 A pull request into another branch is red, because its result would still count when somebody turns it to main. After
 that, close it and open it again.
@@ -71,7 +71,7 @@ def sha256(files, path):
     """The SHA-256 of a file, or the word gone. A link or a folder in its place gets neither, so no entry fits it."""
     if files.get(path, ("",))[0] in ("100644", "100755"):
         return hashlib.sha256(read(files, path)).hexdigest()
-    return NO_FILE if path in files or any(other.startswith(f"{path.rstrip('/')}/") for other in files) else "gone"
+    return NO_FILE if path in files or any(other.startswith(f"{path}/") for other in files) else "gone"
 
 
 def ask(address, wanted):
@@ -209,7 +209,7 @@ def read_list(files):
         raise Bad(f"{LIST} cannot be read: {error}") from error
     if len(found) > 2 or not all(isinstance(one, list) for one in found.values()) or not all(isinstance(path, str) for path in found["files"]):
         raise Bad(f"{LIST} has files = [...] and [[change]], and nothing else")
-    return found["files"], found["change"]
+    return [path for path in found["files"] if path != LIST], found["change"]  # if it could name itself, nobody could bring an entry
 
 
 def mistake(entry):
@@ -256,8 +256,8 @@ def entry_problems(head):
     """Does something stand in the list that is wrong, or not needed any more?"""
     paths, entries = read_list(head)
     for path in paths:
-        if sha256(head, path) == NO_FILE:
-            yield f"{LIST} names {path!r}, but that is {NO_FILE}"
+        if sha256(head, path) == NO_FILE or {"", ".", ".."} & {*path.split("/")}:
+            yield f"{LIST} names {path!r}, but git has no file with such a name"
     for number, entry in enumerate(entries, 1):
         if why := mistake(entry):
             yield f"entry {number} of {LIST} {why}"
