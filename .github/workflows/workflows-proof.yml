@@ -1,0 +1,19 @@
+name: Proof of the check for workflows
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  workflows:
+    name: The real action
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: LordGnomish/.github/workflows@cursor/c16-3-workflows-check-ff28
