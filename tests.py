@@ -57,6 +57,10 @@ class Bad(Exception):
     """A form that is not allowed."""
 
 
+def plain_name(name):
+    return bool(name) and name not in {".", ".."} and "/" not in name and "\\" not in name and not name.startswith(".") and all(char.isalnum() or char in "._-" for char in name)
+
+
 def listed_checks():
     path = ROOT / "checks.toml"
     if path.is_symlink() or not path.is_file():
@@ -66,6 +70,8 @@ def listed_checks():
         raise Bad("checks.toml has no checks table")
     listed = {}
     for name, body in checks.items():
+        if not plain_name(name):
+            raise Bad(f"{name} is not one plain folder name")
         if not isinstance(body, dict) or set(body) != {"files", "tests"}:
             raise Bad(f"{name} must name its files and its tests")
         files, tests = body["files"], body["tests"]
@@ -78,10 +84,10 @@ def listed_checks():
 def layout_problems(listed):
     found = []
     for path in sorted(ROOT.iterdir()):
-        if path.name == "__pycache__":
-            continue
         if path.is_symlink():
             found.append(f"{path.name} is a link")
+        elif path.name == "__pycache__" and path.is_dir():
+            found.extend(tree_problems(path))
         elif path.is_dir() and path.name.startswith("."):
             if path.name == ".github":
                 found.extend(tree_problems(path))
@@ -109,10 +115,13 @@ def tree_problems(folder):
 def folder_files(folder):
     names = []
     for path in sorted(folder.iterdir()):
-        if path.name == "__pycache__":
-            continue
         if path.is_symlink():
             raise Bad(f"{path.name} is a link")
+        if path.name == "__pycache__" and path.is_dir():
+            hidden = tree_problems(path)
+            if hidden:
+                raise Bad(hidden[0])
+            continue
         if path.name.startswith("."):
             raise Bad(f"{path.name} is hidden")
         if path.is_dir():
@@ -225,9 +234,11 @@ def parse_list(lines, index, indent):
         if here < indent:
             break
         body = strip_comment(lines[index].lstrip(" "))
-        if here > indent or not body.startswith("- "):
+        if here > indent or not body.startswith("- ") or body.startswith("-  "):
             raise Bad("action.yml has a form that is not allowed")
         rest = body[2:]
+        if rest.startswith((" ", "\t")):
+            raise Bad("action.yml has a form that is not allowed")
         index += 1
         if ":" in rest:
             key, value, index = parse_pair(rest, lines, index - 1, indent + 2)
@@ -253,6 +264,8 @@ def parse_pair(body, lines, index, indent):
         raise Bad("action.yml has a form that is not allowed")
     if not key or any(char in key for char in "\"'[]{}|>&*!,"):
         raise Bad("a name in quotes" if any(char in key for char in "\"'") else "action.yml has a form that is not allowed")
+    if not key.replace("-", "").replace("_", "").isalnum() or key[0].isdigit() or " " in key:
+        raise Bad("action.yml has a form that is not allowed")
     index += 1
     if raw is None:
         value, index = parse_block(lines, index, indent + 2)
@@ -296,17 +309,25 @@ def parse_literal(lines, index, indent):
     return "\n".join(collected), index
 
 
+def canonical_part(part):
+    return bool(part) and part not in {".", ".."} and all(char.isalnum() or char in "._-" for char in part)
+
+
+def check_one_uses(value):
+    if not isinstance(value, str):
+        raise Bad("an action without a full commit")
+    if value.startswith("./") or value.startswith("../") or value in {".", ".."}:
+        raise Bad("./ is refused")
+    name, sep, commit = value.partition("@")
+    parts = name.split("/")
+    if not sep or len(parts) < 2 or not all(canonical_part(part) for part in parts) or len(commit) != 40 or any(char not in "0123456789abcdef" for char in commit):
+        raise Bad("an action without a full commit")
+
+
 def check_uses(node):
     if isinstance(node, dict):
         if "uses" in node:
-            value = node["uses"]
-            if not isinstance(value, str):
-                raise Bad("an action without a full commit")
-            if value.startswith("./") or value.startswith("../"):
-                raise Bad("./ is refused")
-            owner, sep, commit = value.partition("@")
-            if not sep or "/" not in owner or len(commit) != 40 or any(char not in "0123456789abcdef" for char in commit):
-                raise Bad("an action without a full commit")
+            check_one_uses(node["uses"])
         for child in node.values():
             check_uses(child)
     elif isinstance(node, list):
@@ -314,43 +335,307 @@ def check_uses(node):
             check_uses(child)
 
 
+def real_action(data):
+    runs = data.get("runs")
+    if not isinstance(runs, dict) or not isinstance(runs.get("using"), str) or not runs["using"]:
+        raise Bad("it is not a real action")
+
+
+def load_yaml(text):
+    parser = Yaml(text)
+    value = parser.parse_block(0)
+    parser.skip()
+    if parser.i != len(parser.lines):
+        raise Bad("a workflow is not right")
+    return value
+
+
+class Yaml:
+    def __init__(self, text):
+        self.lines = text.splitlines()
+        self.i = 0
+
+    def skip(self):
+        while self.i < len(self.lines) and empty(self.lines[self.i]):
+            self.i += 1
+
+    def parse_block(self, indent):
+        self.skip()
+        if self.i == len(self.lines) or indent_of(self.lines[self.i]) < indent:
+            return {}
+        if indent_of(self.lines[self.i]) > indent:
+            raise Bad("a workflow is not right")
+        if self.lines[self.i].lstrip(" ").startswith("-"):
+            return self.parse_list(indent)
+        return self.parse_map(indent)
+
+    def parse_map(self, indent):
+        mapping = {}
+        while self.i < len(self.lines):
+            if empty(self.lines[self.i]):
+                self.i += 1
+                continue
+            here = indent_of(self.lines[self.i])
+            if here < indent:
+                break
+            if here > indent or self.lines[self.i].lstrip(" ").startswith("-"):
+                raise Bad("a workflow is not right")
+            key, raw = split_pair(strip_comment_yaml(self.lines[self.i].lstrip(" ")))
+            if key in mapping:
+                raise Bad("a workflow is not right")
+            self.i += 1
+            mapping[key] = self.parse_value(raw, indent)
+        return mapping
+
+    def parse_list(self, indent):
+        items = []
+        while self.i < len(self.lines):
+            if empty(self.lines[self.i]):
+                self.i += 1
+                continue
+            here = indent_of(self.lines[self.i])
+            if here < indent:
+                break
+            body = strip_comment_yaml(self.lines[self.i].lstrip(" "))
+            if here > indent or not body.startswith("-"):
+                raise Bad("a workflow is not right")
+            rest = body[1:].lstrip(" ")
+            self.i += 1
+            if rest == "":
+                items.append(self.parse_block(indent + 2))
+            elif looks_like_pair(rest):
+                key, raw = split_pair(rest)
+                item = {key: self.parse_value(raw, indent + 2)}
+                nested = self.parse_map(indent + 2) if self.continues_map(indent + 2) else {}
+                if set(item) & set(nested):
+                    raise Bad("a workflow is not right")
+                item.update(nested)
+                items.append(item)
+            else:
+                items.append(self.parse_flow_or_scalar(rest))
+        return items
+
+    def continues_map(self, indent):
+        at = self.i
+        self.skip()
+        yes = self.i < len(self.lines) and indent_of(self.lines[self.i]) == indent and not self.lines[self.i].lstrip(" ").startswith("-")
+        self.i = at
+        return yes
+
+    def parse_value(self, raw, indent):
+        if raw is None or raw == "":
+            return self.parse_block(indent + 2)
+        if raw in {"|", ">", "|-", ">-", "|+", ">+"}:
+            return self.parse_literal(indent)
+        return self.parse_flow_or_scalar(raw)
+
+    def parse_literal(self, indent):
+        collected = []
+        while self.i < len(self.lines):
+            line = self.lines[self.i]
+            if line.strip() and indent_of(line) <= indent:
+                break
+            collected.append(line)
+            self.i += 1
+        return "\n".join(collected)
+
+    def parse_flow_or_scalar(self, raw):
+        raw = raw.strip()
+        if raw[:1] in "[{":
+            value, rest = parse_flow(raw)
+            if rest.strip():
+                raise Bad("a workflow is not right")
+            return value
+        if raw[:1] in "\"'":
+            value, rest = parse_quoted(raw)
+            if rest.strip():
+                raise Bad("a workflow is not right")
+            return value
+        return raw
+
+
+def strip_comment_yaml(text):
+    if text[:1] in "\"'":
+        return text
+    cut = text.find(" #")
+    return text if cut < 0 else text[:cut].rstrip()
+
+
+def looks_like_pair(text):
+    if text[:1] in "[{":
+        return False
+    if text[:1] in "\"'":
+        try:
+            _, rest = parse_quoted(text)
+        except Bad:
+            return False
+        rest = rest.lstrip(" ")
+        return rest.startswith(":")
+    return ": " in text or text.endswith(":")
+
+
+def split_pair(text):
+    if text[:1] in "\"'":
+        key, rest = parse_quoted(text)
+        rest = rest.lstrip(" ")
+        if not rest.startswith(":"):
+            raise Bad("a workflow is not right")
+        raw = rest[1:].strip()
+        return key, None if raw == "" else raw
+    if text.endswith(":") and ": " not in text:
+        return unquote_key(text[:-1]), None
+    if ": " not in text:
+        raise Bad("a workflow is not right")
+    key, raw = text.split(": ", 1)
+    return unquote_key(key), raw
+
+
+def unquote_key(key):
+    key = key.strip()
+    if key[:1] in "\"'":
+        value, rest = parse_quoted(key)
+        if rest.strip():
+            raise Bad("a workflow is not right")
+        return value
+    if not key:
+        raise Bad("a workflow is not right")
+    return key
+
+
+def parse_quoted(text):
+    quote = text[0]
+    out = []
+    i = 1
+    while i < len(text):
+        char = text[i]
+        if char == quote:
+            return "".join(out), text[i + 1 :]
+        if char == "\\" and quote == '"' and i + 1 < len(text):
+            out.append(text[i + 1])
+            i += 2
+            continue
+        out.append(char)
+        i += 1
+    raise Bad("a workflow is not right")
+
+
+def parse_flow(text):
+    text = text.strip()
+    if text[0] == "[":
+        return parse_flow_seq(text)
+    if text[0] == "{":
+        return parse_flow_map(text)
+    raise Bad("a workflow is not right")
+
+
+def parse_flow_seq(text):
+    items = []
+    i = 1
+    while i < len(text):
+        while i < len(text) and text[i] in " \t,":
+            i += 1
+        if i < len(text) and text[i] == "]":
+            return items, text[i + 1 :]
+        value, used = parse_flow_value(text[i:])
+        items.append(value)
+        i += used
+    raise Bad("a workflow is not right")
+
+
+def parse_flow_map(text):
+    mapping = {}
+    i = 1
+    while i < len(text):
+        while i < len(text) and text[i] in " \t,":
+            i += 1
+        if i < len(text) and text[i] == "}":
+            return mapping, text[i + 1 :]
+        key, used = parse_flow_value(text[i:])
+        i += used
+        while i < len(text) and text[i] in " \t":
+            i += 1
+        if i >= len(text) or text[i] != ":":
+            raise Bad("a workflow is not right")
+        i += 1
+        while i < len(text) and text[i] in " \t":
+            i += 1
+        value, used = parse_flow_value(text[i:])
+        mapping[key] = value
+        i += used
+    raise Bad("a workflow is not right")
+
+
+def parse_flow_value(text):
+    text_stripped = text.lstrip(" ")
+    skipped = len(text) - len(text_stripped)
+    if not text_stripped:
+        raise Bad("a workflow is not right")
+    if text_stripped[0] in "\"'":
+        value, rest = parse_quoted(text_stripped)
+        return value, skipped + len(text_stripped) - len(rest)
+    if text_stripped[0] in "[{":
+        value, rest = parse_flow(text_stripped)
+        return value, skipped + len(text_stripped) - len(rest)
+    i = 0
+    while i < len(text_stripped) and text_stripped[i] not in ",]}:":
+        i += 1
+    return text_stripped[:i].strip(), skipped + i
+
+
+_ACTIONLINT = None
+
+
 def actionlint_bin():
+    global _ACTIONLINT
+    if _ACTIONLINT is not None:
+        return _ACTIONLINT
     key = (platform.system(), platform.machine())
     if key not in ARCHIVES:
         raise Bad("actionlint is not pinned for this machine")
     kind, digest = ARCHIVES[key]
-    cache = Path(tempfile.gettempdir()) / f"actionlint-{ACTIONLINT}-{kind}"
-    binary = cache / "actionlint"
-    if binary.is_file() and not binary.is_symlink():
-        return binary
-    cache.mkdir(exist_ok=True)
     url = f"https://github.com/rhysd/actionlint/releases/download/v{ACTIONLINT}/actionlint_{ACTIONLINT}_{kind}.tar.gz"
     with urllib.request.urlopen(url) as response:
         blob = response.read()
     if hashlib.sha256(blob).hexdigest() != digest:
         raise Bad("actionlint does not match its checksum")
+    folder = Path(tempfile.mkdtemp(prefix="actionlint-"))
+    binary = folder / "actionlint"
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
         extracted = archive.extractfile("actionlint")
         if extracted is None:
             raise Bad("actionlint is missing from its archive")
         binary.write_bytes(extracted.read())
     binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    _ACTIONLINT = binary
     return binary
 
 
 def workflow_problems():
-    workflows = ROOT / ".github" / "workflows"
-    if not workflows.is_dir():
-        return []
+    github = ROOT / ".github"
+    workflows = github / "workflows"
+    if github.is_symlink() or workflows.is_symlink() or not workflows.is_dir():
+        return ["the workflows folder is missing"]
+    found = []
+    files = sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")])
+    if not files:
+        return ["the workflows folder is missing"]
+    for path in files:
+        if path.is_symlink() or not path.is_file():
+            found.append(f"{path.relative_to(ROOT)} is a link")
+            continue
+        try:
+            check_uses(load_yaml(path.read_text()))
+        except Bad as error:
+            found.append(str(error))
     try:
         binary = actionlint_bin()
     except (Bad, OSError) as error:
-        return [str(error)]
-    done = subprocess.run([str(binary), "-shellcheck=", "-pyflakes="], cwd=ROOT, capture_output=True, text=True, check=False)
+        return [*found, str(error)]
+    done = subprocess.run([str(binary), "-shellcheck=", "-pyflakes=", *[str(path) for path in files]], cwd=ROOT, capture_output=True, text=True, check=False)
     if done.returncode:
         print(done.stdout + done.stderr, file=sys.stderr)
-        return ["a workflow is not right"]
-    return []
+        found.append("a workflow is not right")
+    return found
 
 
 def problems(name, spec):
@@ -367,7 +652,9 @@ def problems(name, spec):
         found.append("it has no action.yml")
     else:
         try:
-            check_uses(parse_action(action.read_text()))
+            data = parse_action(action.read_text())
+            real_action(data)
+            check_uses(data)
         except Bad as error:
             found.append(str(error))
     try:

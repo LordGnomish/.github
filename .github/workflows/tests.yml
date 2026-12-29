@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [ubuntu-24.04, ubuntu-latest] # Python 3.12 as at home, and the newest Ubuntu that GitHub has
+        machine: [ubuntu-24.04, ubuntu-26.04] # Python 3.12 as at home, and the one that GitHub has now
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

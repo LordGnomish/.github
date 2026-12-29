@@ -13,19 +13,26 @@ COMMIT = "0123456789" * 4
 ACTION = f"runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@{COMMIT} # v1\n    - run: python3 check.py\n      shell: bash\n"
 GOOD = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n"
 LIST = 'files = ["action.yml", "test_a.py"]\ntests = ["test_a.T.test_a"]\n'
+WORKFLOW = f"name: Tests\non: push\npermissions: {{}}\njobs:\n  tests:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{COMMIT}\n"
 
 
 class ARedOne(unittest.TestCase):
-    def run_with(self, listing=None, links=None, folders=None, hidden=None, **files):
+    def run_with(self, listing=None, links=None, folders=None, hidden=None, workflows=WORKFLOW, checks=None, root_links=None, **files):
         with tempfile.TemporaryDirectory() as place:
             root = Path(place)
-            if listing == "":
-                checks = "[checks]\n"
+            if checks is not None:
+                text = checks
+            elif listing == "":
+                text = "[checks]\n"
             elif listing is None and not files and not folders and not hidden:
-                checks = "[checks]\n"
+                text = "[checks]\n"
             else:
-                checks = "[checks.a]\n" + (listing or LIST)
-            (root / "checks.toml").write_text(checks)
+                text = "[checks.a]\n" + (listing or LIST)
+            (root / "checks.toml").write_text(text)
+            if workflows is not None:
+                folder = root / ".github" / "workflows"
+                folder.mkdir(parents=True)
+                (folder / "tests.yml").write_text(workflows)
             if files or links:
                 (root / "a").mkdir()
             for name, text in files.items():
@@ -37,6 +44,8 @@ class ARedOne(unittest.TestCase):
                 (root / name).mkdir()
             for name in hidden or []:
                 (root / name).mkdir()
+            for name, target in (root_links or {}).items():
+                (root / name).symlink_to(target)
             said = io.StringIO()
             with mock.patch.object(tests, "ROOT", root), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
                 return tests.main(), said.getvalue()
@@ -104,6 +113,72 @@ class ARedOne(unittest.TestCase):
         red, said = self.run_with(listing="", hidden=[".secret"])
         self.assertTrue(red)
         self.assertIn("hidden", said)
+
+    def test_a_noncanonical_uses_key_is_red(self):
+        for action in (
+            ACTION.replace("    - uses:", "    - uses :").replace(COMMIT, "v4").replace(" # v1", ""),
+            ACTION.replace("    - uses:", "    -  uses:").replace(COMMIT, "v4").replace(" # v1", ""),
+        ):
+            with self.subTest(action=action):
+                red, said = self.run_with(action_yml=action, test_a_py=GOOD)
+                self.assertTrue(red)
+                self.assertIn("not allowed", said)
+
+    def test_a_uses_that_is_put_together_is_red(self):
+        action = ACTION.replace(f"actions/checkout@{COMMIT}", f"${{{{ inputs.x }}}}/a@{COMMIT}")
+        red, said = self.run_with(action_yml=action, test_a_py=GOOD)
+        self.assertTrue(red)
+        self.assertIn("full commit", said)
+
+    def test_an_action_without_runs_is_red(self):
+        red, said = self.run_with(action_yml="name: x\n", test_a_py=GOOD)
+        self.assertTrue(red)
+        self.assertIn("real action", said)
+
+    def test_workflow_uses_must_be_pinned_and_present(self):
+        unpinned = WORKFLOW.replace(COMMIT, "v4")
+        local = WORKFLOW.replace(f"actions/checkout@{COMMIT}", "./other")
+        quoted = WORKFLOW.replace(f"- uses: actions/checkout@{COMMIT}", f'- "uses": actions/checkout@v4')
+        flow = WORKFLOW.replace(f"steps:\n      - uses: actions/checkout@{COMMIT}\n", "steps: [{uses: actions/checkout@v4}]\n")
+        for word, kwargs in {
+            "full commit": {"listing": "", "workflows": unpinned},
+            "./": {"listing": "", "workflows": local},
+            "full commit quoted": {"listing": "", "workflows": quoted},
+            "full commit flow": {"listing": "", "workflows": flow},
+            "missing": {"listing": "", "workflows": None},
+        }.items():
+            with self.subTest(word=word):
+                red, said = self.run_with(**kwargs)
+                self.assertTrue(red)
+                self.assertTrue(said)
+
+    def test_a_cached_actionlint_is_not_trusted(self):
+        cache = Path(tempfile.gettempdir()) / "actionlint-1.7.12-linux_amd64"
+        cache.mkdir(exist_ok=True)
+        planted = cache / "actionlint"
+        planted.write_text("#!/bin/sh\necho planted\nexit 0\n")
+        planted.chmod(0o755)
+        marker = cache / "ran"
+        planted.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n")
+        red, said = self.run_with(listing="")
+        self.assertEqual((red, marker.exists()), (False, False))
+
+    def test_a_pycache_link_is_red(self):
+        red, said = self.run_with(listing="", root_links={"__pycache__": "checks.toml"})
+        self.assertTrue(red)
+        self.assertIn("link", said)
+
+    def test_a_check_name_must_be_one_plain_folder(self):
+        red, said = self.run_with(checks='[checks."foo/bar"]\nfiles = ["action.yml"]\ntests = ["test_a.T.test_a"]\n')
+        self.assertTrue(red)
+        self.assertIn("plain folder", said)
+
+    def test_the_workflow_keeps_ubuntu_26_04(self):
+        text = Path(__file__).resolve().parent.joinpath(".github/workflows/tests.yml").read_text()
+        self.assertIn("ubuntu-26.04", text)
+        self.assertNotIn("ubuntu-latest", text)
+        config = Path(__file__).resolve().parent.joinpath(".github/actionlint.yaml").read_text()
+        self.assertIn("ubuntu-26.04", config)
 
 
 if __name__ == "__main__":
