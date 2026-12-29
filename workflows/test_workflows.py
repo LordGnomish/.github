@@ -18,7 +18,7 @@ INJECT = GOOD.replace("python3 -I -B tests.py", 'echo "${{ github.event.pull_req
 UNTIL = "2027-02-01"
 
 def ci_token():
-    return os.environ.get("GITHUB_TOKEN") if os.environ.get("GITHUB_ACTIONS") == "true" else os.environ.get("WORKFLOWS_TEST_TOKEN")
+    return os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or os.environ.get("WORKFLOWS_TEST_TOKEN")
 
 class TheCheck(unittest.TestCase):
     def setUp(self):
@@ -45,7 +45,8 @@ class TheCheck(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "a change")
 
     def lock(self):
-        done = subprocess.run([str(workflows.tool("actions-lock")[0])], cwd=self.repo, env=ENVIRONMENT, capture_output=True, text=True, check=False)
+        env = ENVIRONMENT | ({"GH_TOKEN": token} if (token := ci_token()) else {})
+        done = subprocess.run([str(workflows.tool("actions-lock")[0])], cwd=self.repo, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.git("add", "--all")
         if self.git("status", "--porcelain"):

@@ -174,7 +174,7 @@ def findings_from_tools(root, files):
         copies.append(str(copy))
     done = run(tool("actionlint")[0], "-shellcheck=", "-pyflakes=", "-format", "{{json .}}", *copies, cwd=place)
     if done.returncode not in (0, 1) or (done.returncode and not done.stdout.strip()):
-        raise Bad("a workflow cannot be read")
+        raise Bad((done.stderr or "a workflow cannot be read").strip().splitlines()[0])
     for error in json.loads(done.stdout or "[]"):
         if error.get("kind") == "syntax-check":
             raise Bad(error.get("message") or "a workflow cannot be read")
@@ -184,7 +184,7 @@ def findings_from_tools(root, files):
     inputs = [str(path) for path in [*files, *action_files(root)]]
     done = run(tool("zizmor")[0], "--offline", "--strict-collection", "--no-config", "--no-ignores", "--format=json-v1", *inputs, cwd=root)
     if done.returncode in (1, 2, 3) or (done.returncode and "[" not in done.stdout):
-        raise Bad("a workflow cannot be read")
+        raise Bad((done.stderr or "a workflow cannot be read").strip().splitlines()[-1])
     for error in json.loads(done.stdout[done.stdout.find("["):] or "[]"):
         path = ""
         try:
