@@ -83,7 +83,7 @@ class Case(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def pull_request(self, *commits, name="change"):
-        self.git("switch", "--quiet", "--create", name)
+        self.git("switch", "--quiet", "--create", name, "main")
         return [self.commit(files) for files in commits]
 
     def known_example(self):
@@ -94,11 +94,11 @@ class Case(unittest.TestCase):
         self.git("switch", "--quiet", "main")
         self.git("merge", "--quiet", "--no-ff", "--message=x", name)
 
-    def merge_that_brings(self, files, meanwhile=None):
-        self.pull_request({"a.txt": "a\n"})
+    def merge_that_brings(self, files, meanwhile=None, name="change"):
+        self.pull_request({"a.txt": "a\n"}, name=name)
         self.git("switch", "--quiet", "main")
         self.commit(meanwhile or {"b.txt": "b\n"})
-        self.git("switch", "--quiet", "change")
+        self.git("switch", "--quiet", name)
         self.git("merge", "--quiet", "--no-ff", "--no-commit", "main")
         return self.commit(files)
 
@@ -174,16 +174,15 @@ class Excused(Case):
         changed = self.commit({"again.txt": f"{token('known')}\n{token('real')}\n"})
         self.red("RED: New", f"github-pat in 'moved.txt', line 1, commit {moved}", f"github-pat in 'again.txt', line 2, commit {changed}")
 
-    def test_a_known_value_that_comes_back_with_a_merge_or_with_an_ordinary_commit(self):
-        self.merge_that_brings({"example.txt": token("known")}, meanwhile={"example.txt": "gone\n"})
+    def test_a_known_value_that_comes_back(self):
+        again, gone = {"example.txt": token("known")}, {"example.txt": "gone\n"}
+        self.merge_that_brings(again, meanwhile=gone)  # main has taken it away, and an older branch brings it back
         self.red("RED: New", "github-pat in 'example.txt', line 1, in the whole change")
-        self.git("switch", "--quiet", "main")
-        self.pull_request({"example.txt": token("known")}, name="next")
-        self.red("RED: New", "github-pat in 'example.txt', line 1, in the whole change")
-
-    def test_an_older_branch_with_a_known_value_that_main_still_has(self):
-        self.merge_that_brings({"c.txt": "c\n"})
-        self.green("entry 1: 'github-pat' in 'example.txt'")
+        for name in ("ordinary", "merge"):
+            with self.subTest(name):
+                commit = self.pull_request(again, name=name)[0] if name == "ordinary" else self.merge_that_brings(again, name=name)
+                self.commit(gone)
+                self.red("RED: New", f"github-pat in 'example.txt', line 1, commit {commit}")
 
     def test_an_entry_that_differs_in_one_thing(self):
         value = checksum(token("known"))
@@ -246,7 +245,6 @@ class NoInfluence(Case):
             "attributes": {"a.txt": token("a"), ".gitattributes": "* -diff\n"},
         }.items():
             with self.subTest(name):
-                self.git("switch", "--quiet", "main")
                 self.pull_request(files, name=name)
                 self.red("RED: New", "github-pat in 'a.txt', line 1")
 
@@ -318,8 +316,7 @@ class NoAnswer(Case):
         (self.repo / ".git/objects" / name[:2] / name[2:]).unlink()
         self.red("gitleaks has not read everything")
 
-    def other_git(self, text):
-        """This script in place of git. The real one is $GIT."""
+    def other_git(self, text):  # the real one is $GIT
         (self.place / "git").write_text(f"#!/bin/sh\nGIT={shutil.which('git')}\n{text}\n")
         (self.place / "git").chmod(0o700)
         return {"PATH": f"{self.place}:{os.environ['PATH']}"}
