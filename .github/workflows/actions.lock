@@ -3,6 +3,8 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/other.yml':
+        - 'actions/setup-python@11d5960a326750d5838078e36cf38b85af677262'
     '.github/workflows/tests.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
     '.github/workflows/workflows-proof.yml':
@@ -13,6 +15,11 @@ dependencies:
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
+    'actions/setup-python@11d5960a326750d5838078e36cf38b85af677262':
+        ref: 'v7.1.0'
+        commit: 'sha1-11d5960a326750d5838078e36cf38b85af677262'
+        owner_id: 44036562
+        repo_id: 192625525
     'lordgnomish/.github@0fe9c9f38a9a3a3b4a8ccdb9f43459eb47f369fb':
         ref: 'cursor/c16-3-workflows-check-ff28'
         commit: 'sha1-0fe9c9f38a9a3a3b4a8ccdb9f43459eb47f369fb'
