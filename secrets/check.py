@@ -20,6 +20,7 @@ worthless, and the owner decides what happens to the history. An entry is for wh
 request brings is always red, also a value that has an entry. Whoever needs one builds it out of two parts.
 
 gitleaks looks at the content of files. It does not look at their names, at the text of commits, or into archives.
+Whether an entry tells the truth, somebody else has to see in the pull request.
 Errors of git and gitleaks are not shown, because they could quote a value. Only their number is.
 """
 
@@ -34,6 +35,7 @@ import tarfile
 import tempfile
 import tomllib
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
@@ -54,7 +56,7 @@ class Problem(Exception):
 class Finding(NamedTuple):
     commit: str
     key: tuple  # what an entry has to name: the rule, the path and the checksum of the value
-    place: str  # the same in words, for people
+    place: str  # exactly where, in words
     value: str
 
 
@@ -140,7 +142,7 @@ def finding(history, one):
     commit, path, rule, value = one["Commit"], one["File"], one["RuleID"], one["Secret"]
     # A rule that only knows the name of a file gives no value. Then the whole file is the value.
     whole = value.encode() or run("git", "cat-file", "blob", f"{commit}:{path}", folder=history).stdout
-    place = f"{rule} in {path!r}, line {one['StartLine']}, commit {commit}"
+    place = f"{rule} in {path!r}, line {one['StartLine']}, commit {commit}, column {one['StartColumn']}"
     return Finding(commit, (rule, path, hashlib.sha256(whole).hexdigest()), place, value)
 
 
@@ -148,7 +150,7 @@ def wrong(found, entries, in_base, brought):
     """What makes the check red: the reason, and the places."""
     return {
         "New. Take it out of the commits, and make it worthless if it is real. No entry can excuse it:":
-            [one.place for one in found if one.key not in in_base or one.commit in brought],
+            [one.place for one in found if one.key not in in_base or one.place in brought],
         f"In the history of the base, without an entry in {LIST}. An invented value gets one. A real one is made worthless, and the owner decides about the history:":
             [one.place for one in found if one.key in in_base and one.key not in entries],
         "Entries that fit no finding in the history of the base:":
@@ -163,18 +165,17 @@ def check(commits, archive, folder):
     base, head = (git(here, "rev-parse", f"{name}^{{commit}}") for name in commits or from_github())
     before = set(git(history, "rev-list", base).split())
     new = set(git(history, "rev-list", head).split()) - before
-    brought = new - set(git(history, "rev-list", "--merges", head).split())  # a merge may bring what the base has already
     entries = examples(history, head)
-    try:
-        old = examples(history, base)
-    except Problem:
-        old = {}  # whoever repairs the list is not to blame for it
     found = findings(gitleaks, history, base, head)
     in_base = {one.key for one in found if one.commit in before}
+    # A merge is compared with each of its parents. What it only carries on is missing in one of these comparisons.
+    parents = {commit: more for commit, *more in map(str.split, git(history, "rev-list", "--parents", head).split("\n"))}
+    times = Counter(one.place for one in found)
+    brought = {one.place for one in found if one.commit in new and times[one.place] >= len(parents[one.commit])}
     red = wrong(found, entries, in_base, brought)
 
     lines = [f"gitleaks {VERSION} has looked at {len(before | new)} commits, {len(new)} of them new.", "These entries were used:"]
-    lines += [name + ("" if key in old else ". It is new, so somebody has to look at it.") for key, name in entries.items() if key in in_base] or ["none"]
+    lines += [name for key, name in entries.items() if key in in_base] or ["none"]
     for reason, places in red.items():
         if places:
             lines += [f"RED: {reason}", *sorted(set(places))]

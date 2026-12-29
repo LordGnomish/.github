@@ -25,10 +25,8 @@ VALUES = set()
 
 
 def setUpModule():
-    """gitleaks is fetched once, and not for every test."""
     unittest.addModuleCleanup(shutil.rmtree, TOOLS)
-    with urllib.request.urlopen(check.URL, timeout=60) as answer:
-        ARCHIVE.write_bytes(answer.read())
+    urllib.request.urlretrieve(check.URL, ARCHIVE)
     check.unpack(ARCHIVE, TOOLS)
 
 
@@ -96,6 +94,15 @@ class Case(unittest.TestCase):
         self.git("switch", "--quiet", "main")
         self.git("merge", "--quiet", "--no-ff", "--message=x", name)
 
+    def merge_that_brings(self, files):
+        """A merge commit with something in it that is on neither side."""
+        self.pull_request({"a.txt": "a\n"})
+        self.git("switch", "--quiet", "main")
+        self.commit({"b.txt": "b\n"})
+        self.git("switch", "--quiet", "change")
+        self.git("merge", "--quiet", "--no-ff", "--no-commit", "main")
+        return self.commit(files)
+
     def files(self):
         return {file: file.lstat().st_mtime_ns for file in self.repo.rglob("*")}
 
@@ -116,7 +123,7 @@ class Case(unittest.TestCase):
     red = functools.partialmethod(judge, True)
 
 
-class WhatIsFound(Case):
+class Found(Case):
     def test_nothing(self):
         self.pull_request({"a.txt": "a\n"}, {"b.txt": "b\n"})
         self.green("gitleaks 8.30.1 has looked at 3 commits, 2 of them new.\nThese entries were used:\nnone")
@@ -133,12 +140,8 @@ class WhatIsFound(Case):
         self.red(*self.pull_request(*[{"a.txt": token(f"number {number}")} for number in range(40)]))
 
     def test_a_token_that_comes_in_with_a_merge_commit(self):
-        self.pull_request({"a.txt": "a\n"})
-        self.git("switch", "--quiet", "main")
-        self.commit({"b.txt": "b\n"})
-        self.git("switch", "--quiet", "change")
-        self.git("merge", "--quiet", "--no-ff", "--no-commit", "main")
-        self.red("RED: New", f"github-pat in 'tests/test_c.py', line 1, commit {self.commit({'tests/test_c.py': token('merge')})}")
+        commit = self.merge_that_brings({"tests/test_c.py": token("merge")})
+        self.red("RED: New", f"github-pat in 'tests/test_c.py', line 1, commit {commit}")
 
     def test_a_token_in_the_history_of_the_base(self):
         self.git("branch", "older")
@@ -160,22 +163,25 @@ class WhatIsFound(Case):
         self.red("github-pat in '***.txt', line 1", "github-pat in 'b\\n::notice::c', line 1", "entry 1: '\\n::notice::f' in 'd'")
 
 
-class WhatIsExcused(Case):
+class Excused(Case):
     def setUp(self):
         super().setUp()
         self.known_example()
 
-    def test_the_value_of_an_entry_in_a_file_that_was_moved_and_then_moved_and_changed(self):
+    def test_a_known_value_in_a_file_that_was_moved_and_changed(self):
         (self.repo / "example.txt").rename(self.repo / "moved.txt")
         [moved] = self.pull_request({})
         (self.repo / "moved.txt").rename(self.repo / "again.txt")
         changed = self.commit({"again.txt": f"{token('known')}\n{token('real')}\n"})
         self.red("RED: New", f"github-pat in 'moved.txt', line 1, commit {moved}", f"github-pat in 'again.txt', line 2, commit {changed}")
 
-    def test_the_value_of_an_entry_that_was_gone_and_comes_back(self):
+    def test_a_known_value_that_was_gone_and_comes_back(self):
         self.commit({"example.txt": "gone\n"})
-        [commit] = self.pull_request({"example.txt": token("known")})
-        self.red(f"RED: New. Take it out of the commits, and make it worthless if it is real. No entry can excuse it:\ngithub-pat in 'example.txt', line 1, commit {commit}")
+        commit = self.merge_that_brings({"example.txt": token("known")})
+        self.red("RED: New", f"github-pat in 'example.txt', line 1, commit {commit}")
+        self.git("switch", "--quiet", "main")
+        [commit] = self.pull_request({"example.txt": token("known")}, name="next")
+        self.red("RED: New", f"github-pat in 'example.txt', line 1, commit {commit}")
 
     def test_an_entry_that_differs_in_one_thing(self):
         value = checksum(token("known"))
@@ -225,10 +231,10 @@ class WhatIsExcused(Case):
                 self.commit({LIST: text})
                 self.red(f"RED: {LIST} ")
         self.pull_request({LIST: KNOWN})
-        self.green("entry 1: 'github-pat' in 'example.txt'. It is new, so somebody has to look at it.")
+        self.green("entry 1: 'github-pat' in 'example.txt'")
 
 
-class WhatCannotChangeTheResult(Case):
+class NoInfluence(Case):
     def test_files_and_comments_of_the_pull_request(self):
         everything = "[extend]\nuseDefault = true\n[allowlist]\npaths = ['''.*''']\n"
         for name, files in {
@@ -242,8 +248,7 @@ class WhatCannotChangeTheResult(Case):
                 self.pull_request(files, name=name)
                 self.red("RED: New", "github-pat in 'a.txt', line 1")
 
-    def test_variables_and_what_stands_around_the_commits(self):
-        """Settings of the clone and of the person, and a list that is not committed."""
+    def test_variables_and_settings_and_a_list_that_is_not_committed(self):
         everything = self.place / "config.toml"
         everything.write_text("[allowlist]\npaths = ['''.*''']\n")
         (self.place / ".gitconfig").write_text("[log]\nshowRoot = false\n")
@@ -261,7 +266,7 @@ class WhatCannotChangeTheResult(Case):
         self.green()
 
 
-class WhatIsNotAnAnswer(Case):
+class NoAnswer(Case):
     def archive_with(self, text):
         """An archive that has this script in place of gitleaks."""
         (self.place / "gitleaks").write_text(f"#!/bin/sh\n{text}\n")
@@ -296,10 +301,11 @@ class WhatIsNotAnAnswer(Case):
         self.green("gitleaks 8.30.1 has looked at 1 commits", **self.check_that_fetches(ARCHIVE))
         self.red("No such file", **self.check_that_fetches(self.place / "nothing"))
 
-    def test_a_gitleaks_that_ends_with_an_error_or_says_nothing(self):
+    def test_a_program_that_fails_and_quotes_a_value_or_says_nothing(self):
         for text in (f"echo '[]'; echo {token('a')} >&2; exit 1", f"{GITLEAKS} \"$@\"; exit 1", f"{GITLEAKS} \"$@\"; echo {token('a')} >&2", "echo '[]'", "exit 0"):
             with self.subTest(text):
                 self.red("RED: gitleaks ", **self.other_gitleaks(text))
+        self.red("RED: git rev-parse ended with the error 7.", **self.other_git(f"echo {token('a')} >&2; exit 7"))
 
     def test_the_values_never_go_through_a_file(self):
         self.green(**self.other_gitleaks(f"case \"$*\" in *--report-path=-*) exec {GITLEAKS} \"$@\"; esac; exit 1"))
@@ -319,9 +325,6 @@ class WhatIsNotAnAnswer(Case):
     def test_a_git_that_stops_without_a_word_before_the_last_commit(self):
         self.known_example()  # so that something is found, and only the end is missing
         self.red("gitleaks has not read everything", **self.other_git("case \"$*\" in *' log '*) $GIT \"$@\" | sed /end@example.com/Q;; *) $GIT \"$@\"; esac"))
-
-    def test_a_git_that_quotes_a_value_in_its_error(self):
-        self.red("RED: git rev-parse ended with the error 7.", **self.other_git(f"echo {token('a')} >&2; exit 7"))
 
     def test_what_git_3_does_if_nobody_says_otherwise(self):
         self.green(**self.other_git("GIT_DEFAULT_HASH=sha256 $GIT -c safe.bareRepository=explicit \"$@\""))
