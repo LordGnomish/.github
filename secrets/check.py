@@ -16,10 +16,11 @@ What was found and is harmless gets an entry in .github/known-examples.toml, wit
     origin = "Invented for the test of the login."
 
 Only an invented value gets an entry, because the checksum of a real password can be guessed. A real value is made
-worthless, and the owner decides what happens to the history. An entry counts only if the base has the same finding
-already. So a pull request can never bring a value and excuse it.
+worthless, and the owner decides what happens to the history. An entry is for what the base has already. What a pull
+request brings is always red, also a value that has an entry. Whoever needs one builds it out of two parts.
 
-gitleaks looks at the content of files. It does not look at the text of commits, and not into archives.
+gitleaks looks at the content of files. It does not look at their names, at the text of commits, or into archives.
+Errors of git and gitleaks are not shown, because they could quote a value. Only their number is.
 """
 
 import argparse
@@ -61,7 +62,7 @@ def run(*command, folder, given=None):
     """Runs a program. It gets no variable but PATH, because git and gitleaks take orders from many of them."""
     done = subprocess.run(command, cwd=folder, env={"PATH": os.environ["PATH"]}, input=given, capture_output=True, check=False)
     if done.returncode:
-        raise Problem(f"{Path(command[0]).name} {command[1]} ended with an error. {done.stderr.decode(errors='replace')}")
+        raise Problem(f"{Path(command[0]).name} {command[1]} ended with the error {done.returncode}.")
     return done
 
 
@@ -104,14 +105,14 @@ def borrow(repository, folder):
     git(folder, "fast-import", "--quiet", given=END)
 
 
-def examples(history, head):
+def examples(history, commit):
     """What the list excuses, and which entry does it. Everything in it has to be clear, because it could hide something."""
-    if not git(history, "ls-tree", head, LIST):
+    if not git(history, "ls-tree", commit, LIST):
         return {}
     try:
-        content = tomllib.loads(git(history, "cat-file", "blob", f"{head}:{LIST}"))
-    except ValueError as error:
-        raise Problem(f"{LIST} cannot be read: {error}") from error
+        content = tomllib.loads(git(history, "cat-file", "blob", f"{commit}:{LIST}"))
+    except ValueError:
+        raise Problem(f"{LIST} is not right TOML in UTF-8.") from None
     entries = content.pop("example", [])
     if content or not isinstance(entries, list):
         raise Problem(f"{LIST} may have nothing but [[example]].")
@@ -131,7 +132,7 @@ def findings(gitleaks, history, base, head):
     done = run(gitleaks, "git", "--no-banner", "--log-level=error", "--ignore-gitleaks-allow", "--exit-code=0", "--report-format=json", "--report-path=-", f"--log-opts={how} {base} {head} end", folder=history)
     found, end = json.loads(done.stdout or "[]"), git(history, "rev-parse", "end")
     if done.stderr or all(one["Commit"] != end for one in found):
-        raise Problem(f"gitleaks has not read everything. {done.stderr.decode(errors='replace')}")
+        raise Problem("gitleaks has not read everything.")
     return [finding(history, one) for one in found if one["Commit"] != end]
 
 
@@ -143,11 +144,11 @@ def finding(history, one):
     return Finding(commit, (rule, path, hashlib.sha256(whole).hexdigest()), place, value)
 
 
-def wrong(found, entries, in_base):
+def wrong(found, entries, in_base, brought):
     """What makes the check red: the reason, and the places."""
     return {
-        "New. Take it out of the commits, and make it worthless if it is real. No entry can excuse it in the same pull request:":
-            [one.place for one in found if one.key not in in_base],
+        "New. Take it out of the commits, and make it worthless if it is real. No entry can excuse it:":
+            [one.place for one in found if one.key not in in_base or one.commit in brought],
         f"In the history of the base, without an entry in {LIST}. An invented value gets one. A real one is made worthless, and the owner decides about the history:":
             [one.place for one in found if one.key in in_base and one.key not in entries],
         "Entries that fit no finding in the history of the base:":
@@ -162,13 +163,18 @@ def check(commits, archive, folder):
     base, head = (git(here, "rev-parse", f"{name}^{{commit}}") for name in commits or from_github())
     before = set(git(history, "rev-list", base).split())
     new = set(git(history, "rev-list", head).split()) - before
+    brought = new - set(git(history, "rev-list", "--merges", head).split())  # a merge may bring what the base has already
     entries = examples(history, head)
+    try:
+        old = examples(history, base)
+    except Problem:
+        old = {}  # whoever repairs the list is not to blame for it
     found = findings(gitleaks, history, base, head)
     in_base = {one.key for one in found if one.commit in before}
-    red = wrong(found, entries, in_base)
+    red = wrong(found, entries, in_base, brought)
 
     lines = [f"gitleaks {VERSION} has looked at {len(before | new)} commits, {len(new)} of them new.", "These entries were used:"]
-    lines += [name for key, name in entries.items() if key in in_base] or ["none"]
+    lines += [name + ("" if key in old else ". It is new, so somebody has to look at it.") for key, name in entries.items() if key in in_base] or ["none"]
     for reason, places in red.items():
         if places:
             lines += [f"RED: {reason}", *sorted(set(places))]

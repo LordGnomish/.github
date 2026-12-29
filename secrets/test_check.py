@@ -89,7 +89,6 @@ class Case(unittest.TestCase):
         return [self.commit(files) for files in commits]
 
     def known_example(self):
-        """An invented token on main, and its entry came later."""
         self.commit({"example.txt": token("known")})
         self.commit({LIST: KNOWN})
 
@@ -130,6 +129,9 @@ class WhatIsFound(Case):
         added, _ = self.pull_request({"a.txt": f"one\ntwo\n{token('a')}\n", "b.txt": token("b")}, {"a.txt": "one\ntwo\n", "b.txt": "gone\n"})
         self.red("RED: New", f"github-pat in 'a.txt', line 3, commit {added}", f"github-pat in 'b.txt', line 1, commit {added}")
 
+    def test_every_commit_has_a_token_and_every_one_is_found(self):
+        self.red(*self.pull_request(*[{"a.txt": token(f"number {number}")} for number in range(40)]))
+
     def test_a_token_that_comes_in_with_a_merge_commit(self):
         self.pull_request({"a.txt": "a\n"})
         self.git("switch", "--quiet", "main")
@@ -163,22 +165,19 @@ class WhatIsExcused(Case):
         super().setUp()
         self.known_example()
 
-    def test_a_known_example(self):
-        self.pull_request({"a.txt": "a\n"})
-        self.green("4 commits, 1 of them new", "entry 1: 'github-pat' in 'example.txt'")
-
     def test_another_value_at_the_same_place(self):
         self.pull_request({"example.txt": token("real")})
         self.red("RED: New", "github-pat in 'example.txt', line 1")
 
-    def test_the_value_of_an_entry_in_another_file(self):
-        self.pull_request({"docs/example.txt": token("known")})
-        self.red("RED: New", "github-pat in 'docs/example.txt', line 1")
+    def test_the_value_of_an_entry_in_a_file_that_was_moved_and_changed(self):
+        (self.repo / "example.txt").unlink()
+        self.pull_request({"moved.txt": f"{token('known')}\n{token('real')}\n"})
+        self.red("RED: New", "github-pat in 'moved.txt', line 1", "github-pat in 'moved.txt', line 2")
 
-    def test_the_value_of_an_entry_in_a_file_that_was_moved(self):
-        (self.repo / "example.txt").rename(self.repo / "moved.txt")
-        self.pull_request({})
-        self.red("RED: New", "github-pat in 'moved.txt', line 1")
+    def test_the_value_of_an_entry_that_was_gone_and_comes_back(self):
+        self.commit({"example.txt": "gone\n"})
+        [commit] = self.pull_request({"example.txt": token("known")})
+        self.red(f"RED: New. Take it out of the commits, and make it worthless if it is real. No entry can excuse it:\ngithub-pat in 'example.txt', line 1, commit {commit}")
 
     def test_an_entry_that_differs_in_one_thing(self):
         value = checksum(token("known"))
@@ -193,10 +192,6 @@ class WhatIsExcused(Case):
         self.merge()
         self.pull_request({"later.txt": token("real")}, name="next")
         self.red("RED: New", "github-pat in 'later.txt', line 1", "RED: Entries that fit no finding")
-
-    def test_a_token_and_its_entry_in_the_same_pull_request(self):
-        self.pull_request({"new.txt": token("real")}, {LIST: KNOWN + entry("new.txt", token("real"))})
-        self.red("RED: New", "github-pat in 'new.txt', line 1", "RED: Entries that fit no finding in the history of the base:\nentry 2")
 
     def test_a_file_that_is_known_only_by_its_name_has_its_content_as_the_value(self):
         self.commit({"end.p12": b"\0invented"})
@@ -226,10 +221,13 @@ class WhatIsExcused(Case):
                 self.red(f"Entry 1 of {LIST} needs rule, path, sha256 and origin, and nothing else.")
 
     def test_a_list_that_is_not_clear(self):
-        for name, text in {"a name with a mistake": KNOWN + "[[exampel]]", "no list": KNOWN.replace("[[example]]", "[example]"), "not toml": KNOWN + "[[", "not utf-8": b"\xff"}.items():
+        twice = f"[{secret('', 'a')}]\n" * 2  # the error of Python quotes this name
+        for name, text in {"a name with a mistake": KNOWN + "[[exampel]]", "no list": KNOWN.replace("[[example]]", "[example]"), "twice": twice, "not utf-8": b"\xff"}.items():
             with self.subTest(name):
                 self.commit({LIST: text})
                 self.red(f"RED: {LIST} ")
+        self.pull_request({LIST: KNOWN})
+        self.green("entry 1: 'github-pat' in 'example.txt'. It is new, so somebody has to look at it.")
 
 
 class WhatCannotChangeTheResult(Case):
@@ -266,8 +264,6 @@ class WhatCannotChangeTheResult(Case):
 
 
 class WhatIsNotAnAnswer(Case):
-    """gitleaks or git has not done all of its work."""
-
     def archive_with(self, text):
         """An archive that has this script in place of gitleaks."""
         (self.place / "gitleaks").write_text(f"#!/bin/sh\n{text}\n")
@@ -303,7 +299,7 @@ class WhatIsNotAnAnswer(Case):
         self.red("No such file", **self.check_that_fetches(self.place / "nothing"))
 
     def test_a_gitleaks_that_ends_with_an_error_or_says_nothing(self):
-        for text in ("echo '[]'; exit 1", f"{GITLEAKS} \"$@\"; exit 1", f"{GITLEAKS} \"$@\"; echo trouble >&2", "echo '[]'", "exit 0"):
+        for text in (f"echo '[]'; echo {token('a')} >&2; exit 1", f"{GITLEAKS} \"$@\"; exit 1", f"{GITLEAKS} \"$@\"; echo {token('a')} >&2", "echo '[]'", "exit 0"):
             with self.subTest(text):
                 self.red("RED: gitleaks ", **self.other_gitleaks(text))
 
@@ -314,7 +310,7 @@ class WhatIsNotAnAnswer(Case):
         self.commit({"a.txt": "a\n"})
         name = self.git("rev-parse", "HEAD:a.txt")
         (self.repo / ".git/objects" / name[:2] / name[2:]).unlink()
-        self.red("gitleaks has not read everything", name)
+        self.red("gitleaks has not read everything")
 
     def other_git(self, text):
         """This script in place of git. The real one is $GIT."""
@@ -325,6 +321,9 @@ class WhatIsNotAnAnswer(Case):
     def test_a_git_that_stops_without_a_word(self):
         self.commit({"a.txt": "a\n"})
         self.red("gitleaks has not read everything", **self.other_git("case \"$*\" in *' log '*) $GIT \"$@\" | head -n 20;; *) $GIT \"$@\"; esac"))
+
+    def test_a_git_that_quotes_a_value_in_its_error(self):
+        self.red("RED: git rev-parse ended with the error 7.", **self.other_git(f"echo {token('a')} >&2; exit 7"))
 
     def test_what_git_3_does_if_nobody_says_otherwise(self):
         self.green(**self.other_git("GIT_DEFAULT_HASH=sha256 $GIT -c safe.bareRepository=explicit \"$@\""))
@@ -339,7 +338,8 @@ class AtGitHub(Case):
         self.git("switch", "--quiet", "main")
         self.known_example()
         self.merge()
-        self.green("5 commits, 2 of them new", "entry 1", words=(), **self.run_of("pull_request", "refs/pull/1/merge"))
+        said = "5 commits, 2 of them new.\nThese entries were used:\nentry 1: 'github-pat' in 'example.txt'\n"
+        self.green(said, words=(), **self.run_of("pull_request", "refs/pull/1/merge"))
 
     def test_a_pull_request_with_a_token_and_its_entry(self):
         self.pull_request({"a.txt": token("a")}, {"a.txt": "gone\n", LIST: entry("a.txt", token("a"))})
@@ -364,7 +364,3 @@ class AtGitHub(Case):
         variables = {"PATH": os.environ["PATH"], "GITHUB_ACTION_PATH": str(HERE), "PYTHONPATH": str(self.repo), **self.run_of("push")}
         done = subprocess.run(["bash", "-c", f"{line} --archive {ARCHIVE}"], cwd=self.repo, env=variables, capture_output=True, text=True, check=False)
         self.assertEqual((done.returncode, "github-pat in 'a.txt'" in done.stdout), (1, True))
-
-
-if __name__ == "__main__":
-    unittest.main()
