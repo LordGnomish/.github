@@ -2,15 +2,18 @@
 """Runs the tests of every shared check.
 
 checks.toml names every check, its files, and its tests. This compares that list
-with the source and with the tests that ran.
+with the source and with the tests that ran. A name that is gone, new, renamed,
+skipped or expected to fail is red, and so is a file or a folder that nobody has
+named, a hidden one and a link. Every action comes with its full commit.
 """
 
 import ast
+import functools
 import hashlib
 import io
 import json
 import platform
-import stat
+import re
 import subprocess
 import sys
 import tarfile
@@ -21,31 +24,38 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ACTIONLINT = "1.7.12"
-CONFIG = Path(".github/actionlint.yaml")
-OTHER_CONFIG = (Path(".github/actionlint.yml"), Path("actionlint.yaml"), Path("actionlint.yml"))
 ARCHIVES = {
     ("Linux", "x86_64"): ("linux_amd64", "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),
     ("Linux", "aarch64"): ("linux_arm64", "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"),
 }
+FILES = {".git", ".gitignore", "LICENSE", "README.md", "checks.toml", "test_tests.py", "tests.py"}  # .git is a file in a second working folder
+TOP = {"name", "description", "inputs", "outputs", "runs"}
+STEP = {"name", "id", "if", "uses", "with", "env", "run", "shell", "working-directory"}
+PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(/[\w-][\w.-]*)+@[0-9a-f]{40}", re.ASCII)
+SCRIPT = re.compile(r'"\$GITHUB_ACTION_PATH/([a-z][a-z0-9_]*\.py)"')
 RUNNER = r"""
 import json, sys, unittest
+
 class Report(unittest.TestResult):
     def __init__(self):
-        super().__init__(); self.ran = []
+        super().__init__()
+        self.ran = []
+
     def startTest(self, test):
-        super().startTest(test); self.ran.append(test.id())
-suite = unittest.TestLoader().discover(".", pattern="test_*.py")
-result = Report(); suite.run(result)
-ids = lambda items: [item.id() if hasattr(item, "id") else item[0].id() for item in items]
+        super().startTest(test)
+        self.ran.append(test.id())
+
+result = Report()
+unittest.TestLoader().discover(".", pattern="test_*.py").run(result)
+kinds = ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses")
 with open(sys.argv[1], "w") as out:
-    json.dump({"ran": result.ran, "failures": ids(result.failures), "errors": ids(result.errors), "skipped": ids(result.skipped), "expectedFailures": ids(result.expectedFailures), "unexpectedSuccesses": ids(result.unexpectedSuccesses)}, out)
+    json.dump({"ran": result.ran} | {kind: len(getattr(result, kind)) for kind in kinds}, out)
 """
+
 
 class Bad(Exception):
     """A form that is not allowed."""
 
-def plain_name(name):
-    return bool(name) and "/" not in name and "\\" not in name and not name.startswith(".") and all(c.isalnum() or c in "._-" for c in name)
 
 def listed_checks():
     path = ROOT / "checks.toml"
@@ -56,54 +66,42 @@ def listed_checks():
         raise Bad("checks.toml has no checks table")
     listed = {}
     for name, body in checks.items():
-        if not plain_name(name):
-            raise Bad(f"{name} is not one plain folder name")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+            raise Bad(f"{name} is not the name of a folder")
         if not isinstance(body, dict) or set(body) != {"files", "tests"}:
             raise Bad(f"{name} must name its files and its tests")
         files, tests = body["files"], body["tests"]
         if not isinstance(files, list) or not isinstance(tests, list) or not all(isinstance(one, str) for one in [*files, *tests]):
             raise Bad(f"{name} must name its files and its tests")
+        if len(files) != len(set(files)) or len(tests) != len(set(tests)):
+            raise Bad(f"{name} names something twice")
         listed[name] = {"files": files, "tests": tests}
     return listed
 
+
 def layout_problems(listed):
-    found = []
+    """Whatever lies around without a name: Python would take a json.py next to this file in place of its own."""
+    found = [f"{name} is gone" for name in listed if not (ROOT / name).is_dir()]
     for path in sorted(ROOT.iterdir()):
         if path.is_symlink():
             found.append(f"{path.name} is a link")
-        elif path.name == "__pycache__" and path.is_dir():
-            found.extend(tree_problems(path))
-        elif path.is_dir() and path.name.startswith("."):
-            if path.name == ".github":
-                found.extend(tree_problems(path))
-            elif path.name != ".git":
-                found.append(f"{path.name} is hidden")
-        elif path.is_dir() and path.name not in listed:
-            found.append(f"{path.name} is a folder that nobody has named")
-    for name in listed:
-        folder = ROOT / name
-        if folder.is_symlink() or not folder.is_dir():
-            found.append(f"{name} is gone")
+        elif path.name not in ({*listed, ".github", ".git", "__pycache__"} if path.is_dir() else FILES):
+            found.append(f"{path.name} is something that nobody has named")
+    for path in sorted((ROOT / ".github").rglob("*")):
+        name = str(path.relative_to(ROOT))
+        if path.is_symlink():
+            found.append(f"{name} is a link")
+        elif not re.fullmatch(r"\.github/(workflows|actionlint\.yaml|workflows/[a-z][a-z0-9-]*\.yml)", name):
+            found.append(f"{name} is something that nobody has named")
     return found
 
-def tree_problems(folder):
-    found = []
-    for path in sorted(folder.rglob("*")):
-        if path.is_symlink():
-            found.append(f"{path.relative_to(ROOT)} is a link")
-        elif path.name.startswith("."):
-            found.append(f"{path.relative_to(ROOT)} is hidden")
-    return found
 
 def folder_files(folder):
     names = []
     for path in sorted(folder.iterdir()):
         if path.is_symlink():
             raise Bad(f"{path.name} is a link")
-        if path.name == "__pycache__" and path.is_dir():
-            hidden = tree_problems(path)
-            if hidden:
-                raise Bad(hidden[0])
+        if path.name == "__pycache__":
             continue
         if path.name.startswith("."):
             raise Bad(f"{path.name} is hidden")
@@ -111,6 +109,7 @@ def folder_files(folder):
             raise Bad(f"{path.name} is a folder that nobody has named")
         names.append(path.name)
     return names
+
 
 def source_tests(folder):
     names = []
@@ -121,7 +120,10 @@ def source_tests(folder):
                 for item in node.body:
                     if isinstance(item, ast.FunctionDef) and item.name.startswith("test"):
                         names.append(f"{path.stem}.{node.name}.{item.name}")
+    if len(names) != len(set(names)):
+        raise Bad("two tests have the same name, and only the last one runs")
     return names
+
 
 def ran_tests(folder):
     with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False) as handle:
@@ -137,6 +139,7 @@ def ran_tests(folder):
     finally:
         path.unlink(missing_ok=True)
 
+
 def same_names(kind, listed, found):
     listed, found = set(listed), set(found)
     problems = []
@@ -145,6 +148,7 @@ def same_names(kind, listed, found):
     if new := sorted(found - listed):
         problems.append(f"{kind} new: {new}")
     return problems
+
 
 def parse_strict(text):
     lines = text.splitlines()
@@ -157,16 +161,20 @@ def parse_strict(text):
         raise Bad("a form that is not allowed")
     return value
 
+
 def empty(line):
     stripped = line.strip()
     return not stripped or stripped.startswith("#")
 
+
 def indent_of(line):
     return len(line) - len(line.lstrip(" "))
+
 
 def strip_comment(text):
     cut = text.find(" #")
     return text if cut < 0 else text[:cut].rstrip()
+
 
 def parse_block(lines, index, indent):
     start = index
@@ -180,6 +188,7 @@ def parse_block(lines, index, indent):
     if index <= start:
         raise Bad("a form that is not allowed")
     return value, index
+
 
 def parse_map(lines, index, indent):
     mapping = {}
@@ -198,6 +207,7 @@ def parse_map(lines, index, indent):
             raise Bad("a form that is not allowed")
         mapping[key] = value
     return mapping, index
+
 
 def parse_list(lines, index, indent):
     items = []
@@ -228,6 +238,7 @@ def parse_list(lines, index, indent):
             raise Bad("a form that is not allowed")
     return items, index
 
+
 def parse_pair(body, lines, index, indent):
     if body.startswith(("'", '"')):
         raise Bad("a name in quotes")
@@ -248,6 +259,7 @@ def parse_pair(body, lines, index, indent):
         return key, value, index
     return key, parse_scalar(raw), index
 
+
 def parse_scalar(raw):
     if not raw:
         raise Bad("a form that is not allowed")
@@ -258,6 +270,7 @@ def parse_scalar(raw):
     if raw[0] in "|>&*!":
         raise Bad("a value that is put together")
     return raw
+
 
 def parse_literal(lines, index, indent):
     collected = []
@@ -282,91 +295,66 @@ def parse_literal(lines, index, indent):
         raise Bad("a form that is not allowed")
     return "\n".join(collected), index
 
-def canonical_part(part):
-    return bool(part) and part not in {".", ".."} and all(c.isalnum() or c in "._-" for c in part)
 
 def check_uses(node):
-    if isinstance(node, dict):
-        if "uses" in node:
-            value = node["uses"]
-            if not isinstance(value, str):
-                raise Bad("an action without a full commit")
-            if value.startswith("./") or value.startswith("../") or value in {".", ".."}:
-                raise Bad("./ is refused")
-            name, sep, commit = value.partition("@")
-            parts = name.split("/")
-            if not sep or len(parts) < 2 or not all(canonical_part(part) for part in parts) or len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
-                raise Bad("an action without a full commit")
-        for child in node.values():
-            check_uses(child)
-    elif isinstance(node, list):
-        for child in node:
-            check_uses(child)
+    if isinstance(node, dict) and "uses" in node and not (isinstance(node["uses"], str) and PINNED.fullmatch(node["uses"])):
+        raise Bad(f"an action without a full commit: {node['uses']}")
+    for child in node.values() if isinstance(node, dict) else node if isinstance(node, list) else ():
+        check_uses(child)
 
-def real_action(data):
-    runs = data.get("runs")
-    if not isinstance(runs, dict) or not isinstance(runs.get("using"), str) or not runs["using"]:
-        raise Bad("it is not a real action")
 
-_ACTIONLINT = None
+def check_action(action, files):
+    """An action is a row of steps that runs a script of its own folder, and nothing stands in it that is not in TOP and STEP."""
+    runs = action.get("runs")
+    if set(action) - TOP or not isinstance(runs, dict) or set(runs) != {"using", "steps"} or runs["using"] != "composite" or not isinstance(runs["steps"], list):
+        raise Bad("it is not an action with steps, or a name stands in it that is not allowed")
+    if any(not isinstance(step, dict) or set(step) - STEP for step in runs["steps"]):
+        raise Bad("a step with a name that is not allowed")
+    check_uses(action)
+    called = {name for step in runs["steps"] for name in SCRIPT.findall(str(step.get("run", "")))}
+    if not called or not called <= {name for name in files if not name.startswith("test_")}:
+        raise Bad("it does not run a script of its own folder")
 
-def actionlint_bin():
-    global _ACTIONLINT
-    if _ACTIONLINT is not None:
-        return _ACTIONLINT
-    key = (platform.system(), platform.machine())
-    if key not in ARCHIVES:
-        raise Bad("actionlint is not pinned for this machine")
-    kind, digest = ARCHIVES[key]
-    url = f"https://github.com/rhysd/actionlint/releases/download/v{ACTIONLINT}/actionlint_{ACTIONLINT}_{kind}.tar.gz"
-    with urllib.request.urlopen(url) as response:
-        blob = response.read()
-    if hashlib.sha256(blob).hexdigest() != digest:
-        raise Bad("actionlint does not match its checksum")
-    binary = Path(tempfile.mkdtemp(prefix="actionlint-")) / "actionlint"
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
-        extracted = archive.extractfile("actionlint")
-        if extracted is None:
-            raise Bad("actionlint is missing from its archive")
-        binary.write_bytes(extracted.read())
-    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
-    _ACTIONLINT = binary
-    return binary
+
+@functools.cache
+def actionlint():
+    """The program, fresh from its release. A copy that lies around somewhere could be another one."""
+    kind, digest = ARCHIVES.get((platform.system(), platform.machine()), ("", ""))
+    if not kind:
+        raise Bad("it has no checksum here for this machine")
+    with urllib.request.urlopen(f"https://github.com/rhysd/actionlint/releases/download/v{ACTIONLINT}/actionlint_{ACTIONLINT}_{kind}.tar.gz", timeout=60) as response:
+        archive = response.read()
+    if hashlib.sha256(archive).hexdigest() != digest:
+        raise Bad("it does not have its checksum")
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as files:
+        return files.extractfile("actionlint").read()
+
 
 def workflow_problems():
-    github = ROOT / ".github"
-    workflows = github / "workflows"
-    config = ROOT / CONFIG
-    if github.is_symlink() or workflows.is_symlink() or not workflows.is_dir():
-        return ["the workflows folder is missing"]
-    if config.is_symlink() or not config.is_file():
-        return ["the actionlint config is missing or a link"]
-    if any((ROOT / path).exists() or (ROOT / path).is_symlink() for path in OTHER_CONFIG):
-        return ["another actionlint config is refused"]
-    found = []
-    files = sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")])
+    """Our own workflows stand in the same few forms as an action, so one reader is enough. actionlint knows whether GitHub understands them."""
+    files = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
     if not files:
-        return ["the workflows folder is missing"]
+        return ["no workflow runs this"]
+    found = []
     for path in files:
-        if path.is_symlink() or not path.is_file():
-            found.append(f"{path.relative_to(ROOT)} is a link")
-            continue
         try:
             check_uses(parse_strict(path.read_text()))
         except Bad as error:
-            found.append(str(error))
-    try:
-        binary = actionlint_bin()
-    except (Bad, OSError) as error:
-        return [*found, str(error)]
-    done = subprocess.run(
-        [str(binary), "-config-file", str(config), "-shellcheck=", "-pyflakes=", *[str(path) for path in files]],
-        cwd=ROOT, capture_output=True, text=True, check=False,
-    )
+            found.append(f"{path.name}: {error}")
+    with tempfile.TemporaryDirectory() as place:
+        program = Path(place, "actionlint")
+        try:
+            program.write_bytes(actionlint())
+        except (Bad, OSError) as error:
+            return [*found, f"actionlint: {error}"]
+        program.chmod(0o700)
+        options = ["-config-file", ROOT / ".github" / "actionlint.yaml", "-shellcheck=", "-pyflakes="]
+        done = subprocess.run([program, *options, *files], cwd=ROOT, capture_output=True, text=True, check=False)
     if done.returncode:
         print(done.stdout + done.stderr, file=sys.stderr)
         found.append("a workflow is not right")
     return found
+
 
 def problems(name, spec):
     folder = ROOT / name
@@ -382,14 +370,12 @@ def problems(name, spec):
         found.append("it has no action.yml")
     else:
         try:
-            data = parse_strict(action.read_text())
-            real_action(data)
-            check_uses(data)
+            check_action(parse_strict(action.read_text()), files)
         except Bad as error:
             found.append(str(error))
     try:
         source = source_tests(folder)
-    except (SyntaxError, OSError) as error:
+    except (Bad, SyntaxError, OSError) as error:
         return [*found, f"its tests cannot be read: {error}"]
     found.extend(same_names("a test", spec["tests"], source))
     if not spec["tests"]:
@@ -408,6 +394,7 @@ def problems(name, spec):
         found.append("its tests do not pass")
     return found
 
+
 def main():
     try:
         listed = listed_checks()
@@ -422,6 +409,7 @@ def main():
         print(f"{name}: {'; '.join(found)}", file=sys.stderr)
     print(f"{len(listed)} checks, {len(wrong) + len(other)} with a problem")
     return bool(wrong or other)
+
 
 if __name__ == "__main__":
     sys.exit(main())
