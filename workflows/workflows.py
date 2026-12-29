@@ -21,7 +21,7 @@ TOOLS = {
     "actions-lock": ("0.5.1", False, "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-amd64",
                      "94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a", ""),
 }
-CACHE = Path(tempfile.mkdtemp(prefix="workflows-tools-"))
+WORK = tempfile.TemporaryDirectory(prefix="workflows-")  # it goes away at the end: a machine of our own is not thrown away after a run
 QUESTION = "--verify"  # this one asks GitHub, too
 
 
@@ -46,7 +46,7 @@ def tool(name):
     blob = fetch(url)
     if hashlib.sha256(blob).hexdigest() != digest:
         raise Bad(f"{name} does not have its checksum")
-    path = CACHE / name
+    path = Path(WORK.name, name)
     path.write_bytes(tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz").extractfile(inner).read() if packed else blob)
     path.chmod(0o700)
     return path, version
@@ -161,7 +161,7 @@ def tool_error(text):
 
 
 def clean_tree(root):
-    place, skip = Path(tempfile.mkdtemp(prefix="workflows-tree-")), Path(root) / ".github" / "actionlint.yaml"
+    place, skip = Path(tempfile.mkdtemp(dir=WORK.name)), Path(root) / ".github" / "actionlint.yaml"
     for path in Path(root).rglob("*"):
         if ".git" in path.relative_to(root).parts or path == skip or path.is_symlink() or not path.is_file(): continue
         (place / path.relative_to(root)).parent.mkdir(parents=True, exist_ok=True)
@@ -234,7 +234,7 @@ def exceptions(today):
 
 
 def snapshot(commit):
-    place = Path(tempfile.mkdtemp(prefix="workflows-base-"))
+    place = Path(tempfile.mkdtemp(dir=WORK.name))
     for name in git("ls-tree", "-r", "--name-only", commit).splitlines():
         (place / name).parent.mkdir(parents=True, exist_ok=True)
         blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{name}"], capture_output=True, check=False)

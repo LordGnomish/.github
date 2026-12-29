@@ -101,6 +101,12 @@ class TheCheck(unittest.TestCase):
         self.assertTrue(red and "lock" in said, f"{code} {report}: {said}")
         return said
 
+    def test_nothing_is_left_behind(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.commit({LOCK: None})
+            done = subprocess.run([sys.executable, "-I", "-B", HERE / "workflows.py", "HEAD^1", "HEAD"], cwd=self.repo, env=os.environ | {"TMPDIR": folder}, capture_output=True, check=False)
+            self.assertEqual((done.returncode, os.listdir(folder)), (1, []))
+
     def test_a_good_workflow_is_green(self): self.assertIn("Looked at 1 workflow files", self.green())
 
     def test_no_lock_is_red(self): self.red("gh actions-lock", {LOCK: None})
