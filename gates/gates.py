@@ -6,7 +6,8 @@
    for one list like [self-hosted, linux].
 2. The rules of main do not ask for a job of gates.yml, or they ask for a job that does not run for every pull request.
    Its workflow may have no filter for pull requests, whatever the filter says. The job may have no if, and no job that
-   it waits for may have one. A job inside of a called workflow is not found here, so main cannot ask for it.
+   it waits for may have one. A job inside of a called workflow, or one that gets its name from include or exclude in a
+   matrix, is not found here, so main cannot ask for it.
 
 A pull request into another branch is red, because its result would still count when somebody turns it to main. After
 that, close it and open it again.

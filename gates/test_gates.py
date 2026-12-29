@@ -14,7 +14,7 @@ COMMIT, OTHER = "0123456789" * 4, "9876543210" * 4
 EXAMPLE = "/repos/LordGnomish/example"
 RULES, COMPARE = f"{EXAMPLE}/rules/branches/main", f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
 OURS = ["size", "secrets", "workflows", "known-holes", "gates"]
-UBUNTU, HOME = "ubuntu-24.04", "[self-hosted, linux]"
+UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
 TESTS = ".github/workflows/tests.yml"
 WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {}\n  second:\n    needs: first\n  tests:\n    needs: [second]\n"
 
@@ -124,7 +124,7 @@ class TheFile(Case):
     def test_a_good_pull_request_and_a_good_main(self):
         self.expect([], {"README.md": "new\n"})
         self.expect([])
-        for machine in HOME, "[self-hosted]", "[self-hosted, Linux, X64, box_1.a]":
+        for machine in OWN, "[self-hosted]", "[self-hosted, Linux, X64, box_1.a]":
             self.expect([], {gates.GATES: caller(machine)}, private=True)
 
     def test_gates_yml_with_one_line_less(self):
@@ -163,22 +163,24 @@ class TheFile(Case):
             self.expect([f"was called with '{name}'"], {gates.GATES: caller(commit=name)}, GITHUB_ACTION_PATH=f"/any/_actions/LordGnomish/.github/{name}/gates")
 
     def test_a_private_repository_with_ubuntu_in_one_place(self):
-        for text in caller(HOME).replace(HOME, UBUNTU, 1), UBUNTU.join(caller(HOME).rsplit(HOME, 1)), caller():
-            self.differs(text, f"    runs-on: {UBUNTU}", f"    runs-on: {HOME}", private=True)
+        for text in caller(OWN).replace(OWN, UBUNTU, 1), UBUNTU.join(caller(OWN).rsplit(OWN, 1)), caller():
+            self.differs(text, f"    runs-on: {UBUNTU}", f"    runs-on: {OWN}", private=True)
 
     def test_a_private_repository_with_a_list_that_does_not_begin_with_self_hosted(self):
         for machine in "[linux, self-hosted]", "self-hosted", "[self-hosted-not]", "[self-hosted, linux] ":
-            self.differs(caller(machine), f"    runs-on: {machine}", f"    runs-on: {HOME}", private=True)
+            self.differs(caller(machine), f"    runs-on: {machine}", f"    runs-on: {OWN}", private=True)
 
-    def test_a_public_repository_with_a_machine_of_its_own(self): self.differs(caller(HOME), f"    runs-on: {HOME}", f"    runs-on: {UBUNTU}")
+    def test_a_public_repository_with_a_machine_of_its_own(self): self.differs(caller(OWN), f"    runs-on: {OWN}", f"    runs-on: {UBUNTU}")
 
     def test_two_different_machines(self):
-        self.differs(caller(HOME).replace(HOME, "[self-hosted, box]", 1), f"    runs-on: {HOME}", "    runs-on: [self-hosted, box]", private=True)
+        self.differs(caller(OWN).replace(OWN, "[self-hosted, box]", 1), f"    runs-on: {OWN}", "    runs-on: [self-hosted, box]", private=True)
 
     def test_the_run_of_every_day_asks_whether_it_is_private(self):
-        for answer, machine, reasons in ({"private": True}, HOME, []), ({"private": True}, UBUNTU, ["Line"]), ({"private": False}, UBUNTU, []), (404, UBUNTU, [f"no whole answer to {EXAMPLE}:"]):
-            GitHub.answers[EXAMPLE] = answer
+        for private, machine, reasons in (True, OWN, []), (True, UBUNTU, ["Line"]), (False, UBUNTU, []):
+            GitHub.answers[EXAMPLE] = {"private": private}
             self.expect(reasons, None, {gates.GATES: caller(machine)}, private=None)
+        del GitHub.answers[EXAMPLE]
+        self.expect([f"no whole answer to {EXAMPLE}:"], None, private=None)
 
 
 class TheJobs(Case):
