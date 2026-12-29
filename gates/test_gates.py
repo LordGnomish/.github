@@ -277,7 +277,8 @@ class TheRun(Case):
     def test_the_action_in_github(self):
         action = (HERE / "action.yml").read_text()
         with tempfile.TemporaryDirectory() as place, tempfile.TemporaryDirectory() as tools:
-            make(place, {}, {"json.py": "raise SystemExit\n", gates.GATES: "# more\n" + caller()})  # Python must not take this json.py
+            # Python must not take this json.py, and the files of the commit count, not those in the folder. There they have other ends of lines
+            make(place, {}, {"json.py": "raise SystemExit\n", ".gitattributes": "* text eol=crlf\n", gates.GATES: "# more\n" + caller()})
             subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{place}", f"{tools}/work"], check=True)
             Path(tools, "python3").symlink_to(sys.executable)
             Path(tools, COMMIT).mkdir()
