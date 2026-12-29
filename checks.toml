@@ -49,10 +49,10 @@ tests = [
 files = ["action.yml", "test_workflows.py", "workflows.py"]
 tests = [
     "test_workflows.TheCheck.test_github_is_asked_and_a_lock_that_fits_is_green", "test_workflows.TheCheck.test_github_is_asked_and_the_commit_of_another_version_is_red",
-    "test_workflows.TheCheck.test_when_github_does_not_answer_it_says_so", "test_workflows.TheCheck.test_a_good_workflow_is_green", "test_workflows.TheCheck.test_no_lock_is_red",
-    "test_workflows.TheCheck.test_a_missing_token_is_red", "test_workflows.TheCheck.test_a_workflow_without_permissions",
-    "test_workflows.TheCheck.test_write_in_a_flow_mapping_is_red", "test_workflows.TheCheck.test_quoted_write_is_red",
-    "test_workflows.TheCheck.test_write_with_an_empty_comment_is_red", "test_workflows.TheCheck.test_write_all_is_red",
+    "test_workflows.TheCheck.test_when_github_does_not_answer_it_says_so", "test_workflows.TheCheck.test_only_a_plain_yes_is_a_yes",
+    "test_workflows.TheCheck.test_a_good_workflow_is_green", "test_workflows.TheCheck.test_no_lock_is_red", "test_workflows.TheCheck.test_a_missing_token_is_red",
+    "test_workflows.TheCheck.test_a_workflow_without_permissions", "test_workflows.TheCheck.test_write_in_a_flow_mapping_is_red",
+    "test_workflows.TheCheck.test_quoted_write_is_red", "test_workflows.TheCheck.test_write_with_an_empty_comment_is_red", "test_workflows.TheCheck.test_write_all_is_red",
     "test_workflows.TheCheck.test_a_decoy_write_reason_outside_permissions_is_red", "test_workflows.TheCheck.test_a_title_of_a_pull_request_inside_of_a_script",
     "test_workflows.TheCheck.test_a_public_repository_with_self_hosted", "test_workflows.TheCheck.test_ubuntu_home_is_red",
     "test_workflows.TheCheck.test_self_hosted_via_matrix_include_is_red", "test_workflows.TheCheck.test_a_runner_expression_that_is_not_exactly_matrix_is_red",

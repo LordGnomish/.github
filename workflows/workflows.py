@@ -203,8 +203,9 @@ def check_lock(root):
     except json.JSONDecodeError:
         report = None
     if not isinstance(report, dict): raise Bad(f"the lock cannot be read: {tool_error(done.stderr)}")
-    if report.get("valid"): return
-    silent = [item.get("detail", "") for item in report.get("findings") or [] if item.get("category") == "repo-unavailable"]
+    if done.returncode == 0 and report.get("valid") is True: return
+    findings = report.get("findings") if isinstance(report.get("findings"), list) else []
+    silent = [str(item.get("detail")) for item in findings if isinstance(item, dict) and item.get("category") == "repo-unavailable"]
     raise Bad(f"GitHub did not answer, so nobody knows whether the lock fits: {tool_error(silent[0])}" if silent else "the lock does not fit, or a workflow stands outside of it")
 
 

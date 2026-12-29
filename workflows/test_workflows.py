@@ -84,10 +84,22 @@ class TheCheck(unittest.TestCase):
         self.assertIn("the lock does not fit", self.red("lock", {LOCK: (self.repo / LOCK).read_text()}, asks_github=True))
 
     def test_when_github_does_not_answer_it_says_so(self):
-        report = {"valid": False, "findings": [{"category": "repo-unavailable", "detail": "API rate limit already exceeded"}]}
+        silent = [{"category": "repo-unavailable", "detail": "API rate limit already exceeded"}]
+        self.assertIn("GitHub did not answer", self.answer(1, {"valid": False, "findings": silent}))
+
+    def test_only_a_plain_yes_is_a_yes(self):
+        for code, report in ((1, {"valid": True}), (3, {"valid": True}), (0, {"valid": "true"}), (0, {"valid": 1}), (0, {}), (0, []), (0, None),
+                             (0, {"valid": False, "findings": "none"}), (1, {"valid": False, "findings": [None, {"category": "repo-unavailable"}]})):
+            self.answer(code, report)
+
+    def answer(self, code, report):
+        """What the check says, and it has to be red, when the tool for the lock answers like this."""
         real = workflows.run
-        answer = lambda program, *words, **more: subprocess.CompletedProcess([], 1, json.dumps(report), "") if "--json" in words else real(program, *words, **more)
-        with mock.patch.object(workflows, "run", answer): self.assertIn("GitHub did not answer", self.run_check("HEAD^1", "HEAD")[1])
+        done = subprocess.CompletedProcess([], code, json.dumps(report), "")
+        with mock.patch.object(workflows, "run", lambda program, *words, **more: done if "--json" in words else real(program, *words, **more)):
+            red, said = self.run_check("HEAD^1", "HEAD")
+        self.assertTrue(red and "lock" in said, f"{code} {report}: {said}")
+        return said
 
     def test_a_good_workflow_is_green(self): self.assertIn("Looked at 1 workflow files", self.green())
 
