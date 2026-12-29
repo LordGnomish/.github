@@ -92,7 +92,7 @@ class ARedOne(unittest.TestCase):
     def test_a_test_counts_only_if_it_ran_and_passed(self):
         self.all_red(
             {
-                "it does not pass": ("do not pass", {"a/test_a.py": TEST.replace("True)", "False)")}),
+                "it does not pass": ("test_a.T.test_a\nTraceback", {"a/test_a.py": TEST.replace("True)", "False)")}),
                 "it was left out": ("left out", {"a/test_a.py": TEST.replace("    def", "    @unittest.skip('later')\n    def")}),
                 "it is expected to fail": ("expected to fail", {"a/test_a.py": TEST.replace("    def", "    @unittest.expectedFailure\n    def").replace("True)", "False)")}),
                 "it was expected to fail": ("expected to fail", {"a/test_a.py": TEST.replace("    def", "    @unittest.expectedFailure\n    def")}),
@@ -127,6 +127,9 @@ class ARedOne(unittest.TestCase):
                 "a script that is not there": ("has to run one script", {"a/action.yml": ACTION.replace("check.py", "other.py")}),
                 "only its tests are run": ("has to run one script", {"a/action.yml": ACTION.replace("check.py", "test_a.py")}),
                 "a step that is left out": ("a step with a name that is not allowed", {"a/action.yml": ACTION + "      if: false\n"}),
+                "a step with a PATH of its own": ("a step with a name that is not allowed", {"a/action.yml": ACTION + "      env:\n        PATH: here\n"}),
+                "a step that does both": ("a step with a name that is not allowed", {"a/action.yml": f"{ACTION}      {USES}\n"}),
+                "a shell that goes on after a mistake": ("a shell that is not bash", {"a/action.yml": ACTION.replace("shell: bash", "shell: sh")}),
                 "a step that may fail": ("a step with a name that is not allowed", {"a/action.yml": ACTION + "      continue-on-error: true\n"}),
             }
         )
