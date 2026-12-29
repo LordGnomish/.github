@@ -1,0 +1,4 @@
+# Every check, its files, and the names of its tests.
+# Change this list only together with the check, so each name is visible in the review.
+
+[checks]
