@@ -1,0 +1,16 @@
+name: Proof of the check for known holes
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  holes:
+    name: The real action
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Known holes
+        uses: LordGnomish/.github/known-holes@9296acc675c9da9a8d12e8c24a3646bbccccc86e

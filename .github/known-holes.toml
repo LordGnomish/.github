@@ -1,0 +1,8 @@
+[[hole]]
+number = "RUSTSEC-2020-0071"
+kind = "crates.io"
+name = "time"
+versions = ["0.1.40", "0.1.45"]
+needed_by = "the proof of this check"
+reason = "nothing here is ever built"
+last_day = 2027-01-31
