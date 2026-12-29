@@ -13,6 +13,7 @@ import size
 HERE = Path(__file__).resolve().parent
 # Nothing from this computer comes in: no setting of git, and no pull request that these tests run for.
 ENVIRONMENT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+ENVIRONMENT |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false"}  # a new git tidies up later, on its own
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
 BINARY = b"\0\n" * 50
 
