@@ -13,7 +13,8 @@ COMMIT = "0123456789" * 4
 ACTION = f"runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@{COMMIT} # v1\n    - run: python3 check.py\n      shell: bash\n"
 GOOD = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n"
 LIST = 'files = ["action.yml", "test_a.py"]\ntests = ["test_a.T.test_a"]\n'
-WORKFLOW = f"name: Tests\non: push\npermissions: {{}}\njobs:\n  tests:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{COMMIT}\n"
+WORKFLOW = f"name: Tests\non:\n  push:\njobs:\n  tests:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{COMMIT}\n"
+CONFIG = "self-hosted-runner:\n  labels:\n    - ubuntu-26.04\n"
 
 
 class ARedOne(unittest.TestCase):
@@ -33,6 +34,7 @@ class ARedOne(unittest.TestCase):
                 folder = root / ".github" / "workflows"
                 folder.mkdir(parents=True)
                 (folder / "tests.yml").write_text(workflows)
+                (root / ".github" / "actionlint.yaml").write_text(CONFIG)
             if files or links:
                 (root / "a").mkdir()
             for name, text in files.items():
@@ -179,6 +181,36 @@ class ARedOne(unittest.TestCase):
         self.assertNotIn("ubuntu-latest", text)
         config = Path(__file__).resolve().parent.joinpath(".github/actionlint.yaml").read_text()
         self.assertIn("ubuntu-26.04", config)
+
+    def test_hidden_uses_forms_are_red_and_do_not_loop(self):
+        pin = f"actions/checkout@{COMMIT}"
+        cases = [
+            f'jobs:\n  tests:\n    steps:\n      - "\\x75ses": {pin}\n',
+            f"jobs:\n  tests:\n    steps:\n      - !!str uses: {pin}\n",
+            f"jobs:\n  tests:\n    steps:\n      - &k uses: {pin}\n",
+            f"jobs:\n  tests:\n    steps:\n      - uses:\tactions/checkout@v4\n",
+            "jobs:\n  tests:\n    steps:\n      - with: {a: 1, a: 2, uses: actions/checkout@v4}\n",
+            "jobs:\n  tests:\n    steps:\n      -  run: |\n         uses: actions/checkout@v4\n",
+            "jobs:\n  tests:\n    steps: [uses: actions/checkout@v4]\n",
+        ]
+        for workflow in cases:
+            with self.subTest(workflow=workflow):
+                red, said = self.run_with(listing="", workflows=workflow)
+                self.assertTrue(red)
+                self.assertTrue(said)
+
+    def test_another_actionlint_config_is_red(self):
+        with tempfile.TemporaryDirectory() as place:
+            root = Path(place)
+            (root / "checks.toml").write_text("[checks]\n")
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "tests.yml").write_text(WORKFLOW)
+            (root / ".github" / "actionlint.yaml").write_text(CONFIG)
+            (root / ".github" / "actionlint.yml").write_text(CONFIG)
+            said = io.StringIO()
+            with mock.patch.object(tests, "ROOT", root), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+                self.assertTrue(tests.main())
+            self.assertIn("another actionlint config", said.getvalue())
 
 
 if __name__ == "__main__":
