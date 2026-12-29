@@ -1,13 +1,17 @@
-"""Everything that tests.py has to refuse. Run with: python3 -B -m unittest test_tests.py"""
+"""Everything that tests.py has to refuse. Run with: python3 -I -B test_tests.py"""
 
 import contextlib
 import io
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import tests
+sys.path.append(str(Path(__file__).resolve().parent))
+import tests  # noqa: E402
 
 COMMIT = "0123456789" * 4
 USES = f"uses: actions/checkout@{COMMIT}"
@@ -68,6 +72,8 @@ class ARedOne(unittest.TestCase):
                 "a name with a line": ("is not the name of a folder", {"checks.toml": listing.replace("checks.a", 'checks."a/b"')}),
                 "a list without the tests": ("must name its files and its tests", {"checks.toml": '[checks.a]\nfiles = ["action.yml"]\n'}),
                 "a folder that nobody has named": ("b is something that nobody has named", {"b/action.yml": ACTION}),
+                "compiled files, which Python takes in place of the source": ("__pycache__ is something that nobody has named", {"__pycache__/tests.cpython-312.pyc": ""}),
+                "compiled files in a check": ("__pycache__ is a folder that nobody has named", {"a/__pycache__/check.cpython-312.pyc": ""}),
                 "a hidden folder": (".b is something that nobody has named", {".b/x": ""}),
                 "a file that Python takes in place of its own": ("json.py is something that nobody has named", {"json.py": ""}),
                 "an action next to the checks": ("action.yml is something that nobody has named", {"action.yml": ACTION}),
@@ -108,13 +114,20 @@ class ARedOne(unittest.TestCase):
                 "composite and no steps": ("not an action with steps", {"a/action.yml": "runs:\n  using: composite\n"}),
                 "a name twice": ("a form that is not allowed", {"a/action.yml": ACTION + "name: A\n"}),
                 "a name twice in a step": ("a form that is not allowed", {"a/action.yml": ACTION.replace("shell: bash", "run: echo")}),
-                "a value in quotes": ("in quotes", {"a/action.yml": ACTION.replace("name: A", 'name: "A"')}),
-                "a list on one line": ("on one line", {"a/action.yml": ACTION.replace("shell: bash", "env: {A: b}")}),
-                "a value that is put together": ("put together", {"a/action.yml": ACTION.replace("name: A", "name: &a A")}),
+                "a value in quotes": ("a form that is not allowed", {"a/action.yml": ACTION.replace("name: A", 'name: "A"')}),
+                "a list on one line": ("a form that is not allowed", {"a/action.yml": ACTION.replace("shell: bash", "env: {A: b}")}),
+                "a value that is put together": ("a form that is not allowed", {"a/action.yml": ACTION.replace("name: A", "name: &a A")}),
                 "Uses": ("a step with a name that is not allowed", {"a/action.yml": ACTION.replace(USES, "Uses: actions/checkout@v7")}),
-                "its script is not called": ("does not run a script", {"a/action.yml": ACTION.replace(RUN, "run: echo good")}),
-                "a script that is not there": ("does not run a script", {"a/action.yml": ACTION.replace("check.py", "other.py")}),
-                "only its tests are called": ("does not run a script", {"a/action.yml": ACTION.replace("check.py", "test_a.py")}),
+                "its script is not called": ("has to run one script", {"a/action.yml": ACTION.replace(RUN, "run: echo good")}),
+                "it only says the name of its script": ("has to run one script", {"a/action.yml": ACTION.replace("python3 -I", "echo")}),
+                "whatever the script says, it is green": ("has to run one script", {"a/action.yml": ACTION.replace(RUN, f"{RUN} || true")}),
+                "one more command in front": ("has to run one script", {"a/action.yml": ACTION.replace(RUN, f"run: |\n        exit 0\n        {RUN[5:]}")}),
+                "one more step that runs something": ("has to run one script", {"a/action.yml": f"{ACTION}    - {RUN}\n      shell: bash\n"}),
+                "Python looks into the folder of the caller": ("has to run one script", {"a/action.yml": ACTION.replace("python3 -I", "python3")}),
+                "a script that is not there": ("has to run one script", {"a/action.yml": ACTION.replace("check.py", "other.py")}),
+                "only its tests are run": ("has to run one script", {"a/action.yml": ACTION.replace("check.py", "test_a.py")}),
+                "a step that is left out": ("a step with a name that is not allowed", {"a/action.yml": ACTION + "      if: false\n"}),
+                "a step that may fail": ("a step with a name that is not allowed", {"a/action.yml": ACTION + "      continue-on-error: true\n"}),
             }
         )
 
@@ -145,7 +158,7 @@ class ARedOne(unittest.TestCase):
                 with self.subTest(file=file, form=form):
                     red, said = self.run_with({file: text.replace(USES, form)})
                     self.assertTrue(red)
-                    self.assertRegex(said, "full commit|a form that is not allowed|in quotes|on one line|put together")
+                    self.assertRegex(said, "without a full commit|that is not allowed")
 
     def test_a_workflow_has_to_be_there_and_right(self):
         self.all_red(
@@ -154,6 +167,13 @@ class ARedOne(unittest.TestCase):
                 "GitHub does not understand it": ("a workflow is not right", {".github/workflows/tests.yml": WORKFLOW.replace("runs-on", "runs-in")}),
             }
         )
+
+    def test_a_file_that_lies_here_is_never_run(self):
+        with tempfile.TemporaryDirectory() as place:
+            shutil.copy(tests.__file__, place)
+            Path(place, "json.py").write_text("print('taken')\n")
+            done = subprocess.run([sys.executable, "-I", "-B", Path(place, "tests.py")], capture_output=True, text=True, check=False)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (1, "", "checks.toml is missing or a link\n"))
 
     def test_another_actionlint_is_not_taken(self):
         tests.actionlint.cache_clear()

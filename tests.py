@@ -5,6 +5,9 @@ checks.toml names every check, its files, and its tests. This compares that list
 with the source and with the tests that ran. A name that is gone, new, renamed,
 skipped or expected to fail is red, and so is a file or a folder that nobody has
 named, a hidden one and a link. Every action comes with its full commit.
+
+Always start it with python3 -I -B. Without -I Python takes a json.py from here in
+place of its own, before this file can say anything about it.
 """
 
 import ast
@@ -30,9 +33,11 @@ ARCHIVES = {
 }
 FILES = {".git", ".gitignore", "LICENSE", "README.md", "checks.toml", "test_tests.py", "tests.py"}  # .git is a file in a second working folder
 TOP = {"name", "description", "inputs", "outputs", "runs"}
-STEP = {"name", "id", "if", "uses", "with", "env", "run", "shell", "working-directory"}
+STEP = {"name", "uses", "with", "env", "run", "shell", "working-directory"}  # no if and no continue-on-error: a step that is there also counts
 PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(/[\w-][\w.-]*)+@[0-9a-f]{40}", re.ASCII)
-SCRIPT = re.compile(r'"\$GITHUB_ACTION_PATH/([a-z][a-z0-9_]*\.py)"')
+NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?: (\S.*))?")
+PLAIN = re.compile(r"(?!.*: )[A-Za-z0-9_$(./].*(?<!:)")
+COMMAND = re.compile(r'python3 -I "\$GITHUB_ACTION_PATH/([a-z][a-z0-9_]*\.py)"')
 RUNNER = r"""
 import json, sys, unittest
 
@@ -85,7 +90,7 @@ def layout_problems(listed):
     for path in sorted(ROOT.iterdir()):
         if path.is_symlink():
             found.append(f"{path.name} is a link")
-        elif path.name not in ({*listed, ".github", ".git", "__pycache__"} if path.is_dir() else FILES):
+        elif path.name not in ({*listed, ".github", ".git"} if path.is_dir() else FILES):
             found.append(f"{path.name} is something that nobody has named")
     for path in sorted((ROOT / ".github").rglob("*")):
         name = str(path.relative_to(ROOT))
@@ -101,8 +106,6 @@ def folder_files(folder):
     for path in sorted(folder.iterdir()):
         if path.is_symlink():
             raise Bad(f"{path.name} is a link")
-        if path.name == "__pycache__":
-            continue
         if path.name.startswith("."):
             raise Bad(f"{path.name} is hidden")
         if path.is_dir():
@@ -129,7 +132,7 @@ def ran_tests(folder):
     with tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False) as handle:
         path = Path(handle.name)
     try:
-        done = subprocess.run([sys.executable, "-B", "-c", RUNNER, str(path)], cwd=folder, capture_output=True, text=True, check=False)
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", RUNNER, str(path)], cwd=folder, capture_output=True, text=True, check=False)
         if done.returncode:
             raise Bad("its tests do not pass")
         try:
@@ -150,150 +153,60 @@ def same_names(kind, listed, found):
     return problems
 
 
-def parse_strict(text):
-    lines = text.splitlines()
-    if any("\t" in line for line in lines):
-        raise Bad("a form that is not allowed")
-    value, index = parse_block(lines, 0, 0)
-    while index < len(lines) and empty(lines[index]):
-        index += 1
-    if index != len(lines) or not isinstance(value, dict):
-        raise Bad("a form that is not allowed")
+def read_yaml(text):
+    """The few forms of YAML that our own files need: a name with a value, with a block below it, or with a text after |, and lists of those.
+
+    Everything else is refused, so it does not matter what YAML makes of quotes, braces, anchors and tabs. The text after | is left out.
+    """
+    if not re.fullmatch(r"[\n -~]*", text):
+        raise Bad("a sign that is not allowed")
+    rows, inside = [], None
+    for line in text.split("\n"):
+        deep = len(line) - len(line.lstrip(" "))
+        if inside is not None and (deep > inside or not line.strip()):
+            continue
+        inside = None
+        body = line.strip().partition(" #")[0].rstrip()
+        if not body or body.startswith("#"):
+            continue
+        if body.startswith("- "):
+            rows.append((deep, None))
+            deep, body = deep + 2, body[2:]
+        rows.append((deep, body))
+        if body.endswith(": |"):
+            inside = deep
+    value = block(rows, 0)
+    if rows:
+        raise Bad(f"a form that is not allowed: {rows[0][1]}")
     return value
 
 
-def empty(line):
-    stripped = line.strip()
-    return not stripped or stripped.startswith("#")
-
-
-def indent_of(line):
-    return len(line) - len(line.lstrip(" "))
-
-
-def strip_comment(text):
-    cut = text.find(" #")
-    return text if cut < 0 else text[:cut].rstrip()
-
-
-def parse_block(lines, index, indent):
-    start = index
-    while index < len(lines) and empty(lines[index]):
-        index += 1
-    if index == len(lines) or indent_of(lines[index]) < indent:
-        return {}, index
-    if indent_of(lines[index]) > indent:
-        raise Bad("a form that is not allowed")
-    value, index = parse_list(lines, index, indent) if lines[index].lstrip(" ").startswith("- ") else parse_map(lines, index, indent)
-    if index <= start:
-        raise Bad("a form that is not allowed")
-    return value, index
-
-
-def parse_map(lines, index, indent):
-    mapping = {}
-    while index < len(lines):
-        if empty(lines[index]):
-            index += 1
+def block(rows, deep):
+    """Everything that stands at this depth. It takes its rows away. A row with None begins an item of a list."""
+    is_list = bool(rows) and rows[0][1] is None
+    result = [] if is_list else {}
+    while rows and rows[0][0] == deep and (rows[0][1] is None) == is_list:
+        if is_list:
+            rows.pop(0)
+            result.append(block(rows, deep + 2) if NAME.fullmatch(rows[0][1]) else plain(rows.pop(0)[1]))
             continue
-        here = indent_of(lines[index])
-        if here < indent:
-            break
-        if here > indent or lines[index].lstrip(" ").startswith("-"):
-            raise Bad("a form that is not allowed")
-        start = index
-        key, value, index = parse_pair(strip_comment(lines[index].lstrip(" ")), lines, index, indent)
-        if index <= start or key in mapping:
-            raise Bad("a form that is not allowed")
-        mapping[key] = value
-    return mapping, index
-
-
-def parse_list(lines, index, indent):
-    items = []
-    while index < len(lines):
-        if empty(lines[index]):
-            index += 1
-            continue
-        here = indent_of(lines[index])
-        if here < indent:
-            break
-        body = strip_comment(lines[index].lstrip(" "))
-        if here > indent or not body.startswith("- ") or body.startswith("-  "):
-            raise Bad("a form that is not allowed")
-        rest = body[2:]
-        start = index
-        index += 1
-        if ":" in rest:
-            key, value, index = parse_pair(rest, lines, index - 1, indent + 2)
-            item = {key: value}
-            nested, index = parse_map(lines, index, indent + 2)
-            if set(item) & set(nested):
-                raise Bad("a form that is not allowed")
-            item.update(nested)
-            items.append(item)
+        body = rows.pop(0)[1]
+        found = NAME.fullmatch(body)
+        if not found or found[1] in result:
+            raise Bad(f"a form that is not allowed: {body}")
+        if found[2] is None:
+            result[found[1]] = block(rows, deep + 2) if rows and rows[0][0] > deep else None
         else:
-            items.append(parse_scalar(rest))
-        if index <= start:
-            raise Bad("a form that is not allowed")
-    return items, index
+            result[found[1]] = "|" if found[2] == "|" else plain(found[2])
+    if not result:
+        raise Bad("a form that is not allowed: nothing stands where something has to stand")
+    return result
 
 
-def parse_pair(body, lines, index, indent):
-    if body.startswith(("'", '"')):
-        raise Bad("a name in quotes")
-    if body.endswith(":") and ": " not in body:
-        key, raw = body[:-1], None
-    elif ": " in body:
-        key, raw = body.split(": ", 1)
-    else:
-        raise Bad("a form that is not allowed")
-    if not key or not key.replace("-", "").replace("_", "").isalnum() or key[0].isdigit():
-        raise Bad("a name in quotes" if any(c in key for c in "\"'") else "a form that is not allowed")
-    index += 1
-    if raw is None:
-        value, index = parse_block(lines, index, indent + 2)
-        return key, value, index
-    if raw == "|":
-        value, index = parse_literal(lines, index, indent)
-        return key, value, index
-    return key, parse_scalar(raw), index
-
-
-def parse_scalar(raw):
-    if not raw:
-        raise Bad("a form that is not allowed")
-    if raw[0] in "\"'":
-        raise Bad("a name in quotes")
-    if raw[0] in "[{":
-        raise Bad("a list on one line")
-    if raw[0] in "|>&*!":
-        raise Bad("a value that is put together")
-    return raw
-
-
-def parse_literal(lines, index, indent):
-    collected = []
-    block = None
-    start = index
-    while index < len(lines):
-        line = lines[index]
-        if not line.strip():
-            collected.append("")
-            index += 1
-            continue
-        here = indent_of(line)
-        if here <= indent:
-            break
-        if block is None:
-            block = here
-        if here < block:
-            break
-        collected.append(line[block:])
-        index += 1
-    if index < len(lines) and index == start and lines[index].strip():
-        raise Bad("a form that is not allowed")
-    return "\n".join(collected), index
+def plain(text):
+    if not PLAIN.fullmatch(text):
+        raise Bad(f"a form that is not allowed: {text}")
+    return text
 
 
 def check_uses(node):
@@ -304,16 +217,16 @@ def check_uses(node):
 
 
 def check_action(action, files):
-    """An action is a row of steps that runs a script of its own folder, and nothing stands in it that is not in TOP and STEP."""
+    """An action is a row of steps, one of them runs the script, and nothing stands in it that is not in TOP and STEP."""
     runs = action.get("runs")
     if set(action) - TOP or not isinstance(runs, dict) or set(runs) != {"using", "steps"} or runs["using"] != "composite" or not isinstance(runs["steps"], list):
         raise Bad("it is not an action with steps, or a name stands in it that is not allowed")
     if any(not isinstance(step, dict) or set(step) - STEP for step in runs["steps"]):
         raise Bad("a step with a name that is not allowed")
     check_uses(action)
-    called = {name for step in runs["steps"] for name in SCRIPT.findall(str(step.get("run", "")))}
-    if not called or not called <= {name for name in files if not name.startswith("test_")}:
-        raise Bad("it does not run a script of its own folder")
+    command = [COMMAND.fullmatch(str(step["run"])) for step in runs["steps"] if "run" in step]
+    if len(command) != 1 or not command[0] or command[0][1] not in files or command[0][1].startswith("test_"):
+        raise Bad("it has to run one script of its own folder, and nothing else")
 
 
 @functools.cache
@@ -338,7 +251,7 @@ def workflow_problems():
     found = []
     for path in files:
         try:
-            check_uses(parse_strict(path.read_text()))
+            check_uses(read_yaml(path.read_text()))
         except Bad as error:
             found.append(f"{path.name}: {error}")
     with tempfile.TemporaryDirectory() as place:
@@ -370,7 +283,7 @@ def problems(name, spec):
         found.append("it has no action.yml")
     else:
         try:
-            check_action(parse_strict(action.read_text()), files)
+            check_action(read_yaml(action.read_text()), files)
         except Bad as error:
             found.append(str(error))
     try:

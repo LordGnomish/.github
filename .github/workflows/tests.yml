@@ -36,5 +36,5 @@ jobs:
           fetch-depth: 0
       - name: Every check has its tests, and all of them pass
         run: |
-          python3 -B -m unittest test_tests.py
-          python3 -B tests.py
+          python3 -I -B test_tests.py
+          python3 -I -B tests.py
