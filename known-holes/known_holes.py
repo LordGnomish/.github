@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Does a library that this repository uses have a known hole? Every exception ends.
+
+It asks osv-scanner about each lock file that git knows, in a pull request and in its base, with one copy of the
+database for both. It only reads. The exceptions of a repository stand in its .github/known-holes.toml:
+
+    [[hole]]
+    number = "RUSTSEC-2020-0071"    # any number that the database has for this hole
+    kind = "crates.io"              # or npm, Go, Swift, PyPI
+    name = "time"                   # for Swift the address, like github.com/apple/swift-nio
+    versions = ["0.1.40"]           # all versions with this hole that the lock files have now
+    needed_by = "our calendar"
+    reason = "we never ask for the local time"
+    last_day = 2027-02-15           # at most 60 days away
+
+An entry counts only if the base has the same hole. So a pull request cannot bring a hole and excuse it.
+"""
+
+import argparse
+import datetime
+import hashlib
+import http.client
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+import urllib.request
+import zipfile
+import zlib
+from collections import namedtuple
+from pathlib import Path, PurePosixPath
+
+VERSION = "2.8.1"
+SCANNER = f"https://github.com/google/osv-scanner/releases/download/v{VERSION}/osv-scanner_linux_amd64"
+CHECKSUM = "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f"
+DATABASE = "https://osv-vulnerabilities.storage.googleapis.com"
+NEEDED = {"id", "aliases", "withdrawn", "summary", "affected", "package", "ecosystem", "name", "versions", "ranges", "type", "events"}
+NEEDED |= {"introduced", "fixed", "last_affected", "database_specific", "informational"}
+
+LIST = PurePosixPath(".github/known-holes.toml")
+FIELDS = {"number": str, "kind": str, "name": str, "versions": list, "needed_by": str, "reason": str, "last_day": datetime.date}
+MOST_DAYS = 60
+
+# Each lock file with the folder of its database. All files with requirements belong to PyPI.
+LOCKS = {"Cargo.lock": "crates.io", "package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "go.mod": "Go", "Package.resolved": "SwiftURL"}
+REQUIREMENTS = re.compile(r"(requirements[^/]*|(^|/)requirements/[^/]+)\.txt$")
+# The lines of requirements that leave nothing open.
+CLEAR = re.compile(
+    r"""[a-z0-9][\w.-]* (\[[\w,. -]*\])? \s*==\s* \d[\w.!+-]* \s*(;.*)?  # one version, and perhaps for which machines
+    | (-e\s*|--editable[\s=]+)\.\S* | \.(\[\S*\])?                        # a folder of our own
+    | (-i|-f|--(?!editable|requirement|constraint)[\w-]+) .*              # an option that brings no library""",
+    re.VERBOSE | re.IGNORECASE | re.ASCII,
+)
+
+# Each manifest with the lock file that it needs beside it or above it, and with its form.
+MANIFESTS = {"Cargo.toml": ("Cargo.lock", tomllib.loads), "pyproject.toml": ("requirements.txt", tomllib.loads)}
+MANIFESTS |= {"package.json": ("package-lock.json", json.loads), "Package.swift": ("Package.resolved", str), "project.pbxproj": ("Package.resolved", str)}
+# Xcode puts its lock file deep into the project, and requirements can have a folder. They speak for the folder above.
+DEEP = re.compile(r"[^/]*\.(xcodeproj|xcworkspace)/.*|requirements/[^/]*$")
+# How a manifest names libraries: in tables, or in the words of Swift and Xcode.
+TABLES = re.compile(r"((dev|build|optional|peer)[-_]?)?dependencies|dependency-groups|requires", re.IGNORECASE)
+SWIFT = re.compile(r"\.package\([^)]*\b(url|id):|XCRemoteSwiftPackageReference")
+
+# A known hole. The library has its kind before its name, and the numbers are all that the database has for the hole.
+Hole = namedtuple("Hole", "library version lock numbers")
+
+
+class Commit:
+    """What git knows in one commit: every file, and for each lock file the folder of its database."""
+
+    def __init__(self, name):
+        self.name = f"{name} ({git('rev-parse', name)[:12]})"
+        listing = git("ls-tree", "-r", "-z", "--full-tree", name)
+        self.files = {PurePosixPath(path): content for content, path in re.findall(r"\d+ blob (\w+)\t([^\0]+)\0", listing)}
+        self.locks = {path: LOCKS.get(path.name, "PyPI") for path in self.files if path.name in LOCKS or REQUIREMENTS.search(str(path))}
+
+    def read(self, path, form=str):
+        try:
+            return form(git("cat-file", "blob", self.files[path]))
+        except (ValueError, KeyError) as error:
+            stop(f"{path} in {self.name} cannot be read: {error!r}")
+
+
+def git(*words):
+    return subprocess.run(["git", *words], check=True, stdout=subprocess.PIPE).stdout.decode(errors="backslashreplace")
+
+
+def stop(why):
+    """The end, and red. What nobody could look at never counts as no holes."""
+    print(f"RED: {why}. So nobody knows whether there is a hole.")
+    sys.exit(1)
+
+
+def swift_pins(text):
+    """A Package.resolved for osv-scanner. It passes over the old form and over addresses for ssh, without a word."""
+    resolved, pins = json.loads(text), []
+    for pin in resolved.get("object", resolved)["pins"]:
+        address = pin.get("location") or pin["repositoryURL"]
+        address = re.sub(r"^(\w+://)?([^/@]*@)?(www\.)?", "", address).replace(":", "/").rstrip("/")
+        pins.append({"location": address.lower(), "state": {"version": pin["state"].get("version")}})
+    return json.dumps({"pins": pins})
+
+
+def requirement_lines(text):
+    """The lines of a requirements file as pip sees them, without comments and checksums."""
+    text = "\n".join(text.splitlines())  # there are more line ends than one
+    text = re.sub(r"(?m)^\s*#.*", "", text)  # such a comment ends with its line, even after a backslash
+    lines = text.replace("\\\n", " ").split("\n")
+    return [line for one in lines if (line := re.sub(r"\s#.*|\s--hash=\S+", "", one).strip())]
+
+
+def names_library(manifest):
+    """Does a manifest name a library that is not a folder of our own?"""
+    if isinstance(manifest, str):
+        return SWIFT.search(re.sub(r"(?m)^\s*//.*", "", manifest))
+    parts = [(name, part) for name, part in manifest.items() if isinstance(part, dict | list)]
+    tables = [part.values() if isinstance(part, dict) else part for name, part in parts if TABLES.fullmatch(name)]
+    foreign = [one for table in tables for one in table if not (isinstance(one, dict) and "path" in one)]
+    return bool(foreign) or any(names_library(part) for _, part in parts if isinstance(part, dict))
+
+
+def unknown(commit, libraries):
+    """Every place where nobody knows what gets into the program, or cannot ask for it, in words."""
+    homes = {(commit.locks[lock], PurePosixPath(DEEP.sub("x", str(lock))).parent) for lock, _ in libraries}  # an empty lock file fixes nothing
+    for path in commit.files:
+        if path.name in MANIFESTS:
+            needed, form = MANIFESTS[path.name]
+            locked = any((LOCKS.get(needed, "PyPI"), folder) in homes for folder in path.parents)
+            if not locked and names_library(commit.read(path, form)):
+                yield f"{path} names a library, but there is no {needed} with libraries beside it or above it"
+    for path in (lock for lock, kind in commit.locks.items() if kind == "PyPI"):
+        for line in commit.read(path, requirement_lines):
+            other = re.fullmatch(r"(?:-r|-c|--requirement|--constraint)[\s=]*(.+)", line)
+            known = other and PurePosixPath(os.path.normpath(path.parent / other[1])) in commit.locks  # it is looked at by itself
+            if not known and not CLEAR.fullmatch(line):
+                yield f"{path} leaves open what comes with this line: {line}"
+    for lock, library in libraries:
+        package = library["package"]
+        if not package["version"][:1].isdigit() and "source=LOCAL" not in package.get("purl", ""):
+            yield f"{lock} has {package['name']} without a version that the database can be asked for"
+
+
+def fetch(address):
+    """What lies at an address, and when it was changed there."""
+    try:
+        with urllib.request.urlopen(address, timeout=60) as answer:
+            return answer.read(), answer.headers["Last-Modified"]
+    except (OSError, http.client.HTTPException) as error:
+        stop(f"{address} could not be fetched completely: {error!r}")
+
+
+def get_scanner(address, place):
+    """osv-scanner, ready to start. A program with another checksum is not even written down."""
+    program, _ = fetch(address)
+    if (checksum := hashlib.sha256(program).hexdigest()) != CHECKSUM:
+        stop(f"osv-scanner does not start, because its checksum is {checksum} and not {CHECKSUM}")
+    scanner = place / "osv-scanner"
+    scanner.write_bytes(program)
+    scanner.chmod(0o700)
+    print(f"osv-scanner {VERSION}, SHA-256 {checksum}")
+    return scanner
+
+
+def shorten(fields):
+    """A part of an advisory with only what is needed. osv-scanner drops an advisory with a field that it does not know, without a word."""
+    if fields.get("ecosystem") == "SwiftURL":
+        fields["name"] = fields["name"].lower()  # the name is an address, so capital letters make no difference
+    return {name: value for name, value in fields.items() if name in NEEDED}
+
+
+def get_database(kind, address, place):
+    """Puts the database for one kind of library where osv-scanner looks for it."""
+    copy = place / "osv-scalibr" / kind / "all.zip"
+    if copy.exists():  # so the second commit is asked against the same copy
+        return
+    copy.parent.mkdir(parents=True)
+    content, changed = fetch(f"{address}/{kind}/all.zip")
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as pack, zipfile.ZipFile(copy, "w") as short:
+            for name in pack.namelist() or stop(f"The database for {kind} is empty"):
+                short.writestr(name, json.dumps(json.loads(pack.read(name), object_hook=shorten)))
+    except (zipfile.BadZipFile, zlib.error, ValueError) as error:
+        stop(f"The database for {kind} is cut off or broken: {error!r}")
+    now, checksum = datetime.datetime.now(datetime.UTC), hashlib.sha256(content).hexdigest()
+    print(f"Database for {kind}: fetched {now:%Y-%m-%d %H:%M:%S} UTC, last changed {changed}, SHA-256 {checksum}")
+
+
+def copy_locks(commit, place):
+    """Puts each lock file into a folder of its own, away from every osv-scanner.toml. Returns which folder has which file."""
+    folders = {}
+    forms = {"SwiftURL": swift_pins, "PyPI": lambda text: "\n".join(filter(CLEAR.fullmatch, requirement_lines(text)))}
+    for path, kind in commit.locks.items():
+        folder = Path(tempfile.mkdtemp(prefix=f"{len(folders):04}-", dir=place))
+        folders[folder] = path
+        (folder / ("requirements.txt" if kind == "PyPI" else path.name)).write_text(commit.read(path, forms.get(kind, str)))
+        if kind == "Go" and (sums := path.with_name("go.sum")) in commit.files:
+            (folder / "go.sum").write_text(commit.read(sums))  # before Go 1.17 only this file names every library
+    return folders
+
+
+def run(scanner, folders):
+    words = ["--offline", "--all-packages", "--allow-no-lockfiles", "--verbosity=error", "--format=json"]
+    words += [f"--lockfile={file}" for folder in folders for file in folder.iterdir() if file.name != "go.sum"]
+    place = {"OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": str(scanner.parent)}
+    done = subprocess.run([scanner, "scan", "source", *words], env=place, capture_output=True, text=True, check=False)
+    # For a hole it ends with 1, even if it could not look at something else, like a library from git. Only its words tell that.
+    if done.stderr or done.returncode not in (0, 1):
+        files = ", ".join(f"{folder.name} is {path}" for folder, path in folders.items())
+        stop(f"osv-scanner could not look at everything ({files}): {' '.join(done.stderr.split()) or done.returncode}")
+    return json.loads(done.stdout)["results"]
+
+
+def ask(commit, scanner, address):
+    """Every library in the lock files of a commit, with its lock file and with what osv-scanner says about it."""
+    for kind in sorted(set(commit.locks.values())):
+        get_database(kind, address, scanner.parent)
+    folders = copy_locks(commit, scanner.parent)
+    libraries = [(folders[Path(source["source"]["path"]).parent], library) for source in run(scanner, folders) for library in source["packages"]]
+    print(f"{commit.name}: {len(libraries)} libraries in {len(folders)} lock files: {', '.join(map(str, folders.values()))}")
+    return libraries
+
+
+def sort_out(libraries):
+    """The holes, and apart from them the libraries that nobody looks after any more."""
+    holes, unmaintained = [], []
+    for lock, library in libraries:
+        package = library["package"]
+        name = f"{package['ecosystem'].removesuffix('URL')} {package['name']}"
+        advisories = {one["id"]: one for one in library.get("vulnerabilities", [])}
+        for group in library.get("groups", []):  # one group is one hole, with all its numbers
+            hole = Hole(name, package["version"], lock, group["aliases"])
+            (unmaintained if only_unmaintained([advisories[number] for number in group["ids"]]) else holes).append(hole)
+    return holes, unmaintained
+
+
+def only_unmaintained(advisories):
+    """Do they say no more than that nobody looks after a library? RustSec has a mark for that. GitHub copies only the title."""
+    marks = [(place.get("database_specific", {}).get("informational"), one.get("summary")) for one in advisories for place in one["affected"]]
+    return all(("unmaintained", one.get("summary")) in marks for one in advisories)
+
+
+def mistake(entry, mine, before, today):
+    """Why an entry with these holes does not count, in words, or nothing if it does."""
+    if missing := [field for field, form in FIELDS.items() if type(entry.get(field)) is not form or not str(entry[field]).strip()]:
+        return f"has nothing usable as {', '.join(missing)}"
+    if entry["last_day"] < today:
+        return "is over"
+    if entry["last_day"] > today + datetime.timedelta(days=MOST_DAYS):
+        return f"has a last day that is more than {MOST_DAYS} days away"
+    if not mine:
+        return "is for a hole that is not there. Delete it"
+    if set(map(str, entry["versions"])) != (versions := {hole.version for hole in mine}):
+        return f"has to name the versions that have this hole now: {', '.join(sorted(versions))}"
+    if not any(old.library == hole.library and set(old.numbers) & set(hole.numbers) for old in before for hole in mine):
+        return "is for a hole that the base does not have. A pull request cannot bring a hole and excuse it"
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # GitHub shows a pull request as if it were merged, so there the base is the first parent. On main the base is main itself.
+    parser.add_argument("--base", default="HEAD^1" if os.environ.get("GITHUB_REF", "").startswith("refs/pull/") else "HEAD", help="where the change goes")
+    parser.add_argument("--scanner", default=SCANNER, help="the address of osv-scanner, its checksum is always compared")
+    parser.add_argument("--database", default=DATABASE, help="the address with a folder for each kind of library")
+    given = parser.parse_args()
+    head, today = Commit("HEAD"), datetime.datetime.now(datetime.UTC).date()
+    entries = head.read(LIST, lambda text: [dict(entry) for entry in tomllib.loads(text).get("hole", [])]) if LIST in head.files else []
+    with tempfile.TemporaryDirectory() as folder:
+        scanner = get_scanner(given.scanner, Path(folder))
+        libraries = ask(head, scanner, given.database)
+        before = ask(Commit(given.base), scanner, given.database) if entries and given.base != "HEAD" else libraries
+    holes, unmaintained = sort_out(libraries)
+    red, excused = list(unknown(head, libraries)), []
+    for entry in entries:
+        number, library = str(entry.get("number")), f"{entry.get('kind')} {entry.get('name')}"
+        mine = [hole for hole in holes if hole.library.lower() == library.lower() and number in hole.numbers]
+        if why := mistake(entry, mine, sort_out(before)[0], today):
+            red.append(f"The entry {number} for {library} {why}")
+        else:
+            print(f"The entry {number} for {library} is used until {entry['last_day']}")
+            excused += mine
+    for hole in unmaintained:
+        print(f"{hole.library} {hole.version} in {hole.lock} has nobody any more who looks after it: {', '.join(hole.numbers)}")
+    red += [f"{hole.library} {hole.version} in {hole.lock} has a known hole: {', '.join(hole.numbers)}" for hole in holes if hole not in excused]
+    for why in red:
+        print(f"RED: {why}")
+    return bool(red)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
