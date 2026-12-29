@@ -1,0 +1,16 @@
+name: Size of a pull request
+description: Red if a pull request adds more than 600 lines that are written by hand. size.py says how it counts.
+
+# Give it a job of its own, because it checks out the pull request. The job needs "contents: read" and the event
+# pull_request, also with the type "edited", because the base of a pull request can change.
+runs:
+  using: composite
+  steps:
+    - name: The merge of the pull request into the newest base, and its parents
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 2
+    - name: Count the added lines
+      run: python3 -I "$GITHUB_ACTION_PATH/size.py"
+      shell: bash
