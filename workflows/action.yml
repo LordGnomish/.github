@@ -1,0 +1,17 @@
+name: Workflows
+description: Red if a workflow of this repository is not right. workflows.py says what it looks at.
+
+# Give it a job of its own. The job needs contents read and the event pull_request.
+# The comparison with the trusted base only holds if this action comes from a commit that is already on main,
+# or from a checkout of that base, never from the candidate of the pull request.
+runs:
+  using: composite
+  steps:
+    - name: The merge of the pull request into the newest base
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - name: Check the workflows
+      run: python3 -I "$GITHUB_ACTION_PATH/workflows.py"
+      shell: bash
