@@ -8,15 +8,16 @@ database for both. It only reads. The exceptions of a repository stand in its .g
     number = "RUSTSEC-2020-0071"    # any number that the database has for this hole
     kind = "crates.io"              # or npm, Go, Swift, PyPI
     name = "time"                   # for Swift the address, like github.com/apple/swift-nio
-    versions = ["0.1.40"]           # all versions with this hole that the lock files have now
+    versions = ["0.1.40"]           # all that have this hole in the lock files now, and maybe the next one
     needed_by = "our calendar"
     reason = "we never ask for the local time"
     last_day = 2027-02-15           # at most 60 days away
 
-An entry counts only for a hole that the base has too, in the same lock file, because its reason is about that place.
-So a pull request cannot bring a hole and excuse it, and before a lock file moves, its hole has to be repaired.
-A database that was last changed more than 7 days ago is red. Only the one for Swift changes seldom, so its age is just
-named. Whether a lock file fits its manifest is not looked at here: cargo --locked and npm ci do that.
+An entry counts only for what the base has too: the same hole, in the same version of the library, in the same lock file.
+So a pull request cannot bring a hole and excuse it, and before a lock file moves, its hole has to be repaired. If a new
+version still has the hole, a pull request of its own adds it to the entry first. Then the base has it, and it may come.
+A database that was not changed in the last 7 days is red. Only the one for Swift changes seldom, so its age is just named.
+Whether a lock file fits its manifest is not looked at here: cargo --locked and npm ci do that.
 """
 
 import argparse
@@ -69,18 +70,22 @@ DEEP = re.compile(r"[^/]*\.(xcodeproj|xcworkspace)/.*|requirements/[^/]*$")
 TABLES = re.compile(r"((dev|build|optional|peer)[-_]?)?dependencies|dependency-groups|requires", re.IGNORECASE)
 SWIFT = re.compile(r"\.package\([^)]*\b(url|id):|XCRemoteSwiftPackageReference")
 
+# The harmless lines in the log of osv-scanner, by their beginning. The source of this version has no others for a run like ours.
+HARMLESS = re.compile(r"Starting filesystem walk |Scanned |End status: |Loaded \S+ local db |Filtered \d+ local/|Skipping call |No package sources found")
+
 # A known hole. The library has its kind before its name, and the numbers are all that the database has for the hole.
 Hole = namedtuple("Hole", "library version lock numbers")
 
 
 class Commit:
-    """What git knows in one commit: every file, and for each lock file the folder of its database."""
+    """What git knows in one commit: every file, for each lock file the folder of its database, and the list of exceptions."""
 
     def __init__(self, name):
         self.name = f"{name} ({git('rev-parse', name)[:12]})"
         listing = git("ls-tree", "-r", "-z", "--full-tree", name)
         self.files = {PurePosixPath(path): content for content, path in re.findall(r"\d+ blob (\w+)\t([^\0]+)\0", listing)}
         self.locks = {path: LOCKS.get(path.name, "PyPI") for path in self.files if path.name in LOCKS or REQUIREMENTS.search(str(path))}
+        self.entries = self.read(LIST, lambda text: [dict(entry) for entry in tomllib.loads(text).get("hole", [])]) if LIST in self.files else []
 
     def read(self, path, form=str):
         try:
@@ -192,8 +197,8 @@ def get_database(kind, address, place):
     now, checksum = datetime.datetime.now(datetime.UTC), hashlib.sha256(content).hexdigest()
     print(f"Database for {kind}: fetched {now:%Y-%m-%d %H:%M:%S} UTC, last changed {changed}, SHA-256 {checksum}")
     date = email.utils.parsedate_tz(changed)
-    if kind != "SwiftURL" and (not date or now.timestamp() - email.utils.mktime_tz(date) > 7 * 24 * 60 * 60):
-        stop(f"The database for {kind} was last changed more than 7 days ago, or it does not say when")
+    if kind != "SwiftURL" and not (date and 0 <= now.timestamp() - email.utils.mktime_tz(date) <= 7 * 24 * 60 * 60):
+        stop(f"The database for {kind} does not say that it was changed in the last 7 days")
 
 
 def copy_locks(commit, place):
@@ -210,15 +215,16 @@ def copy_locks(commit, place):
 
 
 def run(scanner, folders):
-    words = ["--offline", "--all-packages", "--allow-no-lockfiles", "--verbosity=error", "--format=json"]
+    """What osv-scanner answers, and which files it has looked at. Its answer leaves out a lock file without a library, but its log names every one."""
+    words = ["--offline", "--all-packages", "--allow-no-lockfiles", "--verbosity=info", "--format=json"]
     words += [f"--lockfile={file}" for folder in folders for file in folder.iterdir() if file.name != "go.sum"]
     place = {"OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": str(scanner.parent)}
     done = subprocess.run([scanner, "scan", "source", *words], env=place, capture_output=True, text=True, check=False)
-    # For a hole it ends with 1, even if it could not look at something else, like a library from git. Only its words tell that.
-    if done.stderr or done.returncode not in (0, 1):
+    # For a hole it ends with 1, even if it could not look at something else, like a library from git. Only its log tells that.
+    if (bad := [line for line in done.stderr.splitlines() if not HARMLESS.match(line)]) or done.returncode not in (0, 1):
         files = ", ".join(f"{folder.name} is {path}" for folder, path in folders.items())
-        stop(f"osv-scanner could not look at everything ({files}): {' '.join(done.stderr.split()) or done.returncode}")
-    return json.loads(done.stdout)["results"]
+        stop(f"osv-scanner could not look at everything ({files}): {' '.join(bad) or done.returncode}")
+    return json.loads(done.stdout)["results"], re.findall(r"(?m)^Scanned (.+) file and found \d+ packages?$", done.stderr)
 
 
 def ask(commit, scanner, address):
@@ -226,7 +232,10 @@ def ask(commit, scanner, address):
     for kind in sorted(set(commit.locks.values())):
         get_database(kind, address, scanner.parent)
     folders = copy_locks(commit, scanner.parent)
-    libraries = [(folders[Path(source["source"]["path"]).parent], library) for source in run(scanner, folders) for library in source["packages"]]
+    results, looked = run(scanner, folders)
+    if missing := commit.locks.keys() - {folders[Path(file).parent] for file in looked}:
+        stop(f"osv-scanner did not look at {', '.join(sorted(map(str, missing)))} in {commit.name}")
+    libraries = [(folders[Path(source["source"]["path"]).parent], library) for source in results for library in source["packages"]]
     print(f"{commit.name}: {len(libraries)} libraries in {len(folders)} lock files: {', '.join(map(str, folders.values()))}")
     return libraries
 
@@ -250,21 +259,32 @@ def only_unmaintained(advisories):
     return all(("unmaintained", one.get("summary")) in marks for one in advisories)
 
 
-def mistake(entry, mine, before, today):
-    """Why an entry with these holes does not count, in words, or nothing if it does."""
+def meant(entry, holes):
+    """The holes that an entry is for."""
+    library = f"{entry.get('kind')} {entry.get('name')}".lower()
+    return [hole for hole in holes if hole.library.lower() == library and entry.get("number") in hole.numbers]
+
+
+def mistake(entry, holes, before, today):
+    """Why an entry does not count for these holes, in words, or nothing if it does. Before are the holes of the base."""
     if missing := [field for field, form in FIELDS.items() if type(entry.get(field)) is not form or not str(entry[field]).strip()]:
         return f"has nothing usable as {', '.join(missing)}"
     if entry["last_day"] < today:
         return "is over"
     if entry["last_day"] > today + datetime.timedelta(days=MOST_DAYS):
         return f"has a last day that is more than {MOST_DAYS} days away"
-    if not mine:
+    if not (mine := meant(entry, holes)):
         return "is for a hole that is not there. Delete it"
-    old = {(hole.library, hole.lock, number) for hole in before for number in hole.numbers}
-    if new := sorted({str(hole.lock) for hole in mine if not any((hole.library, hole.lock, number) in old for number in hole.numbers)}):
-        return f"is for a hole that the base does not have in {', '.join(new)}. No entry excuses it there. For a move: repair the hole first, then move the file"
-    if set(map(str, entry["versions"])) != (versions := {hole.version for hole in mine}):
-        return f"has to name the versions that have this hole now: {', '.join(sorted(versions))}"
+    for hole in mine:
+        old = {one.version for one in before if (one.library, one.lock) == (hole.library, hole.lock) and set(one.numbers) & set(hole.numbers)}
+        if not old:
+            return f"is for a hole that the base does not have in {hole.lock}. No entry excuses it there. For a move: repair the hole first, then move the file"
+        if hole.version not in old:
+            way = "Repair the hole, or first bring the entry with this version, in a pull request of its own"
+            why = "That works because an entry may name a version before it comes, and then the base has the entry"
+            return f"does not count for {hole.version}, which the base does not have in {hole.lock}. {way}. {why}"
+    if not (versions := {hole.version for hole in mine}) <= set(map(str, entry["versions"])):
+        return f"has to name all versions that have this hole now: {', '.join(sorted(versions))}"
     return None
 
 
@@ -276,21 +296,23 @@ def main():
     parser.add_argument("--database", default=DATABASE, help="the address with a folder for each kind of library")
     given = parser.parse_args()
     head, today = Commit("HEAD"), datetime.datetime.now(datetime.UTC).date()
-    entries = head.read(LIST, lambda text: [dict(entry) for entry in tomllib.loads(text).get("hole", [])]) if LIST in head.files else []
     with tempfile.TemporaryDirectory() as folder:
         scanner = get_scanner(given.scanner, Path(folder))
         libraries = ask(head, scanner, given.database)
-        before = ask(Commit(given.base), scanner, given.database) if entries and given.base != "HEAD" else libraries
+        base = Commit(given.base) if head.entries and given.base != "HEAD" else head
+        before, _ = sort_out(ask(base, scanner, given.database) if base is not head else libraries)
+    for entry in base.entries:
+        if not mistake(entry, before, before, today):  # then every version that it names is one that the base has
+            before += [hole._replace(version=str(version)) for hole in meant(entry, before) for version in entry["versions"]]
     holes, unmaintained = sort_out(libraries)
     red, excused = list(unknown(head, libraries)), []
-    for entry in entries:
-        number, library = str(entry.get("number")), f"{entry.get('kind')} {entry.get('name')}"
-        mine = [hole for hole in holes if hole.library.lower() == library.lower() and number in hole.numbers]
-        if why := mistake(entry, mine, sort_out(before)[0], today):
-            red.append(f"The entry {number} for {library} {why}")
+    for entry in head.entries:
+        name = f"The entry {entry.get('number')} for {entry.get('kind')} {entry.get('name')}"
+        if why := mistake(entry, holes, before, today):
+            red.append(f"{name} {why}")
         else:
-            print(f"The entry {number} for {library} is used until {entry['last_day']}")
-            excused += mine
+            print(f"{name} is used until {entry['last_day']}")
+            excused += meant(entry, holes)
     for hole in unmaintained:
         print(f"{hole.library} {hole.version} in {hole.lock} has nobody any more who looks after it: {', '.join(hole.numbers)}")
     red += [f"{hole.library} {hole.version} in {hole.lock} has a known hole: {', '.join(hole.numbers)}" for hole in holes if hole not in excused]

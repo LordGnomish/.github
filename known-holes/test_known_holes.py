@@ -84,7 +84,7 @@ def entries(*changes):
 
 
 class Holes(unittest.TestCase):
-    def expect(self, reasons, main, change=None, scanner=f"file://{PLACE}/osv-scanner", database=f"file://{PLACE}/database"):
+    def expect(self, reasons, main, change=None, scanner=f"file://{PLACE}/osv-scanner", database=f"file://{PLACE}/database", action=HERE):
         """Main with these files, or a pull request that changes some or takes them away, is red for exactly these reasons, in this order."""
         with tempfile.TemporaryDirectory(dir=PLACE) as place:
 
@@ -107,7 +107,7 @@ class Holes(unittest.TestCase):
             git("clone", f"--depth={ACTION['fetch-depth']}", f"file://{place}", ACTION["path"])
             Path(place, ACTION["path"], "any-folder").mkdir()
             ref = "refs/heads/main" if change is None else "refs/pull/1/merge"
-            env = {"PATH": f"{PLACE}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(HERE), "GITHUB_REF": ref}
+            env = {"PATH": f"{PLACE}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(action), "GITHUB_REF": ref}
             line, cwd = f"{ACTION['run']} --scanner={scanner} --database={database}", f"{place}/{ACTION['working-directory']}/any-folder"
             done = subprocess.run(["bash", "-c", line], cwd=cwd, env=env, capture_output=True, text=True, check=False)
         found = [line for line in done.stdout.splitlines() if line.startswith("RED: ")]
@@ -133,12 +133,12 @@ class Holes(unittest.TestCase):
 
     def test_an_entry_without_a_hole_in_the_base(self):
         self.expect(["is not there"], REPAIRED, entries())
-        both = [{"number": number, "versions": ["1.2.0"]} for number in ("TEST-1", "TEST-5")]
-        self.expect(["TEST-5 for crates.io holey is for a hole that the base", "has a known hole"], HOLE, {"Cargo.lock": crate("1.2.0")} | entries(*both))
+        named, other = {"versions": ["1.0.0", "1.2.0"]}, {"number": "TEST-5", "versions": ["1.2.0"]}  # this version may come, but not with one more hole
+        self.expect(["is for a hole that the base", ": CVE-5, TEST-5"], HOLE | entries(named), {"Cargo.lock": crate("1.2.0")} | entries(named, other))
 
     def test_an_entry_for_another_version_or_library(self):
-        versions, others = [{"versions": one} for one in (["1.0.1"], ["1.0.0", "1.0.1"], [])], [{"kind": "npm"}, {"name": "tired"}, {"number": "TEST-2"}]
-        self.expect(["now: 1.0.0"] * 3 + ["is not there"] * 3 + ["has a known hole"], HOLE | entries(*versions, *others))
+        others = {"versions": ["1.0.1"]}, {"versions": []}, {"kind": "npm"}, {"name": "tired"}, {"number": "TEST-2"}
+        self.expect(["now: 1.0.0"] * 2 + ["is not there"] * 3 + ["has a known hole"], HOLE | entries(*others))
         self.expect(["npm holey 1.0.0 in web/package-lock.json has a known hole"], HOLE | entries() | {"web/package-lock.json": NPM})
 
     def test_an_entry_that_lacks_something_or_is_over(self):
@@ -158,22 +158,33 @@ class Holes(unittest.TestCase):
         self.expect(GREEN, ALL, entries(*({"kind": kind.removesuffix("URL"), "name": name} for kind, name in NAMES.items())))
 
     def test_a_library_in_another_version(self):
-        self.expect(["now: 1.1.0", "has a known hole"], HOLE | entries(), {"Cargo.lock": crate("1.1.0")})
-        self.expect(GREEN, HOLE | entries(), {"Cargo.lock": crate("1.1.0")} | entries({"versions": ["1.1.0"]}))
-        self.expect(GREEN, HOLE | entries(), {"Cargo.lock": crate("1.1.0") + crate("1.0.0")} | entries({"versions": ["1.1.0", "1.0.0"]}))
+        update, named, new = {"Cargo.lock": crate("1.1.0")}, {"versions": ["1.0.0", "1.1.0"]}, {"versions": ["1.1.0"]}
+        red = ["does not count for 1.1.0, which the base does not have in Cargo.lock. Repair the hole, or first bring ", "has a known hole"]
+        for change in update, update | entries(named), update | entries(new):
+            self.expect(red, HOLE | entries(), change)
+        two = {"Cargo.lock": crate("1.0.0") + crate("1.1.0")}
+        self.expect([*red, "has a known hole"], HOLE | entries(), two | entries(named))
+        self.expect(red, HOLE | entries(named | {"last_day": TODAY - datetime.timedelta(days=1)}), update | entries(named))
+        old, both = ({"Cargo.lock": crate(version) + crate(version, "holey-too")} for version in ("1.0.0", "1.1.0"))
+        too = {"number": "CVE-1", "name": "holey-too"}  # the base names the version only for the other library
+        self.expect([f"holey-too {red[0]}", "holey-too 1.1.0 in Cargo.lock has a known hole"], old | entries(named, too), both | entries(named, named | too))
+        # The honest way: a pull request with only the entry, then main, then the pull request with the version.
+        for main, change in (entries(), entries(named)), (entries(named), None), (entries(named), update), (entries(named), update | entries(new)):
+            self.expect(GREEN, HOLE | main, change)
+        self.expect(["now: 1.0.0, 1.1.0", "has a known hole", "has a known hole"], HOLE | entries(named), two | entries())
 
     def test_a_hole_in_another_place(self):
         place = "that the base does not have in other/Cargo.lock. No entry excuses it there. For a move: repair the hole first, then move the file"
         other, both = {"other/Cargo.lock": crate("1.0.0")}, entries({"versions": ["1.1.0", "1.0.0"]})
-        for change in other, {"other/Cargo.lock": crate("1.1.0")} | both:  # a second program
-            self.expect([place, " in Cargo.lock has a known hole", " in other/Cargo.lock has a known hole"], HOLE | entries(), change)
+        for main, change in (entries(), other), (both, {"other/Cargo.lock": crate("1.1.0")}):  # a second program, and one with a version that may come
+            self.expect([place, " in Cargo.lock has a known hole", " in other/Cargo.lock has a known hole"], HOLE | main, change)
         for first in None, crate("2.0.0"):  # the file was only moved, or the first program is repaired
             self.expect([place, " in other/Cargo.lock has a known hole"], HOLE | entries(), other | {"Cargo.lock": first})
 
     def test_another_number_for_the_same_hole(self):
         self.expect(GREEN, HOLE, entries({"number": "CVE-1", "name": "Holey"}))
-        renamed = {"number": "COPY-4", "name": "renamed", "versions": ["1.1.0"]}
-        self.expect(GREEN, {"Cargo.lock": crate("1.0.0", "renamed")}, {"Cargo.lock": crate("1.1.0", "renamed")} | entries(renamed))
+        old, new = ({"number": number, "name": "renamed", "versions": ["1.0.0", "1.1.0"]} for number in ("TEST-4", "COPY-4"))
+        self.expect(GREEN, {"Cargo.lock": crate("1.0.0", "renamed")} | entries(old), {"Cargo.lock": crate("1.1.0", "renamed")} | entries(new))
 
     def test_a_library_that_nobody_looks_after(self):
         said = self.expect(GREEN, {"Cargo.lock": crate("1.0.0", "tired")})
@@ -221,6 +232,12 @@ class Holes(unittest.TestCase):
         for path, text in ("package.json", "{"), (".github/known-holes.toml", "[hole]\nnumber = 'TEST-1'"), ("Package.resolved", '{"version": 4}'):
             self.expect([f"{path} in HEAD"], {path: text})
 
+    def test_a_lock_file_that_is_passed_over(self):
+        # Nobody knows one that osv-scanner passes over. So here the script itself forgets to hand over all but the first one.
+        script = (HERE / "known_holes.py").read_text().replace("for folder in folders for file in", "for folder in [*folders][:1] for file in")
+        (PLACE / "known_holes.py").write_text(script)
+        self.expect(["osv-scanner did not look at a/Cargo.lock, b/go.mod in HEAD ("], REPAIRED | {"a/Cargo.lock": "", "b/go.mod": "module b"}, action=PLACE)
+
     def test_a_database_that_is_not_whole(self):
         def answer(server, content, length):
             with server.accept()[0] as line:
@@ -231,7 +248,7 @@ class Holes(unittest.TestCase):
         first = 30 + len("TEST-1.json")  # there its first file begins
         damaged, empty = whole[:first] + b"\xff" + whole[first + 1 :], b"PK\5\6" + bytes(18)
         missing, broken = "could not be fetched completely", [(text, 0, "database for crates.io is ") for text in (whole[:900], damaged, b"<html>", empty)]
-        for content, lost, reason in *broken, (whole, 1, missing), (whole, 0, "it does not say when"):
+        for content, lost, reason in *broken, (whole, 1, missing), (whole, 0, "does not say that it was changed in the last 7 days"):
             with self.subTest(content=content[:50]), socket.create_server(("127.0.0.1", 0)) as server:
                 threading.Thread(target=answer, args=[server, content, len(content) + lost], daemon=True).start()
                 self.expect([reason], REPAIRED, database=f"http://127.0.0.1:{server.getsockname()[1]}")
@@ -239,12 +256,12 @@ class Holes(unittest.TestCase):
 
     def test_an_old_database(self):
         shutil.copytree(PLACE / "database", PLACE / "old")
-        for old in None, *NAMES:
+        for old, days in (None, 6.99), ("npm", -0.01), *((kind, 7.01) for kind in NAMES):
             for kind in NAMES:
-                changed = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=7.01 if kind == old else 6.99)
+                changed = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=days if kind == old else 6.99)
                 os.utime(PLACE / "old" / kind / "all.zip", (0, changed.timestamp()))
-            with self.subTest(old=old):
-                red = [f"The database for {old} was last changed more than 7 days ago"] if old not in (None, "SwiftURL") else ["has a known hole"] * 5
+            with self.subTest(old=old, days=days):
+                red = [f"for {old} does not say that it was changed in the last 7 days"] if old not in (None, "SwiftURL") else ["has a known hole"] * 5
                 self.expect(red, ALL, database=f"file://{PLACE}/old")
 
     def test_another_checksum(self):
