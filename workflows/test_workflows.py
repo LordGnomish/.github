@@ -1,6 +1,9 @@
-"""Is workflows.py red when it should be, and only then?"""
+"""Is workflows.py red when it should be, and only then?
 
-import json, os, subprocess, sys, tempfile, unittest
+GitHub answers only so many questions in an hour, so almost all tests look at the lock without asking it.
+"""
+
+import contextlib, io, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 import workflows
@@ -9,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 ENVIRONMENT = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp"), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+LOCKED = {CHECKOUT: ("v7.0.1", CHECKOUT[-40:]), "actions/checkout@v4.2.2": ("v4.2.2", "11bd71901bbe5b1630ceea73d27597364c9af683")}
 GOOD = (
     f"name: Tests\non:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  tests:\n    name: Tests\n"
     f"    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: {CHECKOUT}\n"
@@ -17,10 +21,7 @@ GOOD = (
 INJECT = GOOD.replace("python3 -I -B tests.py", 'echo "${{ github.event.pull_request.title }}"')
 UNTIL = "2027-02-01"
 YML = ".github/workflows/tests.yml"
-
-
-def ci_token():
-    return os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or os.environ.get("WORKFLOWS_TEST_TOKEN")
+LOCK = ".github/workflows/actions.lock"
 
 
 class TheCheck(unittest.TestCase):
@@ -28,7 +29,7 @@ class TheCheck(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
         self.repo = Path(folder.name, ".github", "repo"); self.repo.mkdir(parents=True)
-        self.git("init", "-q", "-b", "main"); self.commit({YML: GOOD, "README.md": "ok\n"}); self.lock(); self.commit({"README.md": "ok\n\n"})
+        self.git("init", "-q", "-b", "main"); self.commit({YML: GOOD, "README.md": "ok\n"}); self.commit({"README.md": "ok\n\n"})
 
     def git(self, *words):
         return subprocess.run(["git", *words], cwd=self.repo, env=ENVIRONMENT, check=True, capture_output=True, text=True).stdout.strip()
@@ -37,44 +38,60 @@ class TheCheck(unittest.TestCase):
         for name, content in files.items():
             file = self.repo / name; file.parent.mkdir(parents=True, exist_ok=True); file.unlink(missing_ok=True)
             if content is not None: file.write_text(content)
+        if LOCK not in files: self.lock()
         self.git("add", "--all"); self.git("commit", "-q", "--allow-empty", "-m", "a change")
 
     def change(self, text):
         return {YML: text}
 
-    def lock(self):
-        env = ENVIRONMENT | ({"GH_TOKEN": token} if (token := ci_token()) else {})
-        done = subprocess.run([str(workflows.tool("actions-lock")[0])], cwd=self.repo, env=env, capture_output=True, text=True, check=False)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.git("add", "--all")
-        if self.git("status", "--porcelain"): self.git("commit", "-q", "-m", "lock")
+    def lock(self, locked=LOCKED):
+        """Writes the file that `gh actions-lock` makes out of the workflows."""
+        lines, everywhere = ["version: 'v0.0.3'", "workflows:"], set()
+        for file in sorted(self.repo.glob(".github/workflows/*.yml")):
+            used = sorted(name for name in locked if f"uses: {name}\n" in file.read_text()); everywhere |= set(used)
+            lines += [f"    '.github/workflows/{file.name}':" + ("" if used else " []"), *(f"        - '{name}'" for name in used)]
+        lines.append("dependencies:" + ("" if everywhere else " {}"))
+        for name in sorted(everywhere):
+            lines += [f"    '{name}':", f"        ref: '{locked[name][0]}'", f"        commit: 'sha1-{locked[name][1]}'", "        owner_id: 44036562", "        repo_id: 197814629"]
+        (self.repo / LOCK).write_text("\n".join(lines) + "\n")
 
-    def run_check(self, *words, **environment):
-        env = ENVIRONMENT | {"WORKFLOWS_PUBLIC": "public"} | environment
-        token = ci_token()
-        if token and "GH_TOKEN" not in environment and "GITHUB_TOKEN" not in environment: env["GH_TOKEN"] = token
-        done = subprocess.run([sys.executable, "-I", "-B", HERE / "workflows.py", *words], cwd=self.repo, env=env, capture_output=True, text=True, check=False)
-        self.assertNotIn("Traceback", done.stderr)
-        return done.returncode, done.stdout + done.stderr
+    def run_check(self, *words, asks_github=False, **environment):
+        token = os.environ.get("GH_TOKEN", "") if asks_github else "invented"
+        said, question = io.StringIO(), workflows.QUESTION if asks_github else "--verify-local"
+        with mock.patch.dict(os.environ, ENVIRONMENT | {"WORKFLOWS_PUBLIC": "public", "GH_TOKEN": token} | environment, clear=True), \
+             mock.patch.object(sys, "argv", ["workflows.py", *words]), mock.patch.object(workflows, "QUESTION", question), \
+             contextlib.chdir(self.repo), contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            code = workflows.main()
+        return int(code), said.getvalue()
 
     def red(self, word, files, **environment):
         self.commit(files)
-        if files and ".github/workflows/actions.lock" not in files:
-            try: self.lock()
-            except AssertionError: pass
         code, said = self.run_check("HEAD^1", "HEAD", **environment)
         self.assertTrue(code and word in said, said)
         return said
 
     def green(self, files=None, **environment):
-        if files: self.commit(files); self.lock()
+        if files: self.commit(files)
         code, said = self.run_check("HEAD^1", "HEAD", **environment)
         self.assertEqual(code, 0, said)
         return said
 
+    def test_github_is_asked_and_a_lock_that_fits_is_green(self): self.green(asks_github=True)
+
+    def test_github_is_asked_and_the_commit_of_another_version_is_red(self):
+        self.commit(self.change(GOOD.replace(CHECKOUT, "actions/checkout@v4.2.2"))); self.green()
+        self.lock(LOCKED | {"actions/checkout@v4.2.2": ("v4.2.2", CHECKOUT[-40:])})
+        self.assertIn("the lock does not fit", self.red("lock", {LOCK: (self.repo / LOCK).read_text()}, asks_github=True))
+
+    def test_when_github_does_not_answer_it_says_so(self):
+        report = {"valid": False, "findings": [{"category": "repo-unavailable", "detail": "API rate limit already exceeded"}]}
+        real = workflows.run
+        answer = lambda program, *words, **more: subprocess.CompletedProcess([], 1, json.dumps(report), "") if "--json" in words else real(program, *words, **more)
+        with mock.patch.object(workflows, "run", answer): self.assertIn("GitHub did not answer", self.run_check("HEAD^1", "HEAD")[1])
+
     def test_a_good_workflow_is_green(self): self.assertIn("Looked at 1 workflow files", self.green())
 
-    def test_no_lock_is_red(self): self.red("gh actions-lock", {".github/workflows/actions.lock": None})
+    def test_no_lock_is_red(self): self.red("gh actions-lock", {LOCK: None})
 
     def test_a_missing_token_is_red(self): self.assertIn("GH_TOKEN", self.run_check("HEAD^1", "HEAD", GH_TOKEN="", GITHUB_TOKEN="")[1])
 
@@ -112,7 +129,7 @@ class TheCheck(unittest.TestCase):
         self.green(self.change(GOOD.replace("runs-on: ubuntu-24.04", "runs-on: [self-hosted, linux]")), WORKFLOWS_PUBLIC="private")
 
     def test_visibility_comes_from_the_event_payload(self):
-        self.commit(self.change(GOOD.replace("ubuntu-24.04", "self-hosted"))); self.lock()
+        self.commit(self.change(GOOD.replace("ubuntu-24.04", "self-hosted")))
         event = self.repo / "event.json"; event.write_text(json.dumps({"repository": {"private": True, "visibility": "private"}}))
         self.green(GITHUB_EVENT_PATH=str(event), GITHUB_ACTIONS="true")
         self.assertIn("runner", self.run_check("HEAD^1", "HEAD", GITHUB_ACTIONS="true")[1])
@@ -191,16 +208,16 @@ class TheCheck(unittest.TestCase):
         hidden = INJECT.replace('echo "${{ github.event.pull_request.title }}"', 'echo "${{ github.event.pull_request.title }}" # zizmor: ignore[template-injection]')
         self.red("template-injection", {YML: hidden, ".github/zizmor.yml": "rules:\n  template-injection:\n    disable: true\n"})
 
-    def test_a_broken_lock_is_red(self): self.red("lock", {".github/workflows/actions.lock": "this is not a lock\n"})
+    def test_a_broken_lock_is_red(self): self.red("lock", {LOCK: "this is not a lock\n"})
 
-    def test_a_lock_keeps_zizmor_from_calling_a_locked_tag_unpinned(self): self.assertNotIn("unpinned-uses", self.green(self.change(GOOD.replace(CHECKOUT, "actions/checkout@v4"))))
+    def test_a_lock_keeps_zizmor_from_calling_a_locked_tag_unpinned(self): self.assertNotIn("unpinned-uses", self.green(self.change(GOOD.replace(CHECKOUT, "actions/checkout@v4.2.2"))))
 
     def test_an_expired_exception_is_red(self): self.red("expired", {".github/workflow-exceptions.toml": '[[finding]]\nid = "x"\nreason = "old"\nuntil = "2020-01-01"\n'})
 
     def test_a_stale_exception_is_red(self): self.red("stale", {".github/workflow-exceptions.toml": '[[finding]]\nid = "x"\nreason = "later"\nuntil = "2099-01-01"\n'})
 
     def test_a_first_exception_can_be_added_for_a_finding_of_the_base(self):
-        self.commit(self.change(INJECT)); self.lock()
+        self.commit(self.change(INJECT))
         findings = [line for line in self.run_check("HEAD^1", "HEAD")[1].splitlines() if line.startswith(("zizmor:", "actionlint:"))]
         self.green({".github/workflow-exceptions.toml": "".join(f'[[finding]]\nid = {json.dumps(item)}\nreason = "already there"\nuntil = "{UNTIL}"\n' for item in findings)})
 
@@ -209,7 +226,7 @@ class TheCheck(unittest.TestCase):
         self.red("template-injection", self.change(INJECT) | {".github/workflow-exceptions.toml": listing})
 
     def test_one_exception_cannot_excuse_a_second_occurrence(self):
-        self.commit(self.change(INJECT)); self.lock()
+        self.commit(self.change(INJECT))
         finding = next(line for line in self.run_check("HEAD^1", "HEAD")[1].splitlines() if "template-injection" in line)
         other = INJECT.replace("name: Tests\non:", "name: Other\non:").replace("    name: Tests\n", "    name: Other\n")
         listing = f"[[finding]]\nid = {json.dumps(finding)}\nreason = \"one\"\nuntil = \"{UNTIL}\"\n"

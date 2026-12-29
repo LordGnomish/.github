@@ -22,6 +22,7 @@ TOOLS = {
                      "94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a", ""),
 }
 CACHE = Path(tempfile.mkdtemp(prefix="workflows-tools-"))
+QUESTION = "--verify"  # this one asks GitHub, too
 
 
 class Bad(Exception):
@@ -196,13 +197,15 @@ def check_lock(root):
     if lock.is_symlink() or not lock.is_file(): raise Bad("the lock cannot be read")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token: raise Bad("gh-actions-lock --verify needs GH_TOKEN. Set GH_TOKEN to github.token in the calling job.")
-    done = run(tool("actions-lock")[0], "--verify", "--json", cwd=root, env={**os.environ, "GH_TOKEN": token})
+    done = run(tool("actions-lock")[0], QUESTION, "--json", cwd=root, env={**os.environ, "GH_TOKEN": token})
     try:
         report = json.loads(done.stdout) if done.returncode != 2 and done.stdout.strip() else None
     except json.JSONDecodeError:
         report = None
-    if not isinstance(report, dict): raise Bad("the lock cannot be read")
-    if not report.get("valid"): raise Bad("the lock does not fit, or a workflow stands outside of it")
+    if not isinstance(report, dict): raise Bad(f"the lock cannot be read: {tool_error(done.stderr)}")
+    if report.get("valid"): return
+    silent = [item.get("detail", "") for item in report.get("findings") or [] if item.get("category") == "repo-unavailable"]
+    raise Bad(f"GitHub did not answer, so nobody knows whether the lock fits: {tool_error(silent[0])}" if silent else "the lock does not fit, or a workflow stands outside of it")
 
 
 def read_toml(commit, name):

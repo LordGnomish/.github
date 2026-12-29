@@ -46,23 +46,25 @@ tests = [
 ]
 
 [checks.workflows]
-files = ["action.yml", "workflows.py", "test_workflows.py"]
+files = ["action.yml", "test_workflows.py", "workflows.py"]
 tests = [
-    "test_workflows.TheCheck.test_a_good_workflow_is_green", "test_workflows.TheCheck.test_no_lock_is_red", "test_workflows.TheCheck.test_a_missing_token_is_red",
-    "test_workflows.TheCheck.test_a_workflow_without_permissions", "test_workflows.TheCheck.test_write_in_a_flow_mapping_is_red",
-    "test_workflows.TheCheck.test_quoted_write_is_red", "test_workflows.TheCheck.test_write_with_an_empty_comment_is_red", "test_workflows.TheCheck.test_write_all_is_red",
+    "test_workflows.TheCheck.test_github_is_asked_and_a_lock_that_fits_is_green", "test_workflows.TheCheck.test_github_is_asked_and_the_commit_of_another_version_is_red",
+    "test_workflows.TheCheck.test_when_github_does_not_answer_it_says_so", "test_workflows.TheCheck.test_a_good_workflow_is_green", "test_workflows.TheCheck.test_no_lock_is_red",
+    "test_workflows.TheCheck.test_a_missing_token_is_red", "test_workflows.TheCheck.test_a_workflow_without_permissions",
+    "test_workflows.TheCheck.test_write_in_a_flow_mapping_is_red", "test_workflows.TheCheck.test_quoted_write_is_red",
+    "test_workflows.TheCheck.test_write_with_an_empty_comment_is_red", "test_workflows.TheCheck.test_write_all_is_red",
     "test_workflows.TheCheck.test_a_decoy_write_reason_outside_permissions_is_red", "test_workflows.TheCheck.test_a_title_of_a_pull_request_inside_of_a_script",
     "test_workflows.TheCheck.test_a_public_repository_with_self_hosted", "test_workflows.TheCheck.test_ubuntu_home_is_red",
     "test_workflows.TheCheck.test_self_hosted_via_matrix_include_is_red", "test_workflows.TheCheck.test_a_runner_expression_that_is_not_exactly_matrix_is_red",
-    "test_workflows.TheCheck.test_visibility_comes_from_the_event_payload", "test_workflows.TheCheck.test_a_private_repository_on_ubuntu_is_red",
-    "test_workflows.TheCheck.test_a_private_list_with_self_hosted_and_linux_is_green", "test_workflows.TheCheck.test_a_matrix_of_github_hosted_machines_is_green",
+    "test_workflows.TheCheck.test_a_private_repository_on_ubuntu_is_red", "test_workflows.TheCheck.test_a_private_list_with_self_hosted_and_linux_is_green",
+    "test_workflows.TheCheck.test_visibility_comes_from_the_event_payload", "test_workflows.TheCheck.test_a_matrix_of_github_hosted_machines_is_green",
     "test_workflows.TheCheck.test_continue_on_error_on_a_job_is_red", "test_workflows.TheCheck.test_a_workflow_with_pull_request_target",
     "test_workflows.TheCheck.test_two_jobs_in_two_workflows_with_the_same_name", "test_workflows.TheCheck.test_a_matrix_name_is_substituted_before_the_duplicate_check",
     "test_workflows.TheCheck.test_a_workflow_that_cannot_be_read", "test_workflows.TheCheck.test_duplicate_yaml_keys_are_red",
-    "test_workflows.TheCheck.test_a_repository_inside_dot_github_with_workflows_action_is_green", "test_workflows.TheCheck.test_the_dollar_form_for_a_job_and_for_a_step_is_green",
-    "test_workflows.TheCheck.test_a_missing_dollar_file_or_folder_and_the_dot_form_are_red", "test_workflows.TheCheck.test_a_called_workflow_that_is_not_allowed_is_red",
+    "test_workflows.TheCheck.test_a_repository_inside_dot_github_with_workflows_action_is_green",
+    "test_workflows.TheCheck.test_the_dollar_form_for_a_job_and_for_a_step_is_green", "test_workflows.TheCheck.test_a_missing_dollar_file_or_folder_and_the_dot_form_are_red",
     "test_workflows.TheCheck.test_a_different_diagnostic_that_quotes_a_valid_dollar_path_stays_red",
-    "test_workflows.TheCheck.test_a_missing_or_dot_target_inside_a_composite_action_is_red",
+    "test_workflows.TheCheck.test_a_missing_or_dot_target_inside_a_composite_action_is_red", "test_workflows.TheCheck.test_a_called_workflow_that_is_not_allowed_is_red",
     "test_workflows.TheCheck.test_a_local_action_with_a_pull_request_title_in_a_script_is_red", "test_workflows.TheCheck.test_actionlint_with_another_checksum_does_not_start",
     "test_workflows.TheCheck.test_zizmor_with_another_checksum_does_not_start", "test_workflows.TheCheck.test_zizmor_inline_ignores_do_not_hide_a_finding",
     "test_workflows.TheCheck.test_a_broken_lock_is_red", "test_workflows.TheCheck.test_a_lock_keeps_zizmor_from_calling_a_locked_tag_unpinned",
