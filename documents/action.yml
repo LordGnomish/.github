@@ -1,0 +1,14 @@
+name: What a document names is there
+description: Red if a .md file names a file, a folder, a heading, a path or a package that is not in the repository. documents.py says what it checks.
+
+# Give it a job of its own, because it checks out the repository. The job needs "contents: read".
+runs:
+  using: composite
+  steps:
+    - name: The checkout of the branch, or of the merge of the pull request
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Check the documents
+      run: python3 -I "$GITHUB_ACTION_PATH/documents.py"
+      shell: bash

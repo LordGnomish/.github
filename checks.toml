@@ -73,3 +73,21 @@ tests = [
     "test_workflows.TheCheck.test_a_first_exception_can_be_added_for_a_finding_of_the_base",
     "test_workflows.TheCheck.test_an_exception_that_the_base_does_not_have_excuses_nothing", "test_workflows.TheCheck.test_one_exception_cannot_excuse_a_second_occurrence",
 ]
+
+[checks.documents]
+files = ["action.yml", "documents.py", "test_documents.py"]
+tests = [
+    "test_documents.TheLinks.test_a_link_to_a_file_or_a_folder_that_is_not_there_is_red",
+    "test_documents.TheLinks.test_a_link_with_a_title_a_link_in_angle_brackets_a_picture_and_an_address_further_down",
+    "test_documents.TheLinks.test_a_link_inside_a_block_of_code_is_no_link", "test_documents.TheLinks.test_a_link_to_a_file_with_another_case",
+    "test_documents.TheLinks.test_a_link_with_percent_20_and_a_name_with_an_umlaut", "test_documents.TheLinks.test_a_link_that_leads_out_of_the_repository",
+    "test_documents.TheLinks.test_a_link_to_a_heading_that_is_not_there_is_red",
+    "test_documents.ThePaths.test_a_path_in_backticks_or_in_a_block_of_code_that_is_not_there_is_red", "test_documents.ThePaths.test_a_path_of_another_project_is_left_alone",
+    "test_documents.ThePaths.test_a_path_with_a_star_a_placeholder_braces_or_three_dots_is_left_alone", "test_documents.ThePaths.test_a_path_with_a_line_number_at_its_end",
+    "test_documents.ThePaths.test_a_path_that_git_does_not_know_but_that_lies_on_the_disk",
+    "test_documents.TheCargo.test_a_cargo_command_that_names_a_package_no_cargo_toml_has_is_red", "test_documents.TheRecords.test_a_record_that_says_its_date_is_not_looked_at",
+    "test_documents.TheRecords.test_a_record_that_says_no_date_is_red", "test_documents.TheRecords.test_a_list_with_a_star_without_a_reason_or_a_name_that_is_not_there_is_red",
+    "test_documents.ThePages.test_a_page_that_is_no_utf8_is_red", "test_documents.ThePages.test_a_repository_without_any_md_file_is_green_and_says_so",
+    "test_documents.ThePages.test_the_output_names_the_file_the_line_and_what_and_stops_after_100_lines",
+    "test_documents.ThePages.test_folder_takes_only_the_md_files_that_git_knows_there", "test_documents.TheAction.test_the_action_runs_the_script_and_nothing_else",
+]
