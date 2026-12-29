@@ -54,8 +54,7 @@ class Report(unittest.TestResult):
 result = Report()
 unittest.TestLoader().discover(".", pattern="test_*.py").run(result)
 kinds = ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses")
-for test, why in result.failures + result.errors:
-    print(test.id(), why, sep="\n", file=sys.stderr)
+print(*(f"{test.id()}\n{why}" for test, why in result.failures + result.errors), sep="\n", file=sys.stderr)
 with open(sys.argv[1], "w") as out:
     json.dump({"ran": result.ran} | {kind: len(getattr(result, kind)) for kind in kinds}, out)
 """

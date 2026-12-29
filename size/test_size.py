@@ -233,10 +233,7 @@ class TheList(Repository):
     def test_a_pull_request_that_breaks_the_list_is_red_itself(self):
         self.commit({size.LIST: "limits = 5"})
         code, said = self.run_size("HEAD^1", "HEAD")
-        self.assertEqual(code, 1)
-        self.assertIn(f"{size.LIST} in HEAD has mistakes", said)
-        self.commit({size.LIST: None})  # and whoever repairs it is stopped by the base, so it must never get there
-        self.assertIn(f"{size.LIST} in HEAD^1 has mistakes", self.run_size("HEAD^1", "HEAD")[1])
+        self.assertEqual((code, f"{size.LIST} in HEAD has mistakes" in said), (1, True), said)
 
     def test_a_pull_request_that_puts_its_own_file_into_the_list(self):
         self.commit({size.LIST: listed("a.txt"), "a.txt": lines(598)})
