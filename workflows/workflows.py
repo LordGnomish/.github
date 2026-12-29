@@ -192,7 +192,7 @@ def findings_from_tools(root, files):
     inputs = [str(path) for path in [*files, *action_files(root)]]
     done = run(tool("zizmor")[0], "--offline", "--strict-collection", "--no-config", "--no-ignores", "--format=json-v1", *inputs, cwd=root)
     if done.returncode in (1, 2, 3) or (done.returncode and "[" not in done.stdout):
-        raise Bad((done.stderr or "a workflow cannot be read").strip().splitlines()[-1])
+        raise Bad(f"zizmor {done.returncode}: " + " | ".join((done.stderr or "a workflow cannot be read").strip().splitlines()[-8:]))
     for error in json.loads(done.stdout[done.stdout.find("["):] or "[]"):
         path = (((error.get("locations") or [{}])[0].get("symbolic") or {}).get("key") or {}).get("Local", {}).get("verbatim_path", "")
         found.append(("zizmor", names.get(Path(path).name, path), error.get("ident", ""), error.get("desc", "")))
