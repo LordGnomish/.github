@@ -8,16 +8,31 @@
    Its workflow may have no filter for pull requests, whatever the filter says. The job may have no if, and no job that
    it waits for may have one. A job inside of a called workflow, or one that gets its name from include or exclude in a
    matrix, is not found here, so main cannot ask for it.
+3. A file has changed that may only change in two steps. .github/protected.toml names these files:
+
+       files = ["tests.py", ".gitleaks.toml"]  # also one that is not there, so that nobody can just bring it
+
+       [[change]]
+       path = "tests.py"
+       sha256 = "..."  # of the new content, as sha256sum says it, or the word gone
+       reason = "One more folder is allowed."
+       last_day = 2027-02-15  # at most 60 days away
+
+   One pull request brings the entry. The next one changes the file and takes the entry away again. Only the base counts.
 
 A pull request into another branch is red, because its result would still count when somebody turns it to main. After
 that, close it and open it again.
 """
 
-import functools, hashlib, http.client, itertools, json, os, re, subprocess, sys, tempfile, urllib.request
+import datetime, functools, hashlib, http.client, itertools, json, os, re, subprocess, sys, tempfile, tomllib, urllib.request
 from pathlib import Path
 
 SHARED = "LordGnomish/.github"
 GATES = ".github/workflows/gates.yml"
+LIST = ".github/protected.toml"
+FIELDS = {"path": str, "sha256": str, "reason": str, "last_day": datetime.date}
+MOST_DAYS = 60
+NO_FILE = "a link or a folder"
 GITHUB = "https://api.github.com"
 YQ = "https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_amd64"  # the same one as in workflows/
 YQ_SHA256 = "6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9"
@@ -36,14 +51,26 @@ def git(*words):
 
 
 def files_of(commit):
-    """Every file of a commit, with the number that git has for its content."""
+    """Every file of a commit, with its mode and the number that git has for its content."""
     listing = git("ls-tree", "-r", "-z", "--full-tree", commit).decode(errors="surrogateescape")
-    return {path: number for number, path in re.findall(r"\d+ \w+ (\w+)\t([^\0]+)\0", listing)}
+    return {path: (mode, number) for mode, number, path in re.findall(r"(\d+) \w+ (\w+)\t([^\0]+)\0", listing)}
 
 
 @functools.cache
 def content(number):
     return git("cat-file", "blob", number)
+
+
+def read(files, path):
+    """The content of a file. One that is gone has none."""
+    return content(files[path][1]) if path in files else b""
+
+
+def sha256(files, path):
+    """The SHA-256 of a file, or the word gone. A link or a folder in its place gets neither, so no entry fits it."""
+    if files.get(path, ("",))[0] in ("100644", "100755"):
+        return hashlib.sha256(read(files, path)).hexdigest()
+    return NO_FILE if path in files or any(other.startswith(f"{path.rstrip('/')}/") for other in files) else "gone"
 
 
 def ask(address, wanted):
@@ -78,7 +105,7 @@ def caller_problems(head):
         raise Bad(f"gates/ was called with {commit!r}, and not with a full commit")
     if GATES not in head:
         raise Bad(f"there is no {GATES}")
-    found, machine = content(head[GATES]).decode(errors="surrogateescape"), "ubuntu-24.04"
+    found, machine = read(head, GATES).decode(errors="surrogateescape"), "ubuntu-24.04"
     if is_private():
         own = re.search(r"\[self-hosted(, [\w.-]+)*\]", found, re.ASCII)
         machine = own[0] if own else "[self-hosted, linux]"
@@ -148,10 +175,10 @@ def reasons(workflow, key):
 
 def jobs_of(files):
     """Every job of every workflow: where it is, what GitHub calls it, and why it does not run for every pull request."""
-    for path, number in files.items():
+    for path in files:
         if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", path):
             try:
-                done = subprocess.run([yq(), "-o=json"], input=content(number), capture_output=True, check=True)
+                done = subprocess.run([yq(), "-o=json"], input=read(files, path), capture_output=True, check=True)
                 workflow = json.loads(done.stdout)
                 for key, job in workflow["jobs"].items():
                     for name in names(key, job):
@@ -173,12 +200,66 @@ def job_problems(head):
             yield f"the rules of main ask for {name!r} in {path!r}, but {' and '.join(why)}"
 
 
+def read_list(files):
+    """The protected files, and the entries."""
+    try:
+        found = {"files": [], "change": []} | tomllib.loads(read(files, LIST).decode())
+    except ValueError as error:
+        raise Bad(f"{LIST} cannot be read: {error}") from error
+    if len(found) > 2 or not all(isinstance(one, list) for one in found.values()) or not all(isinstance(path, str) for path in found["files"]):
+        raise Bad(f"{LIST} has files = [...] and [[change]], and nothing else")
+    return found["files"], found["change"]
+
+
+def mistake(entry):
+    """Why an entry does not count, in words, or nothing if it does."""
+    today = datetime.datetime.now(datetime.UTC).date()
+    if not isinstance(entry, dict) or {name: type(value) for name, value in entry.items()} != FIELDS or not entry["reason"].strip():
+        return f"needs {', '.join(FIELDS)}, and nothing else"
+    if not re.fullmatch("gone|[0-9a-f]{64}", entry["sha256"]):
+        return "has a sha256 that is no SHA-256, and not the word gone"
+    if entry["last_day"] < today:
+        return "is over. Delete it"
+    if entry["last_day"] > today + datetime.timedelta(days=MOST_DAYS):
+        return f"has a last day that is more than {MOST_DAYS} days away"
+    return None
+
+
+def change_problems(base, head):
+    """Has a protected file changed without an entry in the base?"""
+    try:
+        paths, entries = read_list(base)
+        print(f"Protected: {paths}")
+        changes = dict.fromkeys(paths, "is protected and has changed")
+    except Bad:  # nobody knows what it protects, so a pull request may repair the list and change nothing else
+        different = sorted(path for path, _ in base.items() ^ head.items() if path != LIST)
+        entries, changes = [], dict.fromkeys(different, "has changed, but first the list of the base needs a repair")
+    allowed = {(entry["path"], entry["sha256"]) for entry in entries if not mistake(entry)}
+    for path, what in changes.items():
+        if (new := sha256(head, path)) != sha256(base, path) and (path, new) not in allowed:
+            yield f"{path!r} {what}. It is now: {new}. In the base {LIST} has no good entry for that"
+
+
+def entry_problems(head):
+    """Does something stand in the list that is wrong, or not needed any more?"""
+    paths, entries = read_list(head)
+    for path in paths:
+        if sha256(head, path) == NO_FILE:
+            yield f"{LIST} names {path!r}, but that is {NO_FILE}"
+    for number, entry in enumerate(entries, 1):
+        if why := mistake(entry):
+            yield f"entry {number} of {LIST} {why}"
+        elif sha256(head, entry["path"]) == entry["sha256"]:
+            yield f"entry {number} of {LIST} was used. Delete it"
+
+
 def main():
     ref, into = os.environ.get("GITHUB_REF", ""), os.environ.get("GITHUB_BASE_REF") or "main"
-    red, head = [], files_of("HEAD")
+    # GitHub shows a pull request as if it were merged, so its base is the first parent. The base of main is main itself.
+    red, base, head = [], files_of("HEAD^1" if ref.startswith("refs/pull/") else "HEAD"), files_of("HEAD")
     if not re.fullmatch(r"refs/(heads/main|pull/\d+/merge)", ref) or into != "main":
         red.append(f"this is only for main and for a pull request into it, and not for {ref!r} into {into!r}")
-    for look in caller_problems(head), job_problems(head):
+    for look in caller_problems(head), job_problems(head), change_problems(base, head), entry_problems(head):
         try:
             for why in look:
                 red.append(why)

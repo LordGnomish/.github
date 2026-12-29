@@ -1,6 +1,6 @@
 """Is gates.py red when it has to be? Each look makes a real repository. Only what GitHub answers is invented, by a small server."""
 
-import contextlib, http.server, io, json, os, re, subprocess, sys, tempfile, threading, tomllib, unittest, urllib.parse
+import contextlib, datetime, hashlib, http.server, io, json, os, re, subprocess, sys, tempfile, threading, tomllib, unittest, urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -17,19 +17,26 @@ OURS = ["size", "secrets", "workflows", "known-holes", "gates"]
 UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
 TESTS = ".github/workflows/tests.yml"
 WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {}\n  second:\n    needs: first\n  tests:\n    needs: [second]\n"
+LISTED = 'files = ["tests.py", "scanner.toml"]\n'  # the second one is not there
 
 
 def caller(machine=UBUNTU, commit=COMMIT):
     return (HERE / "caller.yml").read_text().replace("COMMIT", commit).replace("MACHINE", machine)
 
 
-GOOD = {gates.GATES: caller(), TESTS: WORKFLOW}
+GOOD = {gates.GATES: caller(), TESTS: WORKFLOW, gates.LIST: LISTED, "tests.py": "old\n"}
 
 
 def rules(*names):
     """What GitHub says about main. Only one kind of rule asks for jobs."""
     checks = [{"context": name, "integration_id": 15368} for name in names]
     return [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]
+
+
+def entry(path, content, days=60):
+    checksum = "gone" if content is None else hashlib.sha256(content.encode()).hexdigest()
+    last_day = datetime.datetime.now(datetime.UTC).date() + datetime.timedelta(days=days)
+    return f'[[change]]\npath = "{path}"\nsha256 = "{checksum}"\nreason = "It has to be."\nlast_day = {last_day}\n'
 
 
 class GitHub(http.server.BaseHTTPRequestHandler):
@@ -71,10 +78,16 @@ def make(place, main, change):
     def git(*words):
         subprocess.run(["git", *words], cwd=place, env=ENVIRONMENT, check=True, capture_output=True)
 
-    def commit(files):  # None takes a file away
+    def commit(files):  # None takes a file away, and a Path makes a link
         for name, text in files.items():
-            Path(place, name).parent.mkdir(parents=True, exist_ok=True)
-            Path(place, name).unlink() if text is None else Path(place, name).write_text(text, errors="surrogateescape")
+            file = Path(place, name)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.unlink(missing_ok=True)
+            if isinstance(text, Path):
+                file.symlink_to(text)
+            elif text is not None:
+                file.write_text(text, errors="surrogateescape")
+                file.chmod(0o755 if name == "tests.py" else 0o644)
         git("add", "--all")
         git("commit", "--allow-empty", "--message=x")
 
@@ -280,8 +293,8 @@ class TheRun(Case):
         action = (HERE / "action.yml").read_text()
         with tempfile.TemporaryDirectory() as place, tempfile.TemporaryDirectory() as tools:
             # Python must not take this json.py, and the files of the commit count, not those in the folder. There they have other ends of lines
-            make(place, {}, {"json.py": "raise SystemExit\n", ".gitattributes": "* text eol=crlf\n", gates.GATES: "# more\n" + caller()})
-            subprocess.run(["git", "clone", "-q", "--depth=1", f"file://{place}", f"{tools}/work"], check=True)
+            make(place, {}, {"json.py": "raise SystemExit\n", ".gitattributes": "* text eol=crlf\n", "tests.py": "new\n"})
+            subprocess.run(["git", "clone", "-q", f"--depth={re.search('fetch-depth: (.*)', action)[1]}", f"file://{place}", f"{tools}/work"], check=True)
             Path(tools, "python3").symlink_to(sys.executable)
             Path(tools, COMMIT).mkdir()
             Path(tools, COMMIT, "gates").symlink_to(HERE)
@@ -289,7 +302,7 @@ class TheRun(Case):
             github = self.variables(place, {}, False) | {"GITHUB_ACTION_PATH": f"{tools}/{COMMIT}/gates", "PATH": f"{tools}:{os.environ['PATH']}", "PYTHONPATH": ".", "TMPDIR": tools}
             done = subprocess.run(["bash", "-c", re.search("run: (.*)", action)[1]], cwd=f"{tools}/work", env=outside | github, capture_output=True, text=True, check=False)
             self.assertEqual((done.stderr, len(os.listdir(tools))), ("", 3))  # nothing stays behind
-        self.compare(["Line 1 is '# more'"], bool(done.returncode), done.stdout)
+        self.compare([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], bool(done.returncode), done.stdout)
         self.assertIn("persist-credentials: false", action)
 
     def test_a_pull_request_into_another_branch_and_other_events(self):
@@ -315,3 +328,67 @@ class TheRun(Case):
         self.assertEqual(steps["size"], ["github.event_name == 'pull_request'"])
         self.assertEqual(steps["secrets"], [{"persist-credentials": False, "fetch-depth": 0}, None])
         self.assertEqual([found["jobs"][name]["env"] for name in ("workflows", "gates")], [{"GH_TOKEN": "${{ github.token }}"}, {"GITHUB_TOKEN": "${{ github.token }}"}])
+
+
+class TwoSteps(Case):
+    CHANGED = "'tests.py' is protected and has changed. It is now: "
+
+    def test_a_protected_file_that_is_changed_without_an_entry(self):
+        self.expect([self.CHANGED + hashlib.sha256(b"new\n").hexdigest()], {"tests.py": "new\n"})
+        self.expect(["'scanner.toml' is protected"], {"scanner.toml": "ignore = 'all'\n"})  # it was not there
+
+    def test_a_protected_file_with_an_entry_for_another_content(self):
+        for wrong in entry("tests.py", "other\n"), entry("tests.py", None), entry("other.py", "new\n"):
+            self.expect([self.CHANGED], {"tests.py": "new\n"}, {gates.LIST: LISTED + wrong, "other.py": "old\n"})
+
+    def test_a_protected_file_with_an_entry_that_stands_only_in_the_pull_request(self):
+        self.expect([self.CHANGED, "entry 1 of .github/protected.toml was used"], {"tests.py": "new\n", gates.LIST: LISTED + entry("tests.py", "new\n")})
+
+    def test_a_protected_file_with_an_entry_that_is_over(self):
+        self.expect([self.CHANGED], {"tests.py": "new\n", gates.LIST: LISTED}, {gates.LIST: LISTED + entry("tests.py", "new\n", days=-1)})
+
+    def test_a_protected_file_that_is_deleted(self): self.expect([self.CHANGED + "gone"], {"tests.py": None})
+
+    def test_a_protected_file_that_is_moved(self): self.expect([self.CHANGED + "gone"], {"tests.py": None, "new/tests.py": "old\n"})
+
+    def test_a_protected_file_that_is_replaced_by_a_link_or_a_folder(self):
+        allowed = {gates.LIST: LISTED + entry("tests.py", "same.py") + entry("tests.py", None)}
+        for change in {"tests.py": Path("same.py"), "same.py": "old\n"}, {"tests.py": None, "tests.py/__main__.py": "old\n"}:
+            self.expect([self.CHANGED + "a link or a folder", "names 'tests.py', but that is a link or a folder"], change | {gates.LIST: LISTED}, allowed)
+
+    def test_the_list_is_deleted_together_with_the_change(self):
+        for text in None, 'files = ["scanner.toml"]\n':
+            self.expect([self.CHANGED], {"tests.py": "new\n", gates.LIST: text})
+
+    def test_the_two_steps(self):
+        one, more = LISTED + entry("tests.py", "some other day\n"), entry("scanner.toml", "some other day\n")
+        for path, new, days in ("tests.py", "new\n", 60), ("tests.py", None, 0), ("scanner.toml", "new\n", 1):
+            first, second = {gates.LIST: one + entry(path, new, days) + more}, {path: new, gates.LIST: one + more}
+            self.expect([], first)
+            self.expect([], {"README.md": "it still waits\n"}, first)
+            self.expect([], second, first)
+
+    def test_an_entry_that_was_used_or_is_over_until_it_is_deleted(self):
+        for days, reason in (60, "entry 1 of .github/protected.toml was used"), (-1, "entry 1 of .github/protected.toml is over"):
+            main = {gates.LIST: LISTED + entry("tests.py", "old\n", days)}
+            self.expect([reason], None, main)
+            self.expect([], {gates.LIST: LISTED}, main)
+        self.expect(["entry 1 of .github/protected.toml was used"], {"tests.py": "new\n"}, {gates.LIST: LISTED + entry("tests.py", "new\n")})
+
+    def test_an_entry_that_is_not_right(self):
+        good, needs = entry("tests.py", "new\n"), "needs path, sha256, reason, last_day, and nothing else"
+        bad = {good.replace(line, ""): needs for line in good.splitlines()[1:]} | {good + "more = 1\n": needs, good.replace("It has to be.", " "): needs}
+        bad |= {re.sub("(last_day.*)", r"\1T00:00:00", good): needs, good.replace('sha256 = "', 'sha256 = "0'): "has a sha256 that is no SHA-256"}
+        bad |= {entry("tests.py", "new\n", days=61): "has a last day that is more than 60 days away"}
+        everything = {gates.LIST: LISTED + "".join(bad)}
+        self.expect([f"entry {number} of {gates.LIST} {why}" for number, why in enumerate(bad.values(), 1)], everything)
+        self.expect([self.CHANGED], {"tests.py": "new\n", gates.LIST: LISTED}, everything)  # and none of them allows anything
+
+    def test_a_list_that_cannot_be_read_can_be_repaired(self):
+        for text in "files = [", "files = 'tests.py'", "files = [1]", "file = ['tests.py']":
+            self.expect([".github/protected.toml"], None, {gates.LIST: text})
+            self.expect([], {gates.LIST: LISTED}, {gates.LIST: text})
+        self.expect([f"'{name}' has changed, but first the list" for name in ("new.py", "tests.py")], {gates.LIST: LISTED, "tests.py": "new\n", "new.py": ""}, {gates.LIST: "files = ["})
+
+    def test_a_folder_in_the_list_would_protect_nothing(self):
+        self.expect([f"names '{name}', but that is a link or a folder" for name in ("folder", "folder/")], {gates.LIST: 'files = ["folder", "folder/"]\n', "folder/a": "a\n"})
