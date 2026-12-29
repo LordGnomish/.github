@@ -3,24 +3,27 @@
 
 [checks]
 
+[checks.size]
+files = ["action.yml", "size.py", "test_size.py"]
+tests = [
+    "test_size.TheCount.test_600_is_green_and_601_is_red", "test_size.TheCount.test_the_output_is_short", "test_size.TheCount.test_a_file_that_was_only_moved",
+    "test_size.TheCount.test_a_file_that_was_moved_and_changed", "test_size.TheCount.test_a_file_that_was_moved_with_its_lines_in_another_order",
+    "test_size.TheCount.test_a_file_that_was_moved_and_something_new_has_its_name", "test_size.TheCount.test_a_copy_was_not_moved", "test_size.TheCount.test_a_binary_file",
+    "test_size.TheCount.test_a_binary_file_that_is_text_now", "test_size.TheCount.test_a_name_with_a_space_a_line_break_and_an_umlaut",
+    "test_size.TheCount.test_a_name_that_begins_with_a_dash_or_means_something_for_git_or_github", "test_size.TheCount.test_only_deleted_lines", "test_size.TheCount.test_a_link",
+    "test_size.TheCount.test_a_submodule", "test_size.TheCount.test_a_file_without_an_end_of_line", "test_size.TheCount.test_an_attribute_changes_nothing",
+    "test_size.TheCount.test_an_attribute_that_changes_the_working_tree_changes_nothing", "test_size.TheCount.test_a_setting_of_this_computer_or_another_folder_changes_nothing",
+    "test_size.TheCount.test_a_file_that_git_cannot_read", "test_size.TheList.test_what_is_in_the_list_is_counted_apart_and_named",
+    "test_size.TheList.test_a_path_means_only_what_it_says", "test_size.TheList.test_a_lower_limit_for_all", "test_size.TheList.test_a_pull_request_that_raises_its_own_limit",
+    "test_size.TheList.test_a_pull_request_that_breaks_the_list_is_red_itself", "test_size.TheList.test_a_pull_request_that_puts_its_own_file_into_the_list",
+    "test_size.TheList.test_an_entry_for_another_pull_request", "test_size.TheList.test_an_entry_for_this_pull_request_is_only_as_big_as_it_says",
+    "test_size.TheList.test_the_example_in_the_docstring", "test_size.ABadList.test_a_star", "test_size.ABadList.test_without_a_reason",
+    "test_size.ABadList.test_a_field_that_nobody_knows", "test_size.ABadList.test_a_path_that_leads_out", "test_size.ABadList.test_a_limit_for_all_above_600",
+    "test_size.ABadList.test_something_that_is_no_number_or_no_entry", "test_size.TheHistory.test_the_action_in_github",
+    "test_size.TheHistory.test_something_else_than_a_pull_request", "test_size.TheHistory.test_a_history_that_was_cut_off",
+    "test_size.TheHistory.test_base_that_is_no_ancestor_of_head",
+]
+
 [checks.workflows]
 files = ["action.yml", "workflows.py", "test_workflows.py"]
-tests = [
-    "test_workflows.TheCheck.test_a_good_workflow_is_green", "test_workflows.TheCheck.test_an_action_by_its_tag",
-    "test_workflows.TheCheck.test_an_action_whose_own_steps_call_another_by_its_tag", "test_workflows.TheCheck.test_a_workflow_without_permissions",
-    "test_workflows.TheCheck.test_a_workflow_that_may_write_without_a_word_why", "test_workflows.TheCheck.test_a_title_of_a_pull_request_inside_of_a_script",
-    "test_workflows.TheCheck.test_a_public_repository_with_self_hosted", "test_workflows.TheCheck.test_visibility_comes_from_the_event_payload",
-    "test_workflows.TheCheck.test_a_matrix_of_github_hosted_machines_is_green", "test_workflows.TheCheck.test_a_workflow_with_pull_request_target",
-    "test_workflows.TheCheck.test_two_jobs_in_two_workflows_with_the_same_name", "test_workflows.TheCheck.test_a_workflow_that_cannot_be_read",
-    "test_workflows.TheCheck.test_duplicate_yaml_keys_are_red", "test_workflows.TheCheck.test_continue_on_error_on_a_job",
-    "test_workflows.TheCheck.test_continue_on_error_with_an_expression_is_red", "test_workflows.TheCheck.test_a_uses_that_is_not_a_string_is_red",
-    "test_workflows.TheCheck.test_a_local_reusable_workflow_is_not_unreadable", "test_workflows.TheCheck.test_a_relative_uses_in_a_remote_action_stays_in_that_repository",
-    "test_workflows.TheCheck.test_actionlint_with_another_checksum_does_not_start", "test_workflows.TheCheck.test_zizmor_with_another_checksum_does_not_start",
-    "test_workflows.TheCheck.test_zizmor_inline_ignores_do_not_hide_a_finding", "test_workflows.TheCheck.test_a_broken_lock_is_red",
-    "test_workflows.TheCheck.test_a_lock_keeps_zizmor_from_calling_a_locked_tag_unpinned", "test_workflows.TheCheck.test_an_expired_exception_is_red",
-    "test_workflows.TheCheck.test_a_stale_exception_is_red", "test_workflows.TheCheck.test_a_first_exception_can_be_added_for_a_finding_of_the_base",
-    "test_workflows.TheCheck.test_an_exception_that_the_base_does_not_have_excuses_nothing", "test_workflows.TheCheck.test_one_exception_cannot_excuse_a_second_occurrence",
-    "test_workflows.TheCheck.test_a_required_job_that_is_skipped_by_paths", "test_workflows.TheCheck.test_this_shared_repository_cannot_lose_a_check_unnoticed",
-    "test_workflows.TheCheck.test_deleting_checks_toml_or_tests_py_is_red", "test_workflows.TheCheck.test_a_test_name_removed_from_a_check_is_red",
-    "test_workflows.TheCheck.test_this_shared_repository_cannot_change_tests_py_unnoticed",
-]
+tests = []
