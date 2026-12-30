@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """What a document names is there.
 
+This is no complete reader of Markdown. It reads only these forms: a heading with #, a heading
+underlined with = or -, a link [text](address) with ( ) in the address, a picture, a link whose
+address stands further down, `code`, a block of code between fences of one sign, and a cargo
+command in code. It reads no table, no html, and nothing else that a full reader reads.
+
 documents.py [FOLDER] reads every .md file that git knows at HEAD under FOLDER (without FOLDER: the
 whole repository) and is red when one names something that is not there: a link to a file, a
 folder or a heading that git does not know, a path in `backticks` or code whose first folder is
@@ -11,7 +16,7 @@ its first ten lines. The output names the file, the line and what is not there; 
 only how many more there are. The script only reads.
 """
 import argparse
-import os
+import datetime
 import re
 import subprocess
 import sys
@@ -24,11 +29,14 @@ MANY = "*<> {}"               # in code, one of these stands for many
 WILD = MANY.replace(" ", "")   # in a link a blank is a blank, not "many"
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+UNDER = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
 ATX = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)")
 DEF = re.compile(r"^ {0,3}\[([^\]]+)\]:[ \t]*(.*)$")
 SPAN = re.compile(r"(`+)(.*?)\1")
-INLINE = re.compile(r"!?\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)")
-REFLINK = re.compile(r"\[[^\]]*\](?:\[[^\]]*\])?")
+BRACKET = r"(?:[^\\\]]|\\.)*"                    # the words of a link; a backslash in front escapes a sign
+DEST = r"(?:<[^>]*>|(?:[^()\s]|\([^()\s]*\))+)"  # an address; ( ) in it have to stand in pairs
+INLINE = re.compile(r"(?<!\\)(?:\\\\)*!?\[(" + BRACKET + r")\]\(\s*(" + DEST + r")")
+REFLINK = re.compile(r"(?<!\\)(?:\\\\)*\[(" + BRACKET + r")(?:\[(" + BRACKET + r")\])?")
 EXTERNAL = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:")
 CARGO = re.compile(r"\bcargo[ \t]+(?:bench|build|check|clean|doc|fetch|fix|generate|init|install|login|logout|metadata|new|package|publish|run|search|test|tree|update|vendor|verify|yank)\b", re.IGNORECASE)
 PACKAGE = re.compile(r"(?<![\w-])-p(?:[ \t]*=?[ \t]*)(\S+)|--package[=\s]+(\S+)")
@@ -41,6 +49,18 @@ def git(words, cwd, raw=False):
     if done.returncode:
         sys.exit(done.stderr.decode("utf-8", "replace").strip() or "git " + words[0] + " failed")
     return done.stdout if raw else done.stdout.decode("utf-8", "surrogateescape")
+
+def repository():
+    """The root of the git repository around us and every name at HEAD, or one sentence and code 1."""
+    home = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True)
+    if home.returncode:
+        sys.exit("this is no git repository, so there is no HEAD to read")
+    root = home.stdout.decode("utf-8", "surrogateescape").strip()
+    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=root, capture_output=True)
+    if head.returncode:
+        sys.exit("the repository has no commit, so HEAD names nothing")
+    names = [name for name in git(["ls-tree", "-r", "-z", "--name-only", "HEAD"], root).split("\0") if name]
+    return root, names
 
 def head_text(repo, name):
     """The file at HEAD as text, or None when it is no UTF-8."""
@@ -136,7 +156,15 @@ def is_record(name, records):
     return any(name == r or (r.endswith("/") and name.startswith(r)) for r in records)
 
 def says_date(name, text):
-    return bool(DATE.search(name) or any(DATE.search(line) for line in text.split("\n")[:10]))
+    """Does this record say a real day, in its name or in its first ten lines?"""
+    lines = name + "\n" + "\n".join(text.split("\n")[:10])
+    for found in DATE.finditer(lines):
+        try:
+            datetime.date.fromisoformat(found.group(0))
+            return True
+        except ValueError:
+            pass
+    return False
 
 def scan(text):
     """Every line with its number, and whether it is in a block of code."""
@@ -145,8 +173,8 @@ def scan(text):
         if fence is None:
             opened = FENCE.match(line)
             if opened:
-                fence = opened.group(1)[0]
-        elif re.match(r"^ {0,3}" + re.escape(fence) + "{3,}[ \t]*$", line):
+                fence = opened.group(1)
+        elif re.fullmatch(" {0,3}" + re.escape(fence) + r"+[ \t]*", line):
             fence = None
         lines.append((number, line, fence is not None))
     return lines
@@ -165,11 +193,10 @@ def find_links(line, refs):
     """Every link destination in this line: the inline kind, the picture, and the reference kind."""
     found = []
     for inline in INLINE.finditer(line):
-        dest = inline.group(1)
+        dest = inline.group(2)
         found.append(dest[1:-1] if dest.startswith("<") else dest)
     for ref in REFLINK.finditer(line):
-        inner = ref.group(0)[1:-1]
-        name = inner.split("][")[-1] if "][" in inner else inner
+        name = ref.group(2) if ref.group(2) is not None else ref.group(1)
         if label(name) in refs:
             found.append(refs[label(name)])
     return found
@@ -177,9 +204,9 @@ def find_links(line, refs):
 def heading_text(raw):
     """The words that a heading brings, as GitHub reads them."""
     text = re.sub(r"[ \t]+#+[ \t]*$", "", raw.strip())       # the closing hashes
-    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)           # a picture brings no words
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)       # a link brings its words
-    text = re.sub(r"\[([^\]]*)\]\[[^\]]*\]", r"\1", text)
+    text = re.sub(r"(?<!\\)(?:\\\\)*!\[" + BRACKET + r"\]\(\s*" + DEST + r"[^)]*\)", "", text)       # a picture brings no words
+    text = re.sub(r"(?<!\\)(?:\\\\)*\[(" + BRACKET + r")\]\(\s*" + DEST + r"[^)]*\)", r"\1", text)   # a link brings its words
+    text = re.sub(r"(?<!\\)(?:\\\\)*\[(" + BRACKET + r")\]\[(" + BRACKET + r")\]", r"\1", text)
     parts = re.split(r"(`[^`]*`)", text)                       # code brings its words, with every sign
     return "".join(part[1:-1] if part[:1] == "`" else re.sub(r"<[^>]*>|\b_+|_+\b", "", part) for part in parts)  # html and emphasis bring none
 
@@ -198,11 +225,21 @@ def parse_page(text):
             if found:
                 refs[label(found.group(1))] = clean_dest(found.group(2))
     anchors, counts, findings = [], {}, []
+    words = None
+
+    def add_heading(raw):
+        base = slug(heading_text(raw))
+        if base:
+            counts[base] = counts.get(base, 0) + 1
+            anchors.append(base if counts[base] == 1 else f"{base}-{counts[base] - 1}")
+
     for number, vis, fenced in lines:
         if fenced:
             codes = [vis]
+            words = None
         else:
             if DEF.match(vis):
+                words = None
                 continue
             codes = [span.group(2) for span in SPAN.finditer(vis)]
         for code in codes:
@@ -214,10 +251,16 @@ def parse_page(text):
             findings += [("link", number, d) for d in find_links(plain, refs)]
             atx = ATX.match(vis)
             if atx:
-                base = slug(heading_text(vis[atx.end():]))
-                if base:
-                    counts[base] = counts.get(base, 0) + 1
-                    anchors.append(base if counts[base] == 1 else f"{base}-{counts[base] - 1}")
+                add_heading(vis[atx.end():])
+                words = None
+            elif UNDER.match(vis):
+                if words is not None:
+                    add_heading(words)
+                words = None
+            elif vis.strip() and not FENCE.match(vis):
+                words = vis if words is None else words + " " + vis
+            else:
+                words = None
     return anchors, findings
 
 def package_values(line):
@@ -304,12 +347,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", nargs="?", default=".", help="the folder to read, from the root of the repository")
     given = parser.parse_args()
+    root, names = repository()
+    repo = Repo(root, names)
     folder = resolve("", given.folder)  # FOLDER stands from the root of the repository
     if folder is None:
         sys.exit(f"FOLDER {given.folder!r} leads out of the repository")
-    root = git(["rev-parse", "--show-toplevel"], os.getcwd()).strip()
-    names = [name for name in git(["ls-tree", "-r", "-z", "--name-only", "HEAD"], root).split("\0") if name]
-    repo = Repo(root, names)
+    if folder and folder not in repo.folders:
+        if folder in repo.files:
+            sys.exit(f"FOLDER {given.folder!r} is a file at HEAD, not a folder")
+        sys.exit(f"there is no folder {given.folder!r} at HEAD in this repository")
     records, problems = read_records(repo)
     md = [name for name in sorted(names) if name.lower().endswith(".md")]
     checked = [name for name in md if not folder or name.startswith(folder + "/")]

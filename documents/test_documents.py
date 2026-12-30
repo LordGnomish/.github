@@ -80,6 +80,23 @@ class TheLinks(Repository):
         code, said = self.run_documents()
         self.assertEqual((code, "m1.md" in said, "m2.md" in said, "m3.md" in said), (1, False, False, True))
 
+    def test_a_block_of_code_ends_only_with_a_line_of_at_least_as_many_of_the_same_sign(self):
+        self.commit({"README.md": "````\n[x](m1.md)\n```\n[y](m2.md)\n````\n[z](m3.md)\n"})
+        code, said = self.run_documents()
+        self.assertEqual(code, 1)
+        self.assertNotIn("m1.md", said)
+        self.assertNotIn("m2.md", said)
+        self.assertIn("README.md:6: no such file or folder: m3.md", said)
+        self.commit({"README.md": "~~~\n[a](m4.md)\n~~~~\n[b](m5.md)\n~~~ x\n[c](m6.md)\n~~~\n[d](m7.md)\n```\n[e](m8.md)\n~~~\n[f](m9.md)\n```\n[g](m10.md)\n"})
+        code, said = self.run_documents()
+        self.assertEqual(code, 1)
+        for number, target in ((4, "m5.md"), (8, "m7.md"), (14, "m10.md")):
+            with self.subTest(target=target):
+                self.assertIn(f"README.md:{number}: no such file or folder: {target}", said)
+        for gone in ("m4.md", "m6.md", "m8.md", "m9.md"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, said)
+
     def test_a_link_to_a_file_with_another_case(self):
         self.commit({"README.md": "[readme](README.md) and [docs](docs) and [x](docs/a.md)\n", "docs/a.md": ""})
         self.assertEqual(self.run_documents()[0], 0)
@@ -99,6 +116,18 @@ class TheLinks(Repository):
         self.assertIn("no such file or folder: my missing.md", said)
         self.assertIn("no such file or folder: schön2.md", said)
 
+    def test_a_link_with_round_brackets_in_its_address_and_a_bracket_with_a_backslash_in_front(self):
+        self.commit({"name_(1).md": "", "README.md": "[a](name_(1).md) and [b](name_(2).md)\n"})
+        code, said = self.run_documents()
+        self.assertEqual(code, 1)
+        self.assertIn("README.md:1: no such file or folder: name_(2).md", said)
+        self.assertNotIn("name_(1).md:", said)
+        self.commit({"README.md": r"\[x\](missing.md) and \\[y](missing2.md) and [z](name_(1).md)" + "\n"})
+        code, said = self.run_documents()
+        self.assertEqual(code, 1)
+        self.assertIn("README.md:1: no such file or folder: missing2.md", said)
+        self.assertNotIn("missing.md", said)
+
     def test_a_link_that_leads_out_of_the_repository(self):
         self.commit({"README.md": "[out](../missing.md) and [far](../../missing.md)\n", "docs/a.md": "[out](../../missing.md)\n"})
         self.assertEqual(self.run_documents()[0], 0)
@@ -115,6 +144,17 @@ class TheLinks(Repository):
         code, said = self.run_documents()
         self.assertEqual(code, 1)
         for anchor in ("docs/a.md#summary-2", "docs/a.md#nope", "README.md#nope", "docs/a.md#the-file-a_b.rs", "docs/a.md#readonly"):
+            with self.subTest(anchor=anchor):
+                self.assertIn(f"no such heading: {anchor}", said)
+
+    def test_a_heading_underlined_with_equals_or_minus_gets_its_name_like_the_others(self):
+        self.commit({"docs/b.md": "Beta\n===\n\n# Beta\n\ntwo\nwords\n===\n\ntext\n\n---\n"})
+        self.commit({"README.md": "[a](docs/b.md#beta) [b](docs/b.md#beta-1) [c](docs/b.md#two-words)\n"})
+        self.assertEqual(self.run_documents()[0], 0)
+        self.commit({"README.md": "[x](docs/b.md#beta-2) [y](docs/b.md#text) [z](docs/b.md#two-words-here)\n"})
+        code, said = self.run_documents()
+        self.assertEqual(code, 1)
+        for anchor in ("docs/b.md#beta-2", "docs/b.md#text", "docs/b.md#two-words-here"):
             with self.subTest(anchor=anchor):
                 self.assertIn(f"no such heading: {anchor}", said)
 
@@ -205,6 +245,22 @@ class TheRecords(Repository):
         self.assertNotIn("handovers/2024-05-02.md", said)
         self.assertNotIn("handovers/eighth.md", said)
 
+    def test_a_date_that_is_no_real_day_is_no_date(self):
+        self.commit({
+            "README.md": "fine\n",
+            documents.RECORDS: '[[record]]\npath = "days/"\nreason = "one a day"\n',
+            "days/2026-13-45.md": "the name says a day that is none\n",
+            "days/2026-02-30.md": "no real day in the name\n",
+            "days/bad.md": "# Note\n\n2026-02-29 is no real day, 2026 is no leap year\n",
+            "days/good.md": "# Note\n\n2024-02-29 was a real day\n",
+        })
+        code, said = self.run_documents()
+        self.assertEqual(code, 1)
+        for name in ("days/2026-13-45.md", "days/2026-02-30.md", "days/bad.md"):
+            with self.subTest(name=name):
+                self.assertIn(f"{name}:1: the record of one day says no date", said)
+        self.assertNotIn("days/good.md", said)
+
     def test_a_list_with_a_star_without_a_reason_or_a_name_that_is_not_there_is_red(self):
         self.commit({
             "README.md": "fine\n",
@@ -234,6 +290,11 @@ class ThePages(Repository):
         code, said = self.run_documents()
         self.assertEqual((code, said), (0, "no .md file at HEAD in .\n"))
 
+    def test_the_first_lines_say_which_forms_it_reads_and_which_it_does_not(self):
+        head = "\n".join((HERE / "documents.py").read_text().split("\n")[:8])
+        self.assertIn("no complete reader of Markdown", head)
+        self.assertIn("no table", head)
+
     def test_the_output_names_the_file_the_line_and_what_and_stops_after_100_lines(self):
         self.commit({"README.md": "".join(f"[x](missing{number}.md)\n" for number in range(150))})
         code, said = self.run_documents()
@@ -252,6 +313,44 @@ class ThePages(Repository):
         code, said = self.run_documents(folder="docs")  # FOLDER stands from the root, so where the script runs does not matter
         self.assertIn("README.md:1: no such file or folder: missing.md", said)
         self.assertIn("docs/a.md:1: no such file or folder: docs/missing.md", said)
+
+class TheFolder(Repository):
+    def test_a_folder_that_is_not_there_is_red_with_one_sentence(self):
+        self.commit({"README.md": "fine\n", "docs/a.md": "fine\n"})
+        for words, word in ((("nope",), "no folder"), (("nope/",), "no folder"), (("README.md",), "file"), (("docs/a.md",), "file")):
+            with self.subTest(words=words):
+                code, said = self.run_documents(*words)
+                self.assertEqual(code, 1)
+                self.assertEqual(len(said.strip().split("\n")), 1)
+                self.assertIn(word, said)
+        self.assertEqual(self.run_documents("docs")[0], 0)
+        (self.repo / "ghost").mkdir()
+        (self.repo / "ghost" / "a.md").write_text("only on the disk\n")
+        code, said = self.run_documents("ghost")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(said.strip().split("\n")), 1)
+        self.assertIn("no folder", said)
+
+    def test_a_place_that_is_no_git_repository_is_red(self):
+        outside = self.repo.parent / "outside"
+        outside.mkdir()
+        done = subprocess.run([sys.executable, "-I", "-B", str(HERE / "documents.py")], cwd=outside, env=ENVIRONMENT | {"GIT_CEILING_DIRECTORIES": str(self.repo.parent)}, capture_output=True, encoding="utf-8", check=False)
+        said = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(said.strip().split("\n")), 1)
+        self.assertIn("no git repository", said)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_repository_without_a_commit_is_red(self):
+        empty = self.repo.parent / "empty"
+        empty.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=empty, env=ENVIRONMENT, check=True, capture_output=True)
+        done = subprocess.run([sys.executable, "-I", "-B", str(HERE / "documents.py")], cwd=empty, env=ENVIRONMENT, capture_output=True, encoding="utf-8", check=False)
+        said = done.stdout + done.stderr
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(said.strip().split("\n")), 1)
+        self.assertIn("no commit", said)
+        self.assertNotIn("Traceback", done.stderr)
 
 class TheAction(Repository):
     def test_the_action_runs_the_script_and_nothing_else(self):
