@@ -3,17 +3,22 @@
 
 1. .github/workflows/gates.yml is not caller.yml, byte for byte, or it is no ordinary file (100644). COMMIT stands for the
    commit that this check was called with, and main of the shared repository has to have it. MACHINE stands for
-   ubuntu-24.04, and in a private repository for one list like [self-hosted, linux]. The list in the base counts. Another
-   one needs an entry for gates.yml, as in 4.
-2. A job of another workflow in a private repository runs for pull requests, itself or because another workflow calls it,
-   and not on the machines of gates.yml. So nothing that is not in main yet comes to a machine that may deploy, for
-   example. Which machines a job may name at all is looked at in workflows/.
+   ubuntu-24.04 in a public repository. In a private one it is a list like [self-hosted, linux], with at least one word
+   after self-hosted. The list in the base counts. Another list needs an entry for gates.yml in the base, with the
+   SHA-256 of exactly the new file. If the base names no machines, such an entry is always needed; the new list or the
+   default [self-hosted, linux] cannot replace it on their own. The first gates.yml comes in the pull request after its
+   entry.
+2. A job of another workflow in a private repository runs for pull requests, itself or through workflow_call, and not on
+   the machines of gates.yml. A job of another workflow that runs then and uses a workflow from somewhere else is red
+   too, because its machines cannot be seen here. A uses beginning with ./ is in this repository. For a public
+   repository neither machine rule applies. Which machines a job may name at all is looked at in workflows/.
 3. The rules of main do not ask for a job of gates.yml, or they ask for a job that does not run for every pull request.
    Only GitHub Actions (integration_id 15368) may say that it was good, and only one job may have its name. Its workflow
    may have no filter for pull requests but branches with main alone, and types with the three that GitHub takes by
-   itself. The job may have no if and no continue-on-error, and no job that it waits for may have one. A job inside of a
-   called workflow, or one that gets its name from include or exclude in a matrix, is not found here, so main cannot ask
-   for it.
+   itself. The job may have no if and no continue-on-error, and no job that it waits for may have one. A step of such a
+   job, or of a job that it waits for, may not have continue-on-error either, whatever its value is; the message counts
+   steps from 1. The if of a step is not looked at. A job inside of a called workflow, or one that gets its name from
+   include or exclude in a matrix, is not found here, so main cannot ask for it.
 4. A file has changed that may only change in two steps. .github/protected.toml names these files:
 
        files = ["tests.py", ".gitleaks.toml"]  # also one that is not there, so that nobody can just bring it
@@ -27,6 +32,10 @@
    One pull request brings the entry. The next one changes the file and takes the entry away again. Only the base counts.
    A path leaves the list in the same two steps, with the word free. Everything else in the list can always change. The
    mode of a protected file never changes. In the shared repository a check or a test leaves checks.toml in two steps too.
+   In the new commit the list itself has to be an ordinary file with mode 100644, not a link, folder or executable, and it
+   has to be there. A path may occur only once in files. An entry needs a path in files, except for gates.yml, and also
+   checks.toml in the shared repository. Two entries with the same path and sha256 are red. A list missing from the base
+   protects nothing, so the first pull request can bring it.
 
 A pull request into another branch is red, because its result would still count when somebody turns it to main. Then
 GitHub starts the workflow again, because caller.yml has the type edited.
@@ -111,12 +120,15 @@ def machine_of(base, head, private):
     """What has to stand in gates.yml for MACHINE. In a private repository the base says it."""
     def named(files):
         text = read(files, GATES).decode(errors="surrogateescape") if GATES in files else ""
-        found = re.search(r"\[self-hosted(, [\w.-]+)*\]", text, re.ASCII)
+        found = re.search(r"\[self-hosted(?:, [\w.-]+)+\]", text, re.ASCII)
         return found and found[0]
     if not private:
         return "ubuntu-24.04"
-    may_change = (GATES, sha256(head, GATES)) in allowed_by(base)
-    return not may_change and named(base) or named(head) or "[self-hosted, linux]"
+    if (GATES, sha256(head, GATES)) in allowed_by(base):
+        return named(head) or "[self-hosted, linux]"
+    if old := named(base):
+        return old
+    raise Bad("the base names no machines, so gates.yml needs an entry")
 
 
 def caller_problems(head, machine):
@@ -202,6 +214,9 @@ def reasons(workflow, events, key):
                 yield f"the job {one!r} has an if"
             if "continue-on-error" in job:
                 yield f"the job {one!r} has continue-on-error"
+            for number, step in enumerate(job.get("steps") or [], 1):
+                if isinstance(step, dict) and "continue-on-error" in step:
+                    yield f"step {number} of the job {one!r} has continue-on-error"
             needs = job.get("needs") or []
             waiting += [needs] if isinstance(needs, str) else needs
 
@@ -244,20 +259,25 @@ def job_problems(head, machine):
             yield f"the rules of main ask for {name!r} in {path!r}, but {' and '.join(why)}"
     if machine and machine.startswith("["):
         for job in jobs:
+            for_pull_requests = {"pull_request", "workflow_call"} & {*job.events}
+            uses = job.text.get("uses")
+            if job.path != GATES and for_pull_requests and isinstance(uses, str) and not uses.startswith("./"):
+                yield f"{job.path!r} job {job.key!r} runs for pull requests, but calls a workflow from somewhere else: {uses!r}"
             asked = job.text.get("runs-on")
-            if job.path != GATES and asked and {"pull_request", "workflow_call"} & {*job.events} and asked != machine[1:-1].split(", "):
+            if job.path != GATES and asked and for_pull_requests and asked != machine[1:-1].split(", "):
                 yield f"{job.path!r} job {job.key!r} runs for pull requests, but not on {machine}, the machines of {GATES}"
 
 
-def read_list(files):
-    """The protected files, and the entries."""
+def read_list(files, keep_self=False):
+    """The protected files, and the entries. Normally the list cannot protect itself."""
     try:
         found = {"files": [], "change": []} | tomllib.loads(read(files, LIST).decode())
     except ValueError as error:
         raise Bad(f"{LIST} cannot be read: {error}") from error
     if len(found) > 2 or not all(isinstance(one, list) for one in found.values()) or not all(isinstance(path, str) for path in found["files"]):
         raise Bad(f"{LIST} has files = [...] and [[change]], and nothing else")
-    return [path for path in found["files"] if path != LIST], found["change"]  # if it could name itself, nobody could bring an entry
+    paths = found["files"] if keep_self else [path for path in found["files"] if path != LIST]
+    return paths, found["change"]  # if it could protect itself, nobody could bring an entry
 
 
 def mistake(entry):
@@ -331,15 +351,38 @@ def change_problems(base, head):
 
 def entry_problems(head):
     """Does something stand in the list that is wrong, or not needed any more?"""
-    paths, entries = read_list(head)
+    if LIST not in head:
+        if sha256(head, LIST) == NO_FILE:
+            yield f"{LIST} has to be an ordinary file with mode 100644, but it is a folder"
+        else:
+            yield f"there is no {LIST}"
+        return
+    if head[LIST][0] != "100644":
+        yield f"{LIST} has to be an ordinary file with mode 100644, but its mode is {head[LIST][0]}"
+        if head[LIST][0] not in MODES:
+            return
+    paths, entries = read_list(head, keep_self=True)
+    for path, count in collections.Counter(paths).items():
+        if count > 1:
+            yield f"{LIST} names {path!r} more than once in files"
     for path in paths:
         if sha256(head, path) == NO_FILE or {"", ".", ".."} & {*path.split("/")}:
             yield f"{LIST} names {path!r}, but git has no file with such a name"
+    seen = {}
     for number, entry in enumerate(entries, 1):
         if why := mistake(entry):
             yield f"entry {number} of {LIST} {why}"
-        elif entry["sha256"] == "free" and entry["path"] not in paths:
+            continue
+        key = entry["path"], entry["sha256"]
+        if key in seen:
+            yield f"entries {seen[key]} and {number} of {LIST} have the same path and sha256"
+            continue
+        seen[key] = number
+        if entry["sha256"] == "free" and entry["path"] not in paths:
             yield f"entry {number} of {LIST} was used. Delete it"
+        elif entry["path"] not in paths and entry["path"] != GATES and not (
+                os.environ["GITHUB_REPOSITORY"] == SHARED and entry["path"] == "checks.toml"):
+            yield f"entry {number} of {LIST} names {entry['path']!r}, but that path is not in files"
         elif entry["sha256"] != "free" and entry["path"] in paths and sha256(head, entry["path"]) == entry["sha256"]:
             yield f"entry {number} of {LIST} was used. Delete it"
 
