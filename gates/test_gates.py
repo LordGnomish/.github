@@ -121,7 +121,7 @@ class Case(unittest.TestCase):
         GitHub.answers = {COMPARE: {"status": "ahead"}, RULES: rules(*OURS, "tests")}
 
     def numbers(self, place, *names):
-        words = ["git", "rev-parse", *names]
+        words = ["git", "--no-replace-objects", "rev-parse", *names]
         return subprocess.run(words, cwd=place, env=ENVIRONMENT, capture_output=True, text=True, check=True).stdout.split()
 
     def variables(self, place, change, private, number):
@@ -142,7 +142,8 @@ class Case(unittest.TestCase):
     def expect(self, reasons, change=None, main=(), private=False, before=None, event=None, newest=None, git=None, says=None, **more):
         """Main, or a pull request with this change, is red for exactly these reasons, in this order.
 
-        `event` changes the event, `newest` is what GitHub calls the newest main, `git` is one more command in the folder."""
+        `event` changes the event, `newest` is what GitHub calls the newest main, `git` is one more command in the folder.
+        In a reason, PARENT is the first parent of what lies here."""
         main = dict(main)
         event_private = GitHub.answers.get(EXAMPLE, {}).get("private") if private is None else private
         machine = UBUNTU
@@ -167,7 +168,7 @@ class Case(unittest.TestCase):
             with (mock.patch.object(GitHub, "answers", known | GitHub.answers), mock.patch.dict(os.environ, variables, clear=True),
                     contextlib.chdir(place), contextlib.redirect_stdout(said)):
                 red = gates.main()
-        self.compare(reasons, red, said.getvalue())
+        self.compare([reason.replace("PARENT", (*parents, "")[1]) for reason in reasons], red, said.getvalue())
         first = f"Looked at: commit {here}, tree {parents[0]}, parents {' and '.join(parents[1:]) or 'none'}\n"
         self.assertEqual(said.getvalue()[:len(first)], first)
         self.assertEqual("main has moved" in said.getvalue(), says is not None)
@@ -476,6 +477,9 @@ class TheAnswers(Case):
             answer[1]["parameters"]["strict_required_status_checks_policy"] = value
             GitHub.answers[RULES] = answer
             self.expect(["let in a branch without the newest main"], {})
+        GitHub.answers[RULES] = answer + rules()  # one that asks for it, but for no job
+        self.expect(["let in a branch without the newest main"], {})
+        GitHub.answers[RULES] = answer
         del answer[1]["parameters"]["strict_required_status_checks_policy"]
         self.expect(["let in a branch without the newest main"], {})
         for more in rules("tests"), [{"type": "deletion"}] * 100:  # one rule that asks for it is enough, also on another page, because it holds for all
@@ -547,12 +551,12 @@ class TheRun(Case):
         for parents in (), ("HEAD^1",), ("HEAD^1", "HEAD^2", "HEAD"):
             self.expect(["do not say which pull request this is: ValueError"], {"tests.py": "new\n"}, git=out_of(*parents))
         self.expect(["the event is about another pull request, another head or another base"], {}, git=out_of("HEAD^2", "HEAD^1"))
-        self.expect(["and that is not main"], {}, git=out_of("HEAD", "HEAD^2"))
+        self.expect(["it is put together with PARENT, and main is at"], {}, git=out_of("HEAD", "HEAD^2"))
 
     def test_a_pull_request_that_was_turned_to_main(self):
         """GitHub goes on showing it put together with the branch where it was before. In there nobody protects tests.py."""
         change, before = {"tests.py": "new\n"}, {gates.LIST: 'files = ["scanner.toml"]\n'}
-        self.expect(["and that is not main. Bring the newest main into the branch"], change, before=before)
+        self.expect(["it is put together with PARENT, and main is at"], change, before=before)
         self.expect([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], change)
 
     def test_main_has_moved(self):
@@ -560,10 +564,18 @@ class TheRun(Case):
             return event | {"pull_request": event["pull_request"] | {"base": {"ref": "main", "sha": OTHER}}}
         self.expect([], {}, event=older)  # after a push the event still has the old main, and what lies here has the newest one
         self.expect([], {}, newest=OTHER, says=f"main has moved since, to {OTHER}. That has to come into the branch before this can go in\n")
-        self.expect(["and that is not main"], {}, event=older, newest="e" * 40)
+        self.expect([f"it is put together with PARENT, and main is at {'e' * 40}. Push a commit that has the newest main in it"], {}, event=older, newest="e" * 40)
+
+    def test_github_names_no_newest_main(self):
+        for answer in 404, {"object": {"sha": None}}, {"object": {"sha": OTHER[:12]}}, {"object": {"sha": f"{OTHER}\n::error::x"}}, {"object": []}:
+            GitHub.answers[f"{EXAMPLE}/{NEWEST}"] = answer
+            self.expect([f"GitHub gives no whole answer to {EXAMPLE}/{NEWEST}"], {})
 
     def test_what_git_replace_has_put_there_does_not_count(self):
-        self.expect([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], {"tests.py": "new\n"}, git=["replace", "HEAD^{tree}", "HEAD^1^{tree}"])
+        change = {"tests.py": "new\n"}
+        self.expect([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], change, git=["replace", "HEAD^{tree}", "HEAD^1^{tree}"])
+        with_main = "x=!git replace HEAD $(git commit-tree 'HEAD^{tree}' -m x -p HEAD^1^ -p HEAD^2)"  # the same commit, as if it came out of main
+        self.expect(["it is put together with PARENT, and main is at"], change, before={"README.md": "x\n"}, git=["-c", f"alias.{with_main}", "x"])
 
     def test_another_yq_does_not_start(self):
         gates.yq.cache_clear()

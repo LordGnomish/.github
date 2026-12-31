@@ -20,7 +20,8 @@ tests = [
     "test_size.TheList.test_the_example_in_the_docstring", "test_size.ABadList.test_a_star", "test_size.ABadList.test_without_a_reason",
     "test_size.ABadList.test_a_field_that_nobody_knows", "test_size.ABadList.test_a_path_that_leads_out", "test_size.ABadList.test_a_limit_for_all_above_600",
     "test_size.ABadList.test_something_that_is_no_number_or_no_entry", "test_size.TheHistory.test_the_action_in_github",
-    "test_size.TheHistory.test_something_else_than_a_pull_request", "test_size.TheHistory.test_a_history_that_was_cut_off",
+    "test_size.TheHistory.test_something_else_than_a_pull_request", "test_size.TheHistory.test_a_pull_request_that_is_in_already",
+    "test_size.TheHistory.test_a_history_that_was_cut_off",
     "test_size.TheHistory.test_base_that_is_no_ancestor_of_head",
 ]
 
@@ -130,7 +131,7 @@ tests = [
     "test_gates.TheJobs.test_a_step_if_that_cannot_keep_it_away", "test_gates.TheJobs.test_a_step_if_that_can_keep_it_away",
     "test_gates.TheJobs.test_a_step_if_in_a_job_that_nobody_asks_for", "test_gates.TheRun.test_the_commit_that_lies_here_is_the_one_of_the_event",
     "test_gates.TheRun.test_the_event_is_about_this_pull_request",
-    "test_gates.TheRun.test_main_itself_has_a_push_and_the_run_of_every_day", "test_gates.TheRun.test_main_has_moved",
+    "test_gates.TheRun.test_main_itself_has_a_push_and_the_run_of_every_day", "test_gates.TheRun.test_main_has_moved", "test_gates.TheRun.test_github_names_no_newest_main",
     "test_gates.TheRun.test_what_lies_here_is_put_together_out_of_main_and_the_head", "test_gates.TheRun.test_a_pull_request_that_was_turned_to_main",
     "test_gates.TheRun.test_what_git_replace_has_put_there_does_not_count", "test_gates.TheAnswers.test_main_has_to_ask_for_its_newest_commit",
 ]
