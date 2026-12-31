@@ -1,11 +1,18 @@
 """Which tests stand in one file, and what can skip each of them? It only looks at the text. Nothing of the file is started.
 
-It finds a function with an attribute such as #[test] in Rust. Everything that can skip a test is a mark of it, and what counts is its
-text: #[ignore], and #[cfg(unix)] of the test or of a mod around it. It does not find a test whose name is put together by a macro.
+It finds a method of a class in Python, and a function in a file of pytest, and a function with an attribute such as #[test] in Rust.
+Everything that can skip a test is a mark of it, and what counts is its text: @unittest.skip('why'), pytest.skip('why'), #[ignore],
+#[cfg(unix)] of the test or of a mod around it.
+
+It does not find a test that a macro makes, and one whose name is put together while it runs. It does not see a skip in another function
+that a test calls. When a skip stands behind an if, the skip is the mark, and the text of the if does not count.
 """
+import ast
 import re
 
-LANGUAGES = {".rs": "Rust"}
+LANGUAGES = {".py": "Python", ".rs": "Rust"}
+FUNCTIONS = ast.FunctionDef, ast.AsyncFunctionDef
+MARKS = {"skip", "skipIf", "skipUnless", "expectedFailure", "skipif", "xfail"}  # the last two are those of pytest
 
 # Every comment and every text of a language. A comment that can have another one inside is only found by its beginning.
 HIDDEN = {
@@ -28,7 +35,7 @@ CONDITION = re.compile(r"cfg\s*\((?!\s*test\s*\))")
 
 
 def language_of(path):
-    """The language of a file, by the end of its name: "Rust" or None."""
+    """The language of a file, by the end of its name: "Python", "Rust" or None."""
     _, point, end = path.rpartition(".")
     return LANGUAGES.get(point + end)
 
@@ -39,10 +46,57 @@ def tests_in(path, content):
     The same name can stand there twice. A file that cannot be read is a ValueError.
     """
     language = language_of(path)
+    if language == "Python":
+        return python(path, content)
     text = content.decode()
     code = blanked(text, language)
     found, pieces = {"Rust": rust}[language](code, pairs_in(code), text)
     return [(name, frozenset(marks).union(mark for begin, end, mark in pieces if begin < place < end)) for name, place, marks in found]
+
+
+def last_word(node):
+    """The word skip for unittest.skip, and also for unittest.skip("why")."""
+    node = node.func if isinstance(node, ast.Call) else node
+    return getattr(node, "attr", getattr(node, "id", ""))
+
+
+def marks_before(nodes, known):
+    """The text of each of these decorators that is a mark. One that has got a name at the top of the file counts as what stands there."""
+    found = [known.get(getattr(node, "id", None), node) for node in nodes]
+    return {f"@{ast.unparse(node)}" for node in found if last_word(node) in MARKS}
+
+
+def marks_inside(nodes, outside=False):
+    """The text of each skipTest, SkipTest, pytest.skip and the like in them. With outside it does not look into a class or a function."""
+    found, waiting = set(), list(nodes)
+    while waiting:
+        node = waiting.pop()
+        of_pytest = last_word(getattr(getattr(node, "func", node), "value", None)) == "pytest"
+        if last_word(node) in ("skipTest", "SkipTest") or of_pytest and last_word(node) in ("skip", "xfail", "importorskip"):
+            found.add(ast.unparse(node))
+        elif not outside or not isinstance(node, (ast.ClassDef, ast.Lambda, *FUNCTIONS)):
+            waiting += ast.iter_child_nodes(node)
+    return found
+
+
+def python(path, content):
+    try:
+        tree = ast.parse(content, path)
+    except SyntaxError as error:
+        raise ValueError(str(error)) from error
+    known = {one.targets[0].id: one.value for one in tree.body if isinstance(one, ast.Assign) and isinstance(one.targets[0], ast.Name)}
+    of_all = known.get("pytestmark")
+    whole = marks_before(getattr(of_all, "elts", [of_all]), known) | marks_inside(tree.body, outside=True)
+    whole |= marks_inside(one for one in tree.body if getattr(one, "name", "") == "setUpModule")
+    found = []
+    for group in tree.body:
+        if isinstance(group, ast.ClassDef) and group.bases:
+            methods = [one for one in group.body if isinstance(one, FUNCTIONS)]
+            marks = marks_before(group.decorator_list, known) | marks_inside(one for one in methods if one.name in ("setUp", "setUpClass"))
+            found += [(f"{group.name}.{one.name}", one, whole | marks) for one in methods if one.name.startswith("test")]
+        elif isinstance(group, FUNCTIONS) and group.name.startswith("test_") and re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", path):
+            found.append((group.name, group, whole))
+    return [(name, frozenset(marks | marks_before(one.decorator_list, known) | marks_inside([one]))) for name, one, marks in found]
 
 
 def blanked(text, language):
