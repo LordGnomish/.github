@@ -1,0 +1,85 @@
+# A trial that never goes into main: which names does GitHub give to the jobs of a matrix?
+name: Names of jobs
+on:
+  pull_request:
+permissions: {}
+jobs:
+  values:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        v: [1, 1.5, 3.10, 1e3, 0x1F, 0o17, 1.0, -0.5, 12345678901234567890, true, false, null, ~, "", " ", "a, b", "3.10", yes, 2026-12-31, "ü", "a/b", "(x)"]
+    steps: [{run: "true"}]
+  two-keys:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        b: [x, y]
+        a: [1, 2]
+        exclude: [{a: 2, b: y}]
+    steps: [{run: "true"}]
+  includes:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        arch: [arm64, amd64]
+        include:
+          - {arch: arm64, extra: one}
+          - {arch: riscv64}
+          - {all: everywhere}
+          - {arch: s390x, other: "2", extra: three}
+    steps: [{run: "true"}]
+  only-include:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - {arch: arm64, runner: r1}
+          - {arch: amd64}
+          - {runner: r1, arch: arm64}
+    steps: [{run: "true"}]
+  things:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        thing: [{one: 1, two: {three: 3}}, [a, b], {}, []]
+    steps: [{run: "true"}]
+  named:
+    name: named ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        arch: [arm64]
+        more: [1, 2]
+    steps: [{run: "true"}]
+  missing:
+    name: missing (${{ matrix.other }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include: [{arch: arm64, other: here}, {arch: amd64}]
+    steps: [{run: "true"}]
+  expression:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        v: ["${{ github.event_name }}", "${{ github.event_name }}", plain]
+    steps: [{run: "true"}]
+  whole:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix: ${{ fromJSON('{"a":["x","x"],"b":[1.50]}') }}
+    steps: [{run: "true"}]
+  same:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        v: [x, x]
+    steps: [{run: "true"}]
+  written:
+    name: "written ${{ matrix.v }} ${{ matrix.V }} ${{ matrix['v'] }} ${{ format('{0}', matrix.v) }}"
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        v: [1.0, true, null]
+    steps: [{run: "true"}]
