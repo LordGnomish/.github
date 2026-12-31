@@ -5,16 +5,22 @@ on:
 permissions:
   contents: read
 jobs:
-  facts:
-    name: C, ${{ matrix.case }}
+  programs:
+    name: C, each program in ${{ matrix.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        case: [mains, gaps]
+        repository: [evcc-blood, cave-smart-home-blood]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 -B trial/c_facts2.py ${{ matrix.case }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: LordGnomish/${{ matrix.repository }}
+          path: copy
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -B trial/c_facts3.py
