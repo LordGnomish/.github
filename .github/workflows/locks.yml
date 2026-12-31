@@ -1,0 +1,62 @@
+# A trial for C16-8. It never goes into main: what would the shared checks say in each repository, and how does its lock look?
+name: Locks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    name: Lock of ${{ matrix.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        repository: [cave-ai, cave-ios, cave-portal, evcc-rattle, evcc-blood, homelab-mcp-rattle, homelab-mcp-blood, cave-smart-home-blood, cave-smart-home, cave-home, cave-runtime]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: 3ef42ec8d73e2fd5fe24d9a138b5a3e3159223bd
+      TOOL: https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-amd64
+      SUM: 94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: shared
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: LordGnomish/${{ matrix.repository }}
+          ref: main
+          fetch-depth: 0
+          path: repo
+      - name: Make the lock
+        working-directory: repo
+        run: |
+          sed -e "s/@COMMIT/@$COMMIT/" -e "s/MACHINE/ubuntu-24.04/" ../shared/gates/caller.yml > .github/workflows/gates.yml
+          curl -sSfL -o "$RUNNER_TEMP/actions-lock" "$TOOL"
+          echo "$SUM  $RUNNER_TEMP/actions-lock" | sha256sum --check
+          chmod 700 "$RUNNER_TEMP/actions-lock"
+          git log -1 --format='main of the repository: %H'
+          "$RUNNER_TEMP/actions-lock" || echo "actions-lock ended with $?"
+          git diff --stat
+          echo "=====BEGIN $(basename "$PWD")"
+          gzip -9nc .github/workflows/actions.lock | base64 -w 160
+          echo "=====END"
+          git diff -- .github/workflows ':!.github/workflows/actions.lock' | head -150
+      - name: What the checks would say
+        if: always()
+        working-directory: repo
+        run: |
+          git config user.name trial
+          git config user.email trial@example.com
+          git add -A
+          git commit -q -m trial
+          export GITHUB_REF=refs/heads/main GITHUB_EVENT_NAME=push
+          for check in workflows/workflows.py known-holes/known_holes.py; do
+            echo "=== $check"
+            python3 -I "../shared/$check" || echo "=== RED"
+          done
