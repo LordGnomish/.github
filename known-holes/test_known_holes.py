@@ -487,7 +487,7 @@ class Holes(Repository):
     def test_open_requirements(self):
         web, words = "https://example.com", ("-r ", "-c ", "--requirement=", "--constraint ")
         lines = ["fine", "fine>=1", "fine==1.*", "fine==1,<2", f"-e git+{web}", f"--editable=git+{web}", f"fine @ {web}", *(f"{word}any.txt" for word in words)]
-        lines += ["--no-require-hashes", "--no-r", "--pre -r any.txt", '--pre "-r" any.txt', "--pre \\-r any.txt", "--requirem any.txt"]
+        lines += ["--no-require-hashes", "--no-r", "--requirem any.txt", "--pre -rany.txt", '--pre "-rany.txt"', "--pre \\-rany.txt"]
         lines += [f"--edit git+{web}", f"-i {web} -r any.txt", "-e ../other", "-e .\\./other", '-e ."."/other']
         lines += ["--pre ${MORE}", "fine==1 ; ${MORE}", "-e ./${MORE}", ".[${MORE}]", "--pre --hash=${MORE}"]
         self.expect([f"requirements.txt leaves open what comes with this line: {line}" for line in lines], {"requirements.txt": "# why\r" + "\n".join(lines)})
