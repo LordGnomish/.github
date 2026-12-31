@@ -49,8 +49,11 @@ def is_in_already():
     """Somebody changes the text of a pull request that is in already. GitHub shows main then, and not the pull request."""
     if (os.environ.get("GITHUB_EVENT_NAME"), os.environ.get("GITHUB_REF")) != ("pull_request", "refs/heads/main"):
         return False
-    with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
-        return json.load(event)["pull_request"]["merged"] is True
+    try:
+        with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
+            return json.load(event)["pull_request"]["merged"] is True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def arguments():

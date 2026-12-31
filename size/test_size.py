@@ -343,8 +343,12 @@ class TheHistory(Repository):
             event = Path(folder, "event.json")
             github = {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event)}
             for merged in False, None, "true", True:
-                event.write_text(json.dumps({"pull_request": {"merged": merged}}))
+                event.write_text(json.dumps({"pull_request": {"merged": merged, "state": "closed"}}))
                 self.assertEqual(self.run_size(**github), (0, nothing) if merged is True else (1, self.ONLY_THERE))
+            for text in "", "{", "[]", "{}", json.dumps({"pull_request": {}}):  # an event that does not say it is as red as one that says no
+                Path(folder, "odd.json").write_text(text)
+                self.assertEqual(self.run_size(**github | {"GITHUB_EVENT_PATH": f"{folder}/odd.json"}), (1, self.ONLY_THERE))
+            self.assertEqual(self.run_size(**github | {"GITHUB_EVENT_PATH": f"{folder}/not there"}), (1, self.ONLY_THERE))
             for other in {"GITHUB_EVENT_NAME": "push"}, {"GITHUB_EVENT_NAME": "pull_request_target"}, {"GITHUB_REF": "refs/heads/other"}:
                 self.assertEqual(self.run_size(**github | other), (1, self.ONLY_THERE))
 

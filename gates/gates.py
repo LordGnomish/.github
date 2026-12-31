@@ -41,14 +41,15 @@
 
 5. What lies here is not what the event is about. Before anything else it says which commit, which tree and which parents it
    has looked at. The commit has to be the one of the event. For a pull request the number, the head and the name of the
-   base have to be the ones of the event too, and the commit has to be put together out of main and this head. Main is the
-   commit that the event names or the newest one that GitHub names, because after a push the event can still have the old
-   one. When a pull request is turned to main, GitHub can go on showing it put together with the branch where it was before,
-   and then nothing here has looked at main. This is red until somebody pushes a commit that has the newest main in it,
-   because then GitHub puts it together anew. For main itself the event has to be a push, the run of every day, or a change
-   of the text of a pull request that is in already. When one of these is not right, nothing else is looked at.
-   When main has moved since, it says so. That is not red, because the rules of main have to ask that its newest commit is
-   in the branch before it can go in. When they ask for jobs and not for that, this is red.
+   base have to be the ones of the event too, and the commit has to be put together out of the newest main and this head.
+   GitHub is asked for the newest main. What the event says about it does not count, because after a push that can still be
+   the old one. When a pull request is turned to main, GitHub can go on showing it put together with the branch where it was
+   before, and then nothing here has looked at main. When main has moved since, nothing here has looked at the newest one.
+   Both are red until somebody pushes a commit that has the newest main in it, because then GitHub puts it together anew.
+   For main itself the event has to be a push, the run of every day, or a change of the text of a pull request that is in
+   already. When one of these is not right, nothing else is looked at.
+   Main can move after this has run, too. So the rules of main have to ask that its newest commit is in the branch before it
+   can go in. When they ask for jobs and not for that, this is red.
 
 caller.yml is only for pull requests into main. A part that goes into another branch first has no result of these jobs
 there, so none can count too early. When somebody turns it to main, GitHub starts the workflow, because caller.yml has the
@@ -448,16 +449,13 @@ def what_lies_here(ref, into):
         pull = event["pull_request"]
         named = kind, f"refs/pull/{event['number']}/merge", pull["base"]["ref"], full(pull["head"]["sha"])
         base, head = parents
-        before = full(pull["base"]["sha"])
     except (OSError, ValueError, KeyError, TypeError) as error:  # only the kind of error, because its text can have the whole event in it
         raise Bad(f"the event and the parents do not say which pull request this is: {type(error).__name__}") from error
     if named != ("pull_request", ref, "main", head):
         raise Bad(f"the event is about another pull request, another head or another base: {named}")
     newest, _ = ask(f"/repos/{os.environ['GITHUB_REPOSITORY']}/git/ref/heads/main", lambda answer: full(answer["object"]["sha"]))
-    if base not in (before, newest):
-        raise Bad(f"it is put together with {base}, and main is at {newest}. Push a commit that has the newest main in it, then GitHub puts it together anew")
     if base != newest:
-        print(f"main has moved since, to {newest}. That has to come into the branch before this can go in")
+        raise Bad(f"it is put together with {base}, and main is at {newest}. Push a commit that has the newest main in it, then GitHub puts it together anew")
 
 
 def main():
