@@ -19,14 +19,17 @@ NOT_OUR_TAG = [{"ref": "refs/tags/other"}, ["no tag"]]
 
 def wrong_releases():
     """Each word of it once as another one, one file more, one file fewer, and something that is no release at all."""
-    words = [{"id": 99}, {"id": True}, {"tag_name": "build-x"}, {"target_commitish": "b" * 40}, {"without": "assets"}]
+    words = [{"id": 99}, {"id": True}, {"id": 1.0}, {"tag_name": "build-x"}, {"target_commitish": "b" * 40}]
     words += [{"name": "other"}, {"name": None}, {"without": "name"}]
     words += [{"body": "other"}, {"body": None}, {"without": "body"}]
     words += [{"draft": True}, {"draft": None}, {"draft": 0}]
     words += [{"prerelease": False}, {"prerelease": None}, {"prerelease": 1}]
     fields = [("name", "b.txt"), ("size", 4), ("state", "new"), ("digest", "sha256:" + "0" * 64), ("digest", None)]
+    fields += [("size", True), ("size", 1.0), ("id", True), ("id", 1.0), ("id", 0), ("id", -1), ("id", None)]
+    fields += [("id", 2), ("name", "bom.json")]  # what the second file has
     words += [{"assets": [{field: value}]} for field, value in fields]
-    return words + [{"assets": "more"}, {"assets": "fewer"}, {"rows": None}, {"rows": [{}]}, ["no release"]]
+    words += [{"assets": "more"}, {"assets": "twice"}, {"assets": "fewer"}]
+    return words + [{"without": "assets"}, {"rows": [None] * 3}, ["no release"]]
 
 
 def large(path):
@@ -92,9 +95,14 @@ class LastLook(Played):
 
     def test_release_public_before_the_run_without_a_number(self):
         self.make_public()
-        self.state["release_pages"] = [[{"id": None, "tag_name": self.tag, "draft": False}]]
-        self.state["final_over"] = {"id": None}
-        self.assert_nothing_changes(None, FOUR[:2], "the command could not be finished")
+        public = self.state
+        for number in (None, "1", True, 1.0, 0, -1):
+            for draft in (False, True):
+                with self.subTest(number=number, draft=draft):
+                    self.log_path.unlink(missing_ok=True)
+                    listed = [[{"id": number, "tag_name": self.tag, "draft": draft}]]
+                    self.state = public | {"release_pages": listed, "final_over": {"id": number}}
+                    self.assert_nothing_changes(None, FOUR[:2], "the command could not be finished")
 
     def test_tag_at_the_beginning(self):
         for over in OUR_TAG_WRONG:
@@ -133,6 +141,8 @@ class LastLook(Played):
             ("no, and it is still public", {}, {back: {"fail": True}}, STILL_PUBLIC, False),
             ("no answer to the last question", {}, {look: {"fail": True}}, NOBODY_KNOWS, True),
             ("another number", {"draft_over_last": {"id": 999}}, {}, NOBODY_KNOWS, True),
+            ("true in place of the number 1", {"draft_over_last": {"id": True}}, {}, NOBODY_KNOWS, True),
+            ("1.0 in place of the number 1", {"draft_over_last": {"id": 1.0}}, {}, NOBODY_KNOWS, True),
             ("another number that is public", {"draft_over_last": {"id": 999, "draft": False}}, {}, NOBODY_KNOWS, True),
             ("neither of both", {"draft_over_last": {"draft": None}}, {}, NOBODY_KNOWS, True),
             ("a word in place of true", {"draft_over_last": {"draft": "true"}}, {}, NOBODY_KNOWS, True),
@@ -172,6 +182,7 @@ class LastLook(Played):
                 self.assertEqual(str(caught.exception), "the input is not right")
 
     def test_a_file_is_opened_once(self):
+        (self.folder / "a.txt").write_bytes(b"alpha")
         other = self.root / "other"
         other.write_bytes(b"omega")
         self.assertEqual(self.read_while(other.replace), b"alpha")

@@ -225,8 +225,9 @@ class PublishTests(Played):
 
     def test_upload_answer_wrong_name_or_size(self):
         up = self.expected_kinds().index("upload") + 1
-        for field, val in [("upload_name", "wrong.txt"), ("upload_size", 999)]:
-            with self.subTest(field=field):
+        cases = [("upload_name", "wrong.txt"), ("upload_size", 999), ("upload_size", True), ("upload_size", 1.0)]
+        for field, val in cases:
+            with self.subTest(field=field, val=val):
                 self.reset()
                 r = self.call(actions={str(up): {field: val}})
                 self.assertEqual(r.returncode, 1)
@@ -234,20 +235,17 @@ class PublishTests(Played):
                 self.assert_no_bad_public()
 
     def test_id_not_a_number(self):
-        cd = self.expected_kinds().index("create_draft") + 1
-        up = self.expected_kinds().index("upload") + 1
-        cases = [
-            ("draft_text", {str(cd): {"draft_id": "x"}}),
-            ("draft_true", {str(cd): {"draft_id": True}}),
-            ("asset_text", {str(up): {"upload_id": "x"}}),
-            ("asset_true", {str(up): {"upload_id": True}}),
-        ]
-        for name, actions in cases:
-            with self.subTest(case=name):
-                self.reset()
-                r = self.call(actions=actions)
-                self.assertEqual(r.returncode, 1)
-                self.assert_no_bad_public()
+        kinds = self.expected_kinds()
+        for kind, field in (("create_draft", "draft_id"), ("upload", "upload_id")):
+            asked = kinds[:kinds.index(kind) + 1]
+            for val in ("x", None, True, 1.0, 0, -1):
+                with self.subTest(field=field, val=val):
+                    self.reset()
+                    r = self.call(actions={str(len(asked)): {field: val}})
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(r.stderr, "the command could not be finished\n")
+                    self.assertEqual(self.kinds(), asked)
+                    self.assert_no_bad_public()
 
     def test_draft_wrong_before_public(self):
         cases = [

@@ -105,6 +105,8 @@ def over_ans(ans, over):
     rows = over.pop("rows", ans["assets"])
     if want == "more":
         rows = rows + [{"id": 999, "name": "x.bin", "size": 1, "state": "uploaded", "digest": "sha256:x"}]
+    elif want == "twice":
+        rows = rows + [dict(rows[0], id=999)]
     elif want == "fewer":
         rows = rows[:-1]
     elif want:
@@ -240,8 +242,8 @@ elif args[0] == "api":
                 if s.get("swap"):
                     for a in rel.get("assets", []):
                         if a["name"] == s["swap"]:
-                            a["content"] = base64.b64encode(b"other").decode("ascii")
-                            a["size"] = len(b"other")
+                            other = bytes(byte ^ 1 for byte in base64.b64decode(a["content"]))  # as many bytes
+                            a["content"] = base64.b64encode(other).decode("ascii")
                 payload = json.dumps(over_ans(release_ans(rel), s.get("patch_over", {})))
     elif rest[0].startswith("repos/") and "/releases/tags/" in rest[0]:
         tag = rest[0].rsplit("/", 1)[1]
@@ -312,7 +314,8 @@ class Played(unittest.TestCase):
         self.sha = "a" * 40
         self.tag = "build-" + self.sha
         self.repo = "owner/name"
-        self.files = {"a.txt": b"alpha", "bom.json": b'{"a":2,"b":1}', "main.bin": b"\x1f\x8b\x00\xffmain"}
+        # The first file has one byte and gets the number 1, because for Python True is the same as 1.
+        self.files = {"a.txt": b"a", "bom.json": b'{"a":2,"b":1}', "main.bin": b"\x1f\x8b\x00\xffmain"}
         self.main = "main.bin"
         self.list = "bom.json"
         for name, data in self.files.items():
