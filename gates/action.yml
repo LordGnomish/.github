@@ -1,0 +1,15 @@
+name: Gates
+description: Red if a repository does not call all shared checks, or if GitHub does not wait for them. gates.py says what it looks at.
+
+# The job needs "contents: read", and GITHUB_TOKEN in its env, because GitHub shows a private repository only with a token.
+runs:
+  using: composite
+  steps:
+    - name: The merge of the pull request into its base, and its parents
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 2
+    - name: Look at gates.yml, at the rules of main, and at the protected files
+      run: python3 -I "$GITHUB_ACTION_PATH/gates.py"
+      shell: bash

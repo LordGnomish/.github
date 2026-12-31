@@ -1,5 +1,6 @@
 """Is size.py red when it should be, and only then? Every test makes a real repository, and HEAD is its last commit."""
 
+import json
 import os
 import re
 import subprocess
@@ -329,10 +330,27 @@ class TheHistory(Repository):
         github = {"GITHUB_ACTION_PATH": str(HERE), "GITHUB_REF": "refs/pull/7/merge", "PYTHONPATH": "."}
         self.expect(650, limit=649, red=True, words=(), command=command, **github)
 
+    ONLY_THERE = "Without BASE and HEAD this works only in GitHub, and only for the event pull_request.\n"
+
     def test_something_else_than_a_pull_request(self):
         for ref in ("refs/heads/main", "refs/heads/refs/pull/7/merge", ""):
-            code, said = self.run_size(GITHUB_REF=ref)
-            self.assertEqual((code, said), (1, "Without BASE and HEAD this works only in GitHub, and only for the event pull_request.\n"))
+            self.assertEqual(self.run_size(GITHUB_REF=ref), (1, self.ONLY_THERE))
+
+    def test_a_pull_request_that_is_in_already(self):
+        """Somebody changes its text. GitHub starts this once more then, and shows main."""
+        nothing = "This pull request is in already, so there is nothing to count.\n"
+        with tempfile.TemporaryDirectory() as folder:
+            event = Path(folder, "event.json")
+            github = {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event)}
+            for merged in False, None, "true", True:
+                event.write_text(json.dumps({"pull_request": {"merged": merged, "state": "closed"}}))
+                self.assertEqual(self.run_size(**github), (0, nothing) if merged is True else (1, self.ONLY_THERE))
+            for text in "", "{", "[]", "{}", json.dumps({"pull_request": {}}):  # an event that does not say it is as red as one that says no
+                Path(folder, "odd.json").write_text(text)
+                self.assertEqual(self.run_size(**github | {"GITHUB_EVENT_PATH": f"{folder}/odd.json"}), (1, self.ONLY_THERE))
+            self.assertEqual(self.run_size(**github | {"GITHUB_EVENT_PATH": f"{folder}/not there"}), (1, self.ONLY_THERE))
+            for other in {"GITHUB_EVENT_NAME": "push"}, {"GITHUB_EVENT_NAME": "pull_request_target"}, {"GITHUB_REF": "refs/heads/other"}:
+                self.assertEqual(self.run_size(**github | other), (1, self.ONLY_THERE))
 
     def test_a_history_that_was_cut_off(self):
         self.in_github(depth=1)

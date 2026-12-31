@@ -20,7 +20,8 @@ tests = [
     "test_size.TheList.test_the_example_in_the_docstring", "test_size.ABadList.test_a_star", "test_size.ABadList.test_without_a_reason",
     "test_size.ABadList.test_a_field_that_nobody_knows", "test_size.ABadList.test_a_path_that_leads_out", "test_size.ABadList.test_a_limit_for_all_above_600",
     "test_size.ABadList.test_something_that_is_no_number_or_no_entry", "test_size.TheHistory.test_the_action_in_github",
-    "test_size.TheHistory.test_something_else_than_a_pull_request", "test_size.TheHistory.test_a_history_that_was_cut_off",
+    "test_size.TheHistory.test_something_else_than_a_pull_request", "test_size.TheHistory.test_a_pull_request_that_is_in_already",
+    "test_size.TheHistory.test_a_history_that_was_cut_off",
     "test_size.TheHistory.test_base_that_is_no_ancestor_of_head",
 ]
 
@@ -46,7 +47,7 @@ tests = [
 ]
 
 [checks.workflows]
-files = ["action.yml", "test_workflows.py", "workflows.py"]
+files = ["action.yml", "test_names.py", "test_workflows.py", "workflows.py"]
 tests = [
     "test_workflows.TheCheck.test_github_is_asked_and_a_lock_that_fits_is_green", "test_workflows.TheCheck.test_github_is_asked_and_the_commit_of_another_version_is_red",
     "test_workflows.TheCheck.test_when_github_does_not_answer_it_says_so", "test_workflows.TheCheck.test_only_a_plain_yes_is_a_yes",
@@ -72,6 +73,27 @@ tests = [
     "test_workflows.TheCheck.test_an_expired_exception_is_red", "test_workflows.TheCheck.test_a_stale_exception_is_red",
     "test_workflows.TheCheck.test_a_first_exception_can_be_added_for_a_finding_of_the_base",
     "test_workflows.TheCheck.test_an_exception_that_the_base_does_not_have_excuses_nothing", "test_workflows.TheCheck.test_one_exception_cannot_excuse_a_second_occurrence",
+    "test_workflows.TheCheck.test_runner_values_from_include", "test_workflows.TheCheck.test_every_pair_of_names_that_can_be_the_same_is_one_finding",
+    "test_workflows.TheCheck.test_which_names_can_be_the_same", "test_workflows.TheCheck.test_an_old_exception_does_not_cover_a_third_check_with_the_same_name",
+    "test_names.Names.test_github_table", "test_names.Names.test_value_table", "test_names.Names.test_include_exclude", "test_names.Names.test_none",
+    "test_names.Names.test_no_matrix", "test_names.Names.test_any", "test_names.Names.test_matrix_values", "test_names.Names.test_same_name",
+    "test_names.Names.test_what_nobody_knows_can_be_everything", "test_names.Names.test_blanks_beside_an_empty_value",
+    "test_names.Names.test_a_name_that_is_empty_or_no_text", "test_names.Names.test_too_many_combinations",
+    "test_names.Names.test_a_partly_known_name_is_compared_with_every_other", "test_names.Names.test_large_matrices_are_compared_fast",
+    "test_names.Names.test_skipped_table", "test_names.Names.test_a_skipped_name_that_nobody_has_seen",
+    "test_names.Names.test_letters_table", "test_names.Names.test_letters_of_other_keys",
+    "test_names.Findings.test_two_jobs_one_file", "test_names.Findings.test_two_jobs_two_files", "test_names.Findings.test_three_jobs",
+    "test_names.Findings.test_moved_jobs", "test_names.Findings.test_one_matrix", "test_names.Findings.test_matrix_cannot_be_known",
+    "test_names.Findings.test_called_workflow_two_jobs", "test_names.Findings.test_called_workflow_green_with_others",
+    "test_names.Findings.test_an_old_exception_covers_nothing_new", "test_names.Findings.test_both_exact_jobs",
+    "test_names.Findings.test_the_order_in_the_file_changes_nothing",
+    "test_names.Findings.test_what_is_more_than_20_pairs_has_no_exception",
+    "test_names.Findings.test_an_exception_for_one_pair_of_a_matrix_covers_no_other",
+    "test_names.Findings.test_an_exception_for_one_pair_covers_no_other_with_the_same_words",
+    "test_names.Findings.test_an_exception_for_two_jobs_covers_no_other_pair_of_them",
+    "test_names.Findings.test_a_skipped_job_has_the_name_of_another", "test_names.Findings.test_a_job_and_the_same_job_skipped_are_no_pair",
+    "test_names.Findings.test_an_exception_for_two_jobs_covers_no_skipped_one",
+    "test_names.Findings.test_a_matrix_that_nobody_knows_has_no_exception",
 ]
 
 [checks.known-holes]
@@ -85,6 +107,25 @@ tests = [
     "test_known_holes.Holes.test_a_manifest_and_its_lock_file", "test_known_holes.Holes.test_open_requirements", "test_known_holes.Holes.test_what_nobody_can_look_at",
     "test_known_holes.Holes.test_a_log_that_is_not_as_it_should_be", "test_known_holes.Holes.test_a_database_that_is_not_whole", "test_known_holes.Holes.test_an_old_database",
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
+]
+
+[checks.tests-stay]
+files = ["action.yml", "read_tests.py", "test_read_tests.py", "test_tests_stay.py", "tests_stay.py"]
+tests = [
+    "test_read_tests.Languages.test_language_of", "test_read_tests.Languages.test_a_long_file", "test_read_tests.Python.test_finds_the_tests",
+    "test_read_tests.Python.test_none_of_these_is_a_test", "test_read_tests.Python.test_functions_of_pytest", "test_read_tests.Python.test_skipped_by_decorator",
+    "test_read_tests.Python.test_skipped_by_skip_test", "test_read_tests.Python.test_skipped_by_pytest", "test_read_tests.Python.test_broken_file",
+    "test_read_tests.Rust.test_finds_the_tests", "test_read_tests.Rust.test_cfg_test_is_not_a_skip", "test_read_tests.Rust.test_skipped_tests",
+    "test_read_tests.Rust.test_cfg_makes_skipped", "test_read_tests.Rust.test_not_in_comments_or_texts", "test_read_tests.JavaScript.test_the_three_texts",
+    "test_read_tests.JavaScript.test_none_of_these_is_a_test", "test_read_tests.JavaScript.test_skipped_tests", "test_read_tests.JavaScript.test_only_skips_the_others",
+    "test_read_tests.JavaScript.test_regex_and_plus", "test_read_tests.Swift.test_xctest", "test_read_tests.Swift.test_testing", "test_read_tests.Swift.test_skipped",
+    "test_read_tests.Swift.test_a_condition", "test_read_tests.Swift.test_not_in_comments_or_texts", "test_tests_stay.TheTests.test_gone",
+    "test_tests_stay.TheTests.test_nothing_is_lost", "test_tests_stay.TheTests.test_moved", "test_tests_stay.TheTests.test_skipped",
+    "test_tests_stay.TheTests.test_two_tests_with_one_name", "test_tests_stay.TheTests.test_entry_fits",
+    "test_tests_stay.TheTests.test_the_example_in_the_text_at_the_top", "test_tests_stay.TheTests.test_entry_does_not_fit", "test_tests_stay.TheTests.test_earlier_entry",
+    "test_tests_stay.TheTests.test_list_is_not_right", "test_tests_stay.TheTests.test_one_line_each", "test_tests_stay.TheTests.test_unreadable_file",
+    "test_tests_stay.TheTests.test_only_ordinary_files", "test_tests_stay.TheTests.test_git_replace_does_not_count",
+    "test_tests_stay.TheTests.test_nothing_is_left_beside_the_program", "test_tests_stay.TheTests.test_what_lies_here",
 ]
 
 [checks.documents]
@@ -111,4 +152,90 @@ tests = [
     "test_documents.ThePages.test_a_page_that_is_no_utf8_is_red", "test_documents.ThePages.test_a_repository_without_any_md_file_is_green_and_says_so",
     "test_documents.ThePages.test_the_output_names_the_file_the_line_and_what_and_stops_after_100_lines",
     "test_documents.ThePages.test_folder_takes_only_the_md_files_that_git_knows_there", "test_documents.TheAction.test_the_action_runs_the_script_and_nothing_else",
+]
+
+[checks.gates]
+files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
+tests = [
+    "test_gates.TheFile.test_a_good_pull_request_and_a_good_main", "test_gates.TheFile.test_gates_yml_with_one_line_less", "test_gates.TheFile.test_gates_yml_with_one_line_more",
+    "test_gates.TheFile.test_gates_yml_in_another_order", "test_gates.TheFile.test_gates_yml_with_other_bytes_that_look_the_same", "test_gates.TheFile.test_gates_yml_is_gone",
+    "test_gates.TheFile.test_gates_yml_has_to_be_an_ordinary_file", "test_gates.TheFile.test_another_commit_in_one_of_its_places",
+    "test_gates.TheFile.test_another_commit_than_the_one_that_gates_was_called_with", "test_gates.TheFile.test_a_commit_that_main_of_the_shared_repository_does_not_have",
+    "test_gates.TheFile.test_a_branch_or_a_tag_in_place_of_the_commit", "test_gates.TheFile.test_a_private_repository_with_ubuntu_in_one_place",
+    "test_gates.TheFile.test_a_private_repository_with_a_list_that_does_not_begin_with_self_hosted", "test_gates.TheFile.test_a_public_repository_with_a_machine_of_its_own",
+    "test_gates.TheFile.test_two_different_machines", "test_gates.TheFile.test_the_run_of_every_day_asks_whether_it_is_private",
+    "test_gates.TheJobs.test_a_job_of_gates_yml_that_github_does_not_ask_for", "test_gates.TheJobs.test_a_required_check_has_to_be_github_actions",
+    "test_gates.TheJobs.test_a_job_with_a_filter_for_paths", "test_gates.TheJobs.test_a_job_only_for_another_branch", "test_gates.TheJobs.test_a_job_only_for_a_label",
+    "test_gates.TheJobs.test_a_filter_that_lets_every_pull_request_into_main_through", "test_gates.TheJobs.test_a_job_that_is_not_for_pull_requests",
+    "test_gates.TheJobs.test_a_job_with_an_if", "test_gates.TheJobs.test_continue_on_error_never_makes_a_required_job_green",
+    "test_gates.TheJobs.test_a_job_that_waits_for_a_job_with_an_if", "test_gates.TheJobs.test_a_job_that_no_workflow_has",
+    "test_gates.TheJobs.test_a_second_job_with_the_same_name_has_to_run_too", "test_gates.TheJobs.test_two_jobs_with_one_name",
+    "test_gates.TheJobs.test_two_jobs_of_one_matrix_with_one_name", "test_gates.TheJobs.test_what_github_calls_a_job", "test_gates.TheJobs.test_a_workflow_that_cannot_be_read",
+    "test_gates.TheMachines.test_a_job_for_pull_requests_runs_on_the_machines_of_the_caller",
+    "test_gates.TheMachines.test_a_job_that_no_pull_request_can_start_may_run_somewhere_else", "test_gates.TheMachines.test_the_machines_are_those_of_the_base",
+    "test_gates.TheAnswers.test_github_answers_with_an_error", "test_gates.TheAnswers.test_github_answers_with_half_of_an_answer",
+    "test_gates.TheAnswers.test_the_next_page_counts_and_has_to_come", "test_gates.TheAnswers.test_github_answers_with_no_rule",
+    "test_gates.TheAnswers.test_a_question_without_the_token", "test_gates.TheAnswers.test_a_real_run_asks_only_github", "test_gates.TheRun.test_the_action_in_github",
+    "test_gates.TheRun.test_a_pull_request_into_another_branch_and_other_events", "test_gates.TheRun.test_another_yq_does_not_start",
+    "test_gates.TheRun.test_caller_yml_calls_every_check_and_filters_nothing", "test_gates.TwoSteps.test_a_protected_file_that_is_changed_without_an_entry",
+    "test_gates.TwoSteps.test_a_protected_file_with_an_entry_for_another_content", "test_gates.TwoSteps.test_a_protected_file_with_an_entry_that_stands_only_in_the_pull_request",
+    "test_gates.TwoSteps.test_a_protected_file_with_an_entry_that_is_over", "test_gates.TwoSteps.test_a_protected_file_that_is_deleted",
+    "test_gates.TwoSteps.test_a_protected_file_that_is_moved", "test_gates.TwoSteps.test_a_protected_file_that_is_replaced_by_a_link_or_a_folder",
+    "test_gates.TwoSteps.test_the_list_is_deleted_together_with_the_change", "test_gates.TwoSteps.test_a_path_leaves_the_list_only_with_free_in_the_base",
+    "test_gates.TwoSteps.test_a_free_entry_is_used_as_soon_as_its_path_leaves", "test_gates.TwoSteps.test_entries_that_do_not_allow_a_change_stay_allowed",
+    "test_gates.TwoSteps.test_a_protected_file_keeps_its_mode", "test_gates.TwoSteps.test_the_two_steps",
+    "test_gates.TwoSteps.test_an_entry_that_was_used_or_is_over_until_it_is_deleted", "test_gates.TwoSteps.test_an_entry_that_is_not_right",
+    "test_gates.TwoSteps.test_a_list_that_cannot_be_read_can_be_repaired", "test_gates.TwoSteps.test_a_name_in_the_list_that_would_protect_nothing",
+    "test_gates.TwoSteps.test_a_list_that_names_itself_can_still_change", "test_gates.TheSharedRepository.test_a_check_that_is_gone_from_checks_toml",
+    "test_gates.TheSharedRepository.test_one_test_that_is_gone_from_checks_toml", "test_gates.TheSharedRepository.test_checks_toml_with_more",
+    "test_gates.TheJobs.test_continue_on_error_never_makes_a_required_step_green", "test_gates.TheMachines.test_a_private_base_without_gates_yml_needs_an_entry",
+    "test_gates.TheMachines.test_an_external_workflow_call_for_pull_requests", "test_gates.TheMachines.test_self_hosted_alone_needs_another_word",
+    "test_gates.TheSharedRepository.test_an_entry_for_checks_toml_need_not_be_in_files", "test_gates.TwoSteps.test_a_first_pull_request_can_bring_the_list",
+    "test_gates.TwoSteps.test_a_path_twice_in_files_is_red", "test_gates.TwoSteps.test_an_entry_for_a_path_that_is_not_in_files",
+    "test_gates.TwoSteps.test_the_list_has_to_be_there", "test_gates.TwoSteps.test_the_list_itself_has_to_be_an_ordinary_file",
+    "test_gates.TwoSteps.test_the_same_entry_twice_is_red", "test_gates.TwoSteps.test_an_empty_list_protects_nothing",
+    "test_gates.TheJobs.test_a_step_if_that_cannot_keep_it_away", "test_gates.TheJobs.test_a_step_if_that_can_keep_it_away",
+    "test_gates.TheJobs.test_a_step_if_in_a_job_that_nobody_asks_for", "test_gates.TheRun.test_the_commit_that_lies_here_is_the_one_of_the_event",
+    "test_gates.TheRun.test_the_event_is_about_this_pull_request",
+    "test_gates.TheRun.test_main_itself_has_a_push_and_the_run_of_every_day", "test_gates.TheRun.test_only_the_newest_main_counts", "test_gates.TheRun.test_github_names_no_newest_main",
+    "test_gates.TheRun.test_what_lies_here_is_put_together_out_of_main_and_the_head", "test_gates.TheRun.test_a_pull_request_that_was_turned_to_main",
+    "test_gates.TheRun.test_what_git_replace_has_put_there_does_not_count", "test_gates.TheAnswers.test_main_has_to_ask_for_its_newest_commit",
+    "test_gates.TheChain.test_one_level", "test_gates.TheChain.test_two_levels",
+    "test_gates.TheChain.test_everything_is_asked_for", "test_gates.TheChain.test_a_matrix_with_names_that_are_missing",
+    "test_gates.TheChain.test_another_name_than_its_key", "test_gates.TheChain.test_names_that_nobody_can_know",
+    "test_gates.TheChain.test_once_for_each_pair", "test_gates.TheChain.test_a_chain_that_nobody_asks_for",
+]
+
+[checks.publish-build]
+files = ["action.yml", "played.py", "publish.py", "test_inputs.py", "test_last_look.py", "test_others.py", "test_publish.py"]
+tests = [
+    "test_inputs.Inputs.test_good_input_goes_on", "test_inputs.Inputs.test_a_name_that_is_not_right", "test_inputs.Inputs.test_a_folder_that_is_not_right",
+    "test_inputs.Inputs.test_how_many_files", "test_inputs.Inputs.test_a_list_of_packages_that_is_none",
+    "test_publish.PublishTests.test_right_run", "test_publish.PublishTests.test_stops_before_and_after_each_call", "test_publish.PublishTests.test_tag_at_other_commit",
+    "test_publish.PublishTests.test_another_release_public_already", "test_publish.PublishTests.test_public_release_at_another_commit",
+    "test_publish.PublishTests.test_tag_at_right_commit_without_release", "test_publish.PublishTests.test_draft_wrong_before_public",
+    "test_publish.PublishTests.test_draft_deleted_after_last_upload", "test_publish.PublishTests.test_final_look_wrong_digest",
+    "test_publish.PublishTests.test_lost_answer", "test_publish.PublishTests.test_input_too_big",
+    "test_publish.PublishTests.test_two_old_drafts_stay", "test_publish.PublishTests.test_somebody_else_makes_tag", "test_publish.PublishTests.test_no_signature",
+    "test_publish.PublishTests.test_other_predicate_kind_only", "test_publish.PublishTests.test_predicate_differs_in_one_value",
+    "test_publish.PublishTests.test_predicate_key_order_is_right", "test_publish.PublishTests.test_asset_comes_back_with_other_bytes",
+    "test_publish.PublishTests.test_asset_missing_at_last_look", "test_publish.PublishTests.test_longer_tag_is_not_ours",
+    "test_publish.PublishTests.test_public_release_on_second_page", "test_publish.PublishTests.test_signature_calls_have_all_words",
+    "test_publish.PublishTests.test_signature_exit1_with_good_list", "test_publish.PublishTests.test_signature_empty_list",
+    "test_publish.PublishTests.test_final_look_wrong", "test_publish.PublishTests.test_patch_body_is_exact",
+    "test_publish.PublishTests.test_upload_answer_wrong_name_or_size", "test_publish.PublishTests.test_id_not_a_number",
+    "test_publish.PublishTests.test_no_input_calls_have_empty_stdin",
+    "test_others.Others.test_signed_subject_wrong", "test_others.Others.test_bom_subject_wrong",
+    "test_others.Others.test_right_entry_comes_second", "test_others.Others.test_two_halves_are_not_one_whole",
+    "test_others.Others.test_public_already_and_not_signed", "test_others.Others.test_swap_goes_back_to_draft",
+    "test_others.Others.test_swap_and_way_back_fails", "test_others.Others.test_each_word_of_the_answer_counts",
+    "test_others.Others.test_draft_words_changed_before_patch", "test_others.Others.test_answer_after_change_lost",
+    "test_others.Others.test_other_run_was_quicker", "test_others.Others.test_uploads_send_bytes",
+    "test_last_look.LastLook.test_each_word_of_the_last_answer_counts", "test_last_look.LastLook.test_release_public_before_the_run",
+    "test_last_look.LastLook.test_release_public_before_the_run_other_file_id_is_fine",
+    "test_last_look.LastLook.test_release_public_before_the_run_without_a_number",
+    "test_last_look.LastLook.test_tag_at_the_beginning", "test_last_look.LastLook.test_tag_ref_at_the_beginning_does_not_count",
+    "test_last_look.LastLook.test_tag_at_its_making", "test_last_look.LastLook.test_tag_at_the_end",
+    "test_last_look.LastLook.test_way_back_is_believed_only_when_it_was_seen", "test_last_look.LastLook.test_bad_input_asks_nothing",
+    "test_last_look.LastLook.test_size_between_look_and_read", "test_last_look.LastLook.test_a_file_is_opened_once",
 ]
