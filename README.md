@@ -16,7 +16,5 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **No test goes away in silence:** `tests-stay/` is red when a pull request loses a test, or when a test gets a new reason to be skipped. Whoever does that on purpose says why in `.github/tests-gone.toml`, in the same pull request.
 
-**What a page links to is there:** `documents/` is red when a page (`.md`) has a link to a file, a folder or a heading that is not there. The first lines of `documents/documents.py` say which forms of a link it reads, and which it does not.
-
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.
