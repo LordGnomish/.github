@@ -160,17 +160,18 @@ class PublishTests(Played):
     def test_signature_calls_have_all_words(self):
         r = self.call()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        wf = ".github/workflows/release.yml"
+        identity = f"https://github.com/{self.repo}/.github/workflows/release.yml@refs/heads/main"
         for c in self.log():
             if c["args"][0] != "attestation":
                 continue
             a = c["args"]
             for flag, val in [
-                ("--repo", self.repo), ("--signer-workflow", self.repo + "/" + wf),
+                ("--repo", self.repo), ("--cert-identity", identity),
                 ("--source-ref", "refs/heads/main"), ("--source-digest", self.sha),
             ]:
                 self.assertIn(flag, a)
                 self.assertEqual(a[a.index(flag) + 1], val)
+            self.assertNotIn("--signer-workflow", a)  # gh does not take both
             self.assertIn("--deny-self-hosted-runners", a)
             self.assertIn("--format", a)
             self.assertEqual(a[a.index("--format") + 1], "json")

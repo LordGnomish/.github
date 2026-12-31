@@ -213,9 +213,10 @@ def subject_matches(entry, expected):
         return False
 
 def signatures(folder, main_name, repo, commit, workflow, predicate, expected):
+    # Not --signer-workflow: that compares only the beginning, so release.ymlx would pass for release.yml.
     base = [
         "attestation", "verify", os.path.join(folder, main_name), "--repo", repo,
-        "--signer-workflow", f"{repo}/{workflow}", "--source-ref", "refs/heads/main",
+        "--cert-identity", f"https://github.com/{repo}/{workflow}@refs/heads/main", "--source-ref", "refs/heads/main",
         "--source-digest", commit, "--deny-self-hosted-runners", "--format", "json",
     ]
     signed = attempt(base)
