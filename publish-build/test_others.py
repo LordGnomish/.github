@@ -104,7 +104,7 @@ class Others(Played):
         r = self.call()
         self.assertEqual(r.returncode, 1)
         self.assertIn("the release is not what was looked at, it is a draft again", r.stdout + r.stderr)
-        self.assertEqual(self.kinds()[-1], "take_back")
+        self.assertEqual(self.kinds()[-2:], ["take_back", "look_draft"])
         self.assert_no_bad_public()
 
     def test_swap_and_way_back_fails(self):
@@ -112,14 +112,17 @@ class Others(Played):
         self.state["swap"] = "a.txt"
         self.save_state()
         n = self.expected_kinds().index("patch") + 2
-        r = self.call(actions={str(n): {"fail_after": True}})
+        r = self.call(actions={str(n): {"fail": True}})
         self.assertEqual(r.returncode, 1)
         self.assertIn("the release is not what was looked at, and it is still public", r.stdout + r.stderr)
         self.assertEqual(self.kinds().count("take_back"), 1)
 
     def test_each_word_of_the_answer_counts(self):
-        wrong = [{"id": 99}, {"tag_name": "build-x"}, {"target_commitish": "b" * 40}, {"draft": True}, {"draft": None}, {"prerelease": False}, {"prerelease": None}]
-        wrong += [{"assets": [{key: value}]} for key, value in (("id", 99), ("name", "b.txt"), ("size", 4), ("state", "new"), ("digest", "sha256:" + "0" * 64), ("digest", None))]
+        wrong = [{"id": 99}, {"tag_name": "build-x"}, {"target_commitish": "b" * 40}]
+        wrong += [{"draft": True}, {"draft": None}, {"prerelease": False}, {"prerelease": None}]
+        fields = [("id", 99), ("name", "b.txt"), ("size", 4), ("state", "new")]
+        fields += [("digest", "sha256:" + "0" * 64), ("digest", None)]
+        wrong += [{"assets": [{key: value}]} for key, value in fields]
         for over in wrong:
             with self.subTest(over=over):
                 self.reset()
@@ -128,7 +131,7 @@ class Others(Played):
                 r = self.call()
                 self.assertEqual(r.returncode, 1)
                 self.assertIn("the release is not what was looked at, it is a draft again", r.stdout + r.stderr)
-                self.assertEqual(self.kinds(), self.expected_kinds()[:-2] + ["take_back"])
+                self.assertEqual(self.kinds(), self.expected_kinds()[:-2] + ["take_back", "look_draft"])
                 self.assertTrue(all(release["draft"] for release in self.now()["releases"]))
 
     def test_draft_words_changed_before_patch(self):

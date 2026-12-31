@@ -165,7 +165,10 @@ class PublishTests(Played):
             if c["args"][0] != "attestation":
                 continue
             a = c["args"]
-            for flag, val in [("--repo", self.repo), ("--signer-workflow", self.repo + "/" + wf), ("--source-ref", "refs/heads/main"), ("--source-digest", self.sha)]:
+            for flag, val in [
+                ("--repo", self.repo), ("--signer-workflow", self.repo + "/" + wf),
+                ("--source-ref", "refs/heads/main"), ("--source-digest", self.sha),
+            ]:
                 self.assertIn(flag, a)
                 self.assertEqual(a[a.index(flag) + 1], val)
             self.assertIn("--deny-self-hosted-runners", a)
@@ -273,7 +276,7 @@ class PublishTests(Played):
         r = self.call()
         self.assertEqual(r.returncode, 1)
         self.assertIn("the release is not what was looked at", r.stdout + r.stderr)
-        self.assertEqual(self.kinds(), self.expected_kinds()[:-1] + ["take_back"])
+        self.assertEqual(self.kinds(), self.expected_kinds()[:-1] + ["take_back", "look_draft"])
 
     def test_lost_answer(self):
         four = ["match", "list", "attest", "attest_bom", "final_release", "final_ref"]

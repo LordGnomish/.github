@@ -93,9 +93,11 @@ def asset_row(a):
     return {"id": a["id"], "name": a["name"], "size": a["size"], "state": a.get("state", "uploaded"), "digest": d}
 
 def over_ans(ans, over):
+    if isinstance(over, list):  # no release at all
+        return over
     over = dict(over or {})
     want = over.pop("assets", None)
-    rows = ans["assets"]
+    rows = over.pop("rows", ans["assets"])
     if want == "more":
         rows = rows + [{"id": 999, "name": "x.bin", "size": 1, "state": "uploaded", "digest": "sha256:x"}]
     elif want == "fewer":
@@ -105,6 +107,12 @@ def over_ans(ans, over):
     ans.update(over)
     ans["assets"] = rows
     return ans
+
+def tag_ans(ref, sha, over):
+    if isinstance(over, list):  # no tag at all
+        return over
+    words = {"ref": ref, "sha": sha, "type": "commit"} | over
+    return {"ref": words.pop("ref"), "object": words.get("object", words)}
 
 if act.get("fail"):
     code = 1
@@ -116,7 +124,9 @@ elif args[0] == "attestation":
     if act.get("attest_empty_list"):
         payload = "[]"
     elif act.get("attest_exit1_good"):
-        payload = json.dumps([{"verificationResult": {"statement": {"predicate": signed.get("predicate"), "predicateType": signed.get("kind"), "subject": signed.get("subject")}}}])
+        payload = json.dumps([{"verificationResult": {"statement": {
+            "predicate": signed.get("predicate"), "predicateType": signed.get("kind"), "subject": signed.get("subject"),
+        }}}])
         code = 1
         text = "exit 1 with good stdout"
     elif signed.get("path") != path or sha256_file(path) != signed.get("sha256"):
@@ -139,10 +149,13 @@ elif args[0] == "api":
     rest = args[1:]
     joined = " ".join(rest)
     if "matching-refs/tags/" in joined:
-        entries = [{"ref": "refs/tags/" + t, "object": {"sha": sh}} for t, sh in s.get("tags", {}).items()]
-        payload = json.dumps(entries)
+        over = {TAG: s.get("match_over", {})}
+        payload = json.dumps([tag_ans("refs/tags/" + t, sh, over.get(t, {})) for t, sh in s.get("tags", {}).items()])
     elif "--paginate" in rest and "/releases?per_page=100" in joined:
-        rows = [{"id": r["id"], "tag_name": r["tag_name"], "draft": r["draft"], "prerelease": r.get("prerelease", False)} for r in s.get("releases", [])]
+        rows = [
+            {"id": r["id"], "tag_name": r["tag_name"], "draft": r["draft"], "prerelease": r.get("prerelease", False)}
+            for r in s.get("releases", [])
+        ]
         payload = json.dumps(s.get("release_pages") or [rows])
     elif rest[0] == "-X" and rest[1] == "DELETE" and "/releases/" in rest[2]:
         rid = int(rest[2].rsplit("/", 1)[1])
@@ -151,7 +164,10 @@ elif args[0] == "api":
     elif rest[0] == "-X" and rest[1] == "POST" and rest[2].startswith("repos/") and rest[2].endswith("/releases"):
         body = json.loads(stdin.decode("utf-8") or "{}")
         rid = max([r["id"] for r in s.get("releases", [])], default=0) + 1
-        rel = {"id": rid, "tag_name": body["tag_name"], "target_commitish": body["target_commitish"], "name": body["name"], "body": body["body"], "draft": body["draft"], "prerelease": body["prerelease"], "assets": []}
+        rel = {
+            "id": rid, "tag_name": body["tag_name"], "target_commitish": body["target_commitish"], "name": body["name"],
+            "body": body["body"], "draft": body["draft"], "prerelease": body["prerelease"], "assets": [],
+        }
         s.setdefault("releases", []).append(rel)
         payload = json.dumps({"id": act.get("draft_id", rid)})
     elif rest[0] == "-X" and rest[1] == "POST" and rest[2].startswith("https://uploads.github.com/"):
@@ -163,7 +179,10 @@ elif args[0] == "api":
         rel["assets"].append({"id": aid, "name": name, "size": len(stdin), "content": base64.b64encode(stdin).decode("ascii")})
         if s.get("vanish_after") == name:
             s["releases"] = [r for r in s["releases"] if r["id"] != rid]
-        payload = json.dumps({"id": act.get("upload_id", aid), "name": act.get("upload_name", name), "size": act.get("upload_size", len(stdin))})
+        payload = json.dumps({
+            "id": act.get("upload_id", aid), "name": act.get("upload_name", name),
+            "size": act.get("upload_size", len(stdin)),
+        })
     elif rest[0].startswith("repos/") and "/releases/assets/" in rest[0]:
         aid = int(rest[0].rsplit("/", 1)[1])
         rel, asset = find_asset(aid)
@@ -185,14 +204,15 @@ elif args[0] == "api":
             text = "ref already exists"
         else:
             s.setdefault("tags", {})[tag] = body["sha"]
-            payload = json.dumps({"ref": ref, "object": {"sha": body["sha"]}})
+            payload = json.dumps(tag_ans(ref, body["sha"], s.get("make_over", {})))
     elif rest[0] == "-X" and rest[1] == "PATCH" and "/releases/" in rest[2]:
         rid = int(rest[2].rsplit("/", 1)[1])
         body = json.loads(stdin.decode("utf-8") or "{}")
         rel = find_release(rid)
         if body == {"draft": True}:
-            rel["draft"] = True
-            payload = json.dumps({"id": rid, "draft": False, "prerelease": True})
+            s["took_back"] = True
+            rel["draft"] = not s.get("take_back_lied")
+            payload = json.dumps({"id": rid, "draft": not rel["draft"], "prerelease": True})  # never what is true
         else:
             if act.get("side") == "change_draft":
                 rel["tag_name"] = "other-" + TAG
@@ -202,6 +222,7 @@ elif args[0] == "api":
                 other_id = max([r["id"] for r in s.get("releases", [])], default=0) + 1
                 other = {
                     "id": other_id, "tag_name": rel["tag_name"], "draft": False, "prerelease": True,
+                    "target_commitish": rel["target_commitish"],
                     "assets": [dict(a) for a in rel.get("assets", [])],
                 }
                 s.setdefault("releases", []).append(other)
@@ -245,11 +266,13 @@ elif args[0] == "api":
         ans["tag_name"] = rel["tag_name"]
         ans["target_commitish"] = rel.get("target_commitish")
         ans["assets"] = [asset_row(a) for a in rel.get("assets", [])]
-        payload = json.dumps(over_ans(ans, s.get("draft_over", {})))
+        over = "draft_over_last" if s.get("took_back") else "draft_over"
+        payload = json.dumps(over_ans(ans, s.get(over, {})))
     elif rest[0].startswith("repos/") and "/git/ref/tags/" in rest[0]:
         tag = rest[0].rsplit("/", 1)[1]
         if tag in s.get("tags", {}):
-            payload = json.dumps({"object": {"sha": act.get("final_sha", s["tags"][tag])}})
+            sha = act.get("final_sha", s["tags"][tag])
+            payload = json.dumps(tag_ans("refs/tags/" + tag, sha, s.get("ref_over", {})))
         else:
             code = 1
             text = "ref not found"
@@ -260,6 +283,8 @@ else:
     code = 2
     text = "unknown call"
 
+if "says" in act:  # the words themselves, as they are
+    payload = act["says"]
 if act.get("fail_after"):
     code = 1
     text = act.get("stderr", "fake failure")
