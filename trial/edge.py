@@ -97,15 +97,22 @@ PROGRAM = code_scan.fetch(code_scan.BUNDLE, code_scan.CHECKSUM, PLACE)
 code_scan.fetch = lambda address, checksum, place: PROGRAM
 sys.argv = ["code_scan.py"]
 
-look("Python: every setting that a repository could bring, and comments that switch a rule off", {"web.py": PY, "comment.py": COMMENT} | SETTINGS)
-look("Python: two findings in one line, and one entry", {"twice.py": TWICE, ".github/code-scan.toml": entry("py/command-line-injection", "twice.py", "c458ac66e96ea89f:1")})
-look("JavaScript with long lines", LONG)
-kept = code_scan.SETTINGS.pop("CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FILES")
-look("JavaScript with long lines, WITHOUT the variable", LONG)
-code_scan.SETTINGS["CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FILES"] = kept
-look("Rust: a crate", {"Cargo.toml": CARGO, "src/main.rs": RUST})
-look("Rust: the same file without a Cargo.toml", {"loose/main.rs": RUST})
-look("Rust: a crate with a library that nobody has", {"Cargo.toml": CARGO + '[dependencies]\nnothing-has-this-name-at-all = "99"\n', "src/main.rs": RUST})
+HIDDEN = """#[cfg({cfg})]
+fn hidden() {{
+    let password = std::env::var("PASSWORD").unwrap();
+    println!("the password is {{}}", password);
+}}
+
+fn main() {{
+    #[cfg({cfg})]
+    hidden();
+}}
+"""
+look("Python: a finding, and its entry stands in HEAD", {"web.py": PY, ".github/code-scan.toml": entry("py/command-line-injection", "web.py", "fa57b5b9a039c280:1")})
+look("JavaScript with long lines", {name: LONG[name] for name in ("web.js", "long.js")})
+look("Rust: code behind cfg(all()), which is always there", {"Cargo.toml": CARGO, "src/main.rs": HIDDEN.format(cfg="all()")})
+look("Rust: code behind cfg(not(rust_analyzer)), which is always there too", {"Cargo.toml": CARGO, "src/main.rs": HIDDEN.format(cfg="not(rust_analyzer)")})
+look("Rust: a file that is only included", {"Cargo.toml": CARGO, "src/main.rs": 'include!("other.rs");\n', "src/other.rs": RUST})
 code_scan.MOST_SECONDS = 12
 look("It takes too long", {"web.py": PY})
 time.sleep(1)

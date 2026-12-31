@@ -7,6 +7,8 @@ from played import finding
 FINDING = "RED: a.py:3 py/bad-thing: This is bad. Its place is 0123456789abcdef:1"
 NEW_HERE = ". The entry for it is new here. It counts as soon as the base has it"
 SWIFT = "RED: swift: this check does not scan it, for example x.swift"
+CALL = {"executionSuccessful": True, "toolExecutionNotifications": []}
+RUN = {"tool": {"driver": {"name": "CodeQL"}}, "invocations": [CALL], "results": []}
 
 
 def days(number):
@@ -61,6 +63,7 @@ class TheAnswer(Played):
                 else:
                     self.assertEqual(0, code)
                     self.assertFalse(any("CodeQL has not read" in line for line in lines))
+        self.assertEqual(0, self.start({"notes": [["py/diagnostics/syntax-error", None]]})[0])
 
     def test_an_answer_that_is_not_whole(self):
         self.commit({"a.py": ""})
@@ -72,8 +75,8 @@ class TheAnswer(Played):
             {"set": [[["runs", 0, "invocations", 0, "executionSuccessful"], False]]},
             {"set": [[["runs", 0, "invocations", 0, "toolExecutionNotifications"], None]]},
             {"raw": "this is not json {"}, {"raw": None}, {"findings": {"python": [{}]}}, {"raw": ""}, {"raw": "{}"}, {"raw": "[]"},
-            {"set": [[["runs"], [{}, {}]]]}, {"set": [[["runs", 0, "invocations"], [{}, {}]]]}, {"set": [[["runs", 0, "results"], {}]]},
-            {"set": [[["runs", 0, "invocations", 0, "toolExecutionNotifications"], {}]]},
+            {"set": [[["runs"], [RUN, RUN]]]}, {"set": [[["runs", 0, "invocations"], [CALL, CALL]]]},
+            {"set": [[["runs", 0, "results"], {}]]}, {"set": [[["runs", 0, "invocations", 0, "toolExecutionNotifications"], {}]]},
             {"set": [[["runs", 0, "invocations", 0, "toolExecutionNotifications", 0, "locations"], [{}]]]},
         ]
         for plan in cases:
@@ -149,8 +152,9 @@ class TheExceptions(Played):
         self.commit({"a.py": ""})
         (self.repo / ".github").mkdir()
         (self.repo / ".github/code-scan.toml").write_text(finding_entry())
-        code, lines = self.start({"findings": {"python": [finding()]}})
-        self.assertEqual((1, FINDING), (code, lines[0]))
+        for ref in "refs/heads/main", "refs/pull/7/merge":  # this pull request has no base
+            code, lines = self.start({"findings": {"python": [finding()]}}, ref=ref)
+            self.assertEqual((1, FINDING), (code, lines[0]))
 
     def test_one_entry_is_for_one_finding(self):
         self.commit({"a.py": "", ".github/code-scan.toml": finding_entry()})
@@ -210,13 +214,14 @@ class TheExceptions(Played):
         self.assertEqual(1, self.start({"findings": {"python": [finding()]}})[0])
 
     def test_what_stands_first(self):
-        self.commit({"a.py": "", "act/action.yml": "", "x.swift": "", ".github/code-scan.toml": finding_entry()})
+        self.commit({"a.py": "", "act/action.yml": "", "x.swift": "", "y.c": "", ".github/code-scan.toml": finding_entry()})
         other = finding(rule="py/other-thing")
         code, lines = self.start({"findings": {"python": [other]}, "unread": ["act/action.yml"]})
-        self.assertEqual((1, 6), (code, len(lines)))
-        self.assertEqual([SWIFT, FINDING.replace("bad-thing", "other-thing"), "CodeQL has not read act/action.yml"], lines[:3])
-        self.assertEqual(f".github/code-scan.toml: the entry for py/bad-thing a.py 0123456789abcdef:1 waits until {days(10)}", lines[3])
-        self.assertEqual(["actions", "python"], [line.split(":")[0] for line in lines[4:]])
+        self.assertEqual((1, 7), (code, len(lines)))
+        self.assertEqual([SWIFT.replace("swift", "c-cpp").replace("x.c-cpp", "y.c"), SWIFT], lines[:2])
+        self.assertEqual([FINDING.replace("bad-thing", "other-thing"), "CodeQL has not read act/action.yml"], lines[2:4])
+        self.assertEqual(f".github/code-scan.toml: the entry for py/bad-thing a.py 0123456789abcdef:1 waits until {days(10)}", lines[4])
+        self.assertEqual(["actions", "python"], [line.split(":")[0] for line in lines[5:]])
 
     def test_a_list_that_is_not_right(self):
         plan = {"findings": {"python": [finding()]}}
@@ -237,3 +242,5 @@ class TheExceptions(Played):
                 self.assertIn(FINDING, lines)
         self.commit({".github/code-scan.toml": finding_entry()})
         self.assertIn(FINDING + NEW_HERE, self.start(plan, ref="refs/pull/7/merge")[1])
+        self.commit({".github/code-scan.toml": None, ".github/code-scan.toml/a-folder": ""})
+        self.assertTrue(self.start(plan)[1][0].startswith("RED: .github/code-scan.toml is not right: "))

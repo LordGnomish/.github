@@ -179,8 +179,8 @@ def copy_head(folder):
 def run_codeql(program, language, step, *words):
     """Starts CodeQL. When it takes too long, it stops with everything that it has started: that is its process group."""
     name, command = f"{language}: codeql database {step}", [program, "database", step, *words, "--threads=0"]
-    with subprocess.Popen(command, env=os.environ | SETTINGS, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, start_new_session=True) as started:
+    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+    with subprocess.Popen(command, env=os.environ | SETTINGS, start_new_session=True, **pipes) as started:
         try:
             said, _ = started.communicate(timeout=MOST_SECONDS)
         except subprocess.TimeoutExpired as error:
@@ -214,6 +214,7 @@ def read_answer(file):
 
 
 def scan_one(program, language, source, place):
+    """What CodeQL has read of one language, and its findings."""
     base, answer = place / f"{language}-base", place / f"{language}.sarif"
     suite = f"codeql/{language}-queries:codeql-suites/{language}-security-extended.qls"
     try:

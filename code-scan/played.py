@@ -71,7 +71,7 @@ if step == "analyze":
     text = plan.get("raw", json.dumps(answer))
     if text is not None:
         Path(given["output"]).write_text(text)
-sys.stdout.buffer.write(plan.get("says", {}).get(f"{step} {language}", "").encode(errors="surrogateescape"))
+sys.stderr.buffer.write(plan.get("says", {}).get(f"{step} {language}", "").encode(errors="surrogateescape"))
 print(f"{step} {language} is done")
 sys.exit(plan.get("ends", {}).get(f"{step} {language}", 0))
 '''
@@ -120,7 +120,7 @@ class Played(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "a change")
 
     def start(self, plan=None, *, event='{"repository": {"private": false}}', ref="refs/heads/main", sha256=None, check=CHECK, repo="repo"):
-        """Starts the check, and gives back how it ends and the lines that it has said. With event=None there is no event."""
+        """Starts the check in this folder, and gives back how it ends and the lines that it has said. With event=None there is no event."""
         (self.outside / "asked").unlink(missing_ok=True)
         (self.outside / "plan.json").write_text(json.dumps(plan or {}))
         environment = ENVIRONMENT | {"GITHUB_REF": ref, "TMPDIR": str(self.outside / "tmp")}
