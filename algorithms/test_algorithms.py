@@ -99,7 +99,8 @@ class Names(Repository):
     def test_safe_names_do_not_count(self):
         self.finds({"s1.json": ("X25519MLKEM768 mlkem768x25519-sha256 ML-DSA-65", []),
                     "s2.json": ("X25519MLKEM768:X25519", {"X25519"}),
-                    "s3.json": ("X25519, MLKEM768 X25519+MLKEM768", {"X25519"}),
+                    "s3.json": ("X25519, MLKEM768", {"X25519"}),
+                    "plus.json": ("X25519+MLKEM768", {"X25519"}),
                     "s4.json": ("ml_dsa MlDsa65 SLH-DSA SecP256r1MLKEM768", []),
                     "s5.json": ("sntrup761x25519-sha512@openssh.com", []),
                     # In these the old name is a whole word, so only the safe one beside it keeps it away.
