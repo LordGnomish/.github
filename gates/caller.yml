@@ -44,6 +44,11 @@ jobs:
     steps:
       - uses: LordGnomish/.github/known-holes@COMMIT
 
+  algorithms:
+    runs-on: MACHINE
+    steps:
+      - uses: LordGnomish/.github/algorithms@COMMIT
+
   gates:
     runs-on: MACHINE
     env:
