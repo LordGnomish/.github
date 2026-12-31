@@ -109,21 +109,26 @@ tests = [
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
 
-[checks.licences]
-files = ["action.yml", "licences.py", "lock_files.py", "manifests.py", "played.py", "test_licences.py"]
+[checks.algorithms]
+files = ["action.yml", "algorithms.py", "test_algorithms.py", "test_algorithms_list.py"]
 tests = [
-    "test_licences.TheLockFiles.test_each_kind_of_lock_file", "test_licences.TheLockFiles.test_a_library_from_somewhere_else",
-    "test_licences.TheLockFiles.test_an_entry_for_another_place", "test_licences.TheLockFiles.test_one_library_and_none", "test_licences.TheLockFiles.test_every_other_file",
-    "test_licences.TheLockFiles.test_a_lock_file_that_cannot_be_read", "test_licences.TheLockFiles.test_requirements_that_leave_something_open",
-    "test_licences.TheManifests.test_no_lock_file", "test_licences.TheManifests.test_a_manifest_that_names_a_library",
-    "test_licences.TheManifests.test_which_lock_file_is_enough", "test_licences.TheManifests.test_a_lock_file_that_is_not_enough",
-    "test_licences.TheManifests.test_a_manifest_that_nobody_can_read", "test_licences.TheAnswer.test_what_does_not_fit", "test_licences.TheAnswer.test_an_end_that_is_not_right",
-    "test_licences.TheAnswer.test_an_answer_that_is_not_right", "test_licences.TheAnswer.test_something_that_nobody_knows",
-    "test_licences.TheAnswer.test_a_licence_that_is_not_good", "test_licences.TheAnswer.test_an_expression_about_which_osv_scanner_is_quiet",
-    "test_licences.TheAnswer.test_a_licence_with_an_exception", "test_licences.TheAnswer.test_a_name_that_brings_something_into_the_log",
-    "test_licences.TheAnswer.test_another_program", "test_licences.TheAnswer.test_a_program_that_does_not_come",
-    "test_licences.TheExceptions.test_first_the_entry_and_then_the_library", "test_licences.TheExceptions.test_an_entry_is_for_one_thing",
-    "test_licences.TheExceptions.test_an_entry_that_nothing_needs", "test_licences.TheExceptions.test_a_list_that_is_not_right", "test_licences.TheRealOne.test_a_tiny_project",
+    "test_algorithms.Names.test_all_names_once", "test_algorithms.Names.test_all_names_in_small_letters",
+    "test_algorithms.Names.test_hyphen_variants", "test_algorithms.Names.test_whole_words_count",
+    "test_algorithms.Names.test_whole_words_do_not_count", "test_algorithms.Names.test_other_words_for_the_same_kinds",
+    "test_algorithms.Names.test_other_words_that_do_not_count", "test_algorithms.Names.test_safe_names_do_not_count",
+    "test_algorithms.Files.test_which_files", "test_algorithms.Files.test_only_committed_files_count",
+    "test_algorithms.Files.test_it_says_what_it_has_not_looked_at", "test_algorithms.Files.test_nothing_to_look_at_is_red",
+    "test_algorithms.Files.test_a_content_that_is_no_utf_8", "test_algorithms.Files.test_paths_that_are_not_plain",
+    "test_algorithms.Comments.test_hash_comments", "test_algorithms.Comments.test_slash_comments",
+    "test_algorithms.Comments.test_html_comments", "test_algorithms.Comments.test_python_texts",
+    "test_algorithms.Comments.test_rust_test_modules", "test_algorithms.Comments.test_the_line_behind_a_comment",
+    "test_algorithms_list.TheList.test_one_entry_for_two_names", "test_algorithms_list.TheList.test_name_without_entry",
+    "test_algorithms_list.TheList.test_an_entry_for_another_file", "test_algorithms_list.TheList.test_entry_without_place",
+    "test_algorithms_list.TheList.test_days", "test_algorithms_list.TheList.test_an_entry_writes_no_command_for_github",
+    "test_algorithms_list.TheList.test_a_list_that_nobody_protects", "test_algorithms_list.TheList.test_same_name_for_two_purposes",
+    "test_algorithms_list.TheList.test_list_not_right", "test_algorithms_list.TheList.test_a_list_that_is_not_right_is_red_by_itself",
+    "test_algorithms_list.TheList.test_without_list_and_empty_list", "test_algorithms_list.TheList.test_a_list_that_is_only_in_the_folder",
+    "test_algorithms_list.TheList.test_the_example_at_the_top_of_the_program", "test_algorithms_list.TheList.test_the_order_of_the_lines",
 ]
 
 [checks.gates]
