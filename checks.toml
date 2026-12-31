@@ -215,10 +215,23 @@ tests = [
 ]
 
 [checks.planted]
-files = ["action.yml", "planted.py", "room.sh", "runner.py", "test_planted.py"]
+files = ["action.yml", "planted.py", "room.sh", "runner.py", "test_planted.py", "test_planted_copies.py", "test_planted_lists.py"]
 tests = [
     "test_planted.TheAnswer.test_a_name_with_a_line_break", "test_planted.TheAnswer.test_another_end_that_the_entry_names",
     "test_planted.TheAnswer.test_cannot_be_planted", "test_planted.TheAnswer.test_how_a_test_can_end",
     "test_planted.TheAnswer.test_noticed_and_not_noticed", "test_planted.TheAnswer.test_too_long",
     "test_planted.TheAnswer.test_without_a_mistake_it_has_to_pass",
+    "test_planted_copies.Elsewhere.test_nobody_waits_for_a_process_that_leaves", "test_planted_copies.Elsewhere.test_one_after_the_other",
+    "test_planted_copies.TheCopy.test_it_has_everything_and_only_one_place_changes",
+    "test_planted_copies.TheCopy.test_links_that_lead_out_or_to_a_test", "test_planted_copies.TheCopy.test_only_head_counts",
+    "test_planted_copies.TheCopy.test_the_environment", "test_planted_copies.TheCopy.test_the_folder",
+    "test_planted_copies.TheCopy.test_the_repository_stays", "test_planted_copies.TheCopy.test_what_a_test_leaves",
+    "test_planted_copies.TheRooms.test_a_process_that_leaves_its_group", "test_planted_copies.TheRooms.test_a_room_that_cannot_be_built",
+    "test_planted_copies.TheRooms.test_four_at_a_time_that_never_meet", "test_planted_copies.TheRooms.test_rights",
+    "test_planted_copies.TheRooms.test_root_comes_last_and_alone", "test_planted_copies.TheRooms.test_the_walls",
+    "test_planted_copies.TheRooms.test_what_it_writes_does_not_get_out",
+    "test_planted_lists.TheLists.test_a_list_that_is_a_link_or_another_repository", "test_planted_lists.TheLists.test_a_list_that_is_not_right",
+    "test_planted_lists.TheLists.test_a_list_that_nobody_protects", "test_planted_lists.TheLists.test_an_entry_that_is_not_right",
+    "test_planted_lists.TheLists.test_no_list", "test_planted_lists.TheLists.test_root_on_another_machine",
+    "test_planted_lists.TheLists.test_two_lists",
 ]
