@@ -1,9 +1,9 @@
 """An osv-scanner that is played, and a small repository in which the check starts as the action does it.
 
 It speaks and ends like the real one, version 2.8.1. It reads each copy that it is asked about, and says exactly what fits to
-it. Only a library with a telling name makes it say something else: left-out is not in its answer, strange has the licence
-GPL-3.0-only, and quiet too, but nobody hears that this is not on the list. One habit is not played: where checksums are
-missing, the real one also names what else pip would bring.
+it. Only a library with a telling name makes it say something else: left-out is not in its answer, and strange has the licence
+GPL-3.0-only. The variable QUIET gives licences to libraries, and nobody hears that they are not on the list. One habit is
+not played: where checksums are missing, the real one also names what else pip would bring.
 """
 
 import datetime
@@ -31,24 +31,31 @@ import tomllib
 from pathlib import Path
 
 LICENCES = {"strange": ["GPL-3.0-only"], "half-good": ["MIT", "GPL-3.0-only"], "unknown": ["UNKNOWN"], "empty": [], "without": None}
-LICENCES["mixed"] = ["MIT AND GPL-3.0-only"]
-QUIET = {"quiet": ["GPL-3.0-only"], "nearly": ["MIT-Modern-Variant"], "either": ["(GPL-3.0-only OR MIT)"]}
+LICENCES |= {"mixed": ["MIT AND GPL-3.0-only"], "with-an-exception": ["Apache-2.0 WITH LLVM-exception"], "disputed": ["ISC"]}
+QUIET = json.loads(os.environ.get("QUIET", "{}"))
 
 
 def say(line):
     print(line, file=sys.stderr)
 
 
+def library(kind, name, version, place):
+    """Kind, name, version and commit, as the real one names it. What npm has out of git is GIT with the address of its repository."""
+    git = re.fullmatch(r"(?:git\+(?:ssh|https)://(?:git@)?|https://codeload\.)(.*?)(?:(?:\.git)?#|/tar\.gz/)([0-9a-f]{40})", place)
+    if git and kind == "npm":
+        kind, name = "GIT", "https://" + git[1].replace(":", "/")
+    return kind, name, version, git[2] if git else ""
+
+
 def libraries(copy, text):
     """Each library, as often as the real one counts it."""
     if copy.name == "Cargo.lock":
-        return [(one["name"], one["version"]) for one in tomllib.loads(text).get("package", []) if "source" in one]
+        found = [one for one in tomllib.loads(text).get("package", []) if "source" in one]
+        return [library("crates.io", one["name"], one["version"], one["source"]) for one in found]
     if copy.name in ("package-lock.json", "npm-shrinkwrap.json"):
         found = [(re.sub("^(.*node_modules/|.*/)", "", key), one) for key, one in json.loads(text)["packages"].items() if key]
-        found = [(one.get("name", name), one) for name, one in found if not one.get("link")]
-        git = re.compile(r"git\+ssh://git@(.*)\.git#.*")  # what comes out of git has the address of its repository as a name
-        found = [(git.fullmatch(one.get("resolved", "")), name, one["version"]) for name, one in found]
-        return sorted({("https://" + place[1].replace(":", "/").lower() if place else name, version) for place, name, version in found})
+        found = [(name, one) for name, one in found if not one.get("link")]
+        return sorted({library("npm", one.get("name", name), one["version"], one.get("resolved", "")) for name, one in found})
     if "requirements" not in copy.name:
         say(f'could not determine extractor suitable to this file: "{copy}"')
         sys.exit(127)
@@ -59,7 +66,7 @@ def libraries(copy, text):
             say(f'openAndExtractFromFile("{line[2:].strip()}"): no such file or directory')
         elif line and not line.startswith("-"):
             name, version = re.split(r"\s*(?:\[.*\])?\s*==\s*", line.partition(";")[0].strip())
-            found.append((re.sub("[-_.]+", "-", name).lower(), version))
+            found.append(library("PyPI", re.sub("[-_.]+", "-", name).lower(), version, ""))
     return found
 
 
@@ -67,24 +74,27 @@ copies = [Path(word.removeprefix("--lockfile=")) for word in sys.argv[1:] if wor
 texts = [copy.read_text() for copy in copies]
 with open(os.environ["PLAYED"], "a") as played:
     print(json.dumps([sys.argv[1:], texts]), file=played)
+if Path("scan").exists():
+    say("Warning: `scan` exists as both a subcommand of OSV-Scanner and as a file on the filesystem.")
 say("Starting filesystem walk for root: /")
 results, names, code = [], set(), 0
 for copy, text in zip(copies, texts):
     found, packages = libraries(copy, text), []
-    here = {name for name, _ in found}
+    here = {name for _, name, _, _ in found}
     names |= here
     number = len(found) - ("one-less" in here) + ("one-more" in here)
     for _ in range(1 - ("never-seen" in here) + ("seen-twice" in here)):
         say(f"Scanned {copy} file and found {number} package{'' if number == 1 else 's'}")
-    for name, version in found:
-        one = {"package": {"name": name, "version": "9.9.9" if name == "newer" else version, "ecosystem": "any"}}
-        if (licences := (LICENCES | QUIET).get(name, ["MIT"])) is not None:
+    for kind, name, version, commit in dict.fromkeys(found):
+        one = {"package": {"name": name, "version": "9.9.9" if name == "newer" else version}}
+        one["package"] |= {"ecosystem": "npm" if name == "another-kind" else kind} | ({"commit": commit} if commit else {})
+        if (licences := ["UNKNOWN"] if kind == "GIT" else (LICENCES | QUIET).get(name, ["MIT"])) is not None:
             one["licenses"] = licences
         if name not in QUIET and (wrong := [licence for licence in licences or [] if licence != "MIT"]):
             one["license_violations"], code = wrong, 1
         packages += [one] * (1 - (name == "left-out") + (name == "named-twice"))
     if "with-a-ghost" in here:
-        packages.append({"package": {"name": "gh\nRED: o\x1b[31mst", "version": "1"}})
+        packages.append({"package": {"name": "gh\nRED: o\x1b[31mst", "version": "1", "ecosystem": "crates.io"}})
     if packages:
         results.append({"source": {"path": str(copy), "type": "lockfile"}, "packages": packages})
 if "with-a-file" in names:
@@ -166,18 +176,20 @@ class Played(unittest.TestCase):
             git("merge", "--no-ff", "--no-edit", "ORIG_HEAD")
         git("clone", f"--depth={ACTION['fetch-depth']}", f"file://{root}", work / ACTION["path"])
         (work / ACTION["path"] / ".github").mkdir(exist_ok=True)
-        for path in "Cargo.lock", "uv.lock", LIST:  # these only lie there, and git does not know them like this
+        for path in "Cargo.lock", "uv.lock", "scan", LIST:  # these only lie there, and git does not know them like this
             (work / ACTION["path"] / path).write_text("something else")
         return work
 
-    def expect(self, reasons, main, change=None, said=None, address=None, checksum=None, fast=False, **more):
+    def expect(self, reasons, main, change=None, said=None, address=None, checksum=None, options=None, fast=False, **more):
         """The check is red for exactly these reasons, and beside them it says exactly this. A reason with … at its end goes on.
-        When it goes fast, its clock runs a hundred times as fast as the one of the played osv-scanner."""
+        When it goes fast, its clock runs a hundred times as fast as the one of the played osv-scanner. The options say another
+        osv-scanner than this one."""
         work = self.repository(main, change)
         (work / "tmp").mkdir()
         env = self.env | {"GITHUB_ACTION_PATH": str(HERE), "TMPDIR": f"{work}/tmp", "PLAYED": f"{work}/played"} | more
         env["GITHUB_REF"] = "refs/heads/main" if change is None else "refs/pull/1/merge"
-        line = f"{ACTION['run']} --scanner={address or f'file://{self.place}/scanner'} --sha256={checksum or sha256(SCANNER)}"
+        played = f"--scanner={address or f'file://{self.place}/scanner'} --sha256={checksum or sha256(SCANNER)}"
+        line = f"{ACTION['run']} {played if options is None else options}"
         line = line.replace("python3 -I", f"python3 -I {self.place}/fast.py") if fast else line
         place = work / ACTION["working-directory"]
         done = subprocess.run(["bash", "-c", line], cwd=place, env=env, capture_output=True, text=True, check=False)
