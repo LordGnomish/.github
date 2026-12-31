@@ -142,13 +142,19 @@ def check_assets(value, expected, message):
         raise Halt(message) from error
     need(found == sorted([asset[field] for field in fields] for asset in expected), message)
 
+def release_words(commit, tag, draft):
+    """What the release says about itself, in the request and in every answer."""
+    return {
+        "tag_name": tag, "target_commitish": commit, "name": tag,
+        "body": f"Built from commit {commit}.", "draft": draft, "prerelease": True,
+    }
+
 def release_is_right(value, release_id, expected, commit, tag, message=FINAL, draft=False):
     need(isinstance(value, dict), message)
-    need(value.get("id") == release_id, message)
-    need(value.get("tag_name") == tag, message)
-    need(value.get("target_commitish") == commit, message)
-    need(value.get("draft") is draft, message)
-    need(value.get("prerelease") is True, message)
+    for name, word in ({"id": release_id} | release_words(commit, tag, draft)).items():
+        # For Python 1 is the same as True.
+        need(type(value.get(name)) is type(word), message)
+        need(value.get(name) == word, message)
     check_assets(value, expected, message)
 
 def tag_is_right(value, commit, ref_name, message):
@@ -242,10 +248,7 @@ def upload(repo, release_id, contents, item):
     need(returned == contents[name], f"{name} came back with other bytes")
 
 def make_draft(contents, repo, commit, tag, expected):
-    request = {
-        "tag_name": tag, "target_commitish": commit, "name": tag,
-        "body": f"Built from commit {commit}.", "draft": True, "prerelease": True,
-    }
+    request = release_words(commit, tag, True)
     created = api(["api", "-X", "POST", f"repos/{repo}/releases", "--input", "-"], payload(request))
     release_id = identifier(created["id"])
     for item in expected:
@@ -281,11 +284,7 @@ def make_public(repo, commit, tag, ref_name, tag_exists, release_id, expected):
         tag_is_right(created, commit, ref_name, GENERAL)
     draft = api(["api", f"repos/{repo}/releases/{release_id}"])
     release_is_right(draft, release_id, expected, commit, tag, DRAFT, draft=True)
-    request = {
-        "tag_name": tag, "target_commitish": commit, "name": tag,
-        "body": f"Built from commit {commit}.", "draft": False, "prerelease": True,
-        "make_latest": "false",
-    }
+    request = release_words(commit, tag, False) | {"make_latest": "false"}
     try:
         published = api([
             "api", "-X", "PATCH", f"repos/{repo}/releases/{release_id}", "--input", "-",
