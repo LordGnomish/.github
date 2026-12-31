@@ -109,6 +109,17 @@ tests = [
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
 
+[checks.tests-stay]
+files = ["action.yml", "read_tests.py", "test_read_tests.py", "test_tests_stay.py", "tests_stay.py"]
+tests = [
+    "test_read_tests.Languages.test_language_of", "test_read_tests.Languages.test_a_long_file", "test_read_tests.Rust.test_finds_the_tests",
+    "test_read_tests.Rust.test_cfg_test_is_not_a_skip", "test_read_tests.Rust.test_skipped_tests", "test_read_tests.Rust.test_cfg_makes_skipped",
+    "test_read_tests.Rust.test_not_in_comments_or_texts", "test_tests_stay.TheTests.test_gone", "test_tests_stay.TheTests.test_nothing_is_lost",
+    "test_tests_stay.TheTests.test_moved", "test_tests_stay.TheTests.test_skipped", "test_tests_stay.TheTests.test_two_tests_with_one_name",
+    "test_tests_stay.TheTests.test_one_line_each", "test_tests_stay.TheTests.test_only_ordinary_files", "test_tests_stay.TheTests.test_git_replace_does_not_count",
+    "test_tests_stay.TheTests.test_what_lies_here",
+]
+
 [checks.gates]
 files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
 tests = [
