@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-ACTIONLINT = "1.7.12"
+ACTIONLINT = "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_{}.tar.gz"
 ARCHIVES = {
     ("Linux", "x86_64"): ("linux_amd64", "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),
     ("Linux", "aarch64"): ("linux_arm64", "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"),
@@ -241,7 +241,7 @@ def actionlint():
     kind, digest = ARCHIVES.get((platform.system(), platform.machine()), ("", ""))
     if not kind:
         raise Bad("it has no checksum here for this machine")
-    with urllib.request.urlopen(f"https://github.com/rhysd/actionlint/releases/download/v{ACTIONLINT}/actionlint_{ACTIONLINT}_{kind}.tar.gz", timeout=60) as response:
+    with urllib.request.urlopen(ACTIONLINT.format(kind), timeout=60) as response:
         archive = response.read()
     if hashlib.sha256(archive).hexdigest() != digest:
         raise Bad("it does not have its checksum")
