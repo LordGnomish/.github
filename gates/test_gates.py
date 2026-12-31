@@ -13,6 +13,7 @@ ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", 
 COMMIT, OTHER = "0123456789" * 4, "9876543210" * 4
 EXAMPLE = "/repos/LordGnomish/example"
 RULES, COMPARE = f"{EXAMPLE}/rules/branches/main", f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
+NEWEST = "git/ref/heads/main"
 OURS, TESTS = ["size", "secrets", "workflows", "known-holes", "gates"], ".github/workflows/tests.yml"
 UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
 WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {runs-on: MACHINE}\n"
@@ -31,7 +32,8 @@ GOOD = {gates.GATES: caller(), TESTS: WORKFLOW, gates.LIST: LISTED, "tests.py": 
 def rules(*names):
     """What GitHub says about main. Only one kind of rule asks for jobs."""
     checks = [{"context": name, "integration_id": 15368} for name in names]
-    return [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {"required_status_checks": checks}}]
+    parameters = {"required_status_checks": checks, "strict_required_status_checks_policy": True}
+    return [{"type": "deletion"}, {"type": "required_status_checks", "parameters": parameters}]
 
 
 def entry(path, content, days=60):
@@ -72,8 +74,11 @@ def setUpModule():
     gates.yq()  # once for all tests, and with the settings of this computer
 
 
-def make(place, main, change, machine=UBUNTU):
-    """Main with these files on top of the good ones, and a pull request merged into it, as GitHub does it for a look."""
+def make(place, main, change, machine=UBUNTU, before=None):
+    """Main with these files on top of the good ones, and a pull request merged into it, as GitHub does it for a look.
+
+    With `before` it is merged into a branch with these files on top of main, where it was before somebody turned it to main.
+    Gives back the number of main."""
     def git(*words):
         return subprocess.run(["git", *words], cwd=place, env=ENVIRONMENT, check=True, capture_output=True).stdout
 
@@ -101,34 +106,43 @@ def make(place, main, change, machine=UBUNTU):
 
     git("init", "--initial-branch=main")
     commit(GOOD | main)
+    number = git("rev-parse", "HEAD").decode().strip()
     if change is not None:
         commit(change)
         git("reset", "--hard", "HEAD^")
+        if before is not None:
+            commit(before)
         git("merge", "--no-ff", "--no-edit", "ORIG_HEAD")
+    return number
 
 
 class Case(unittest.TestCase):
     def setUp(self):
         GitHub.answers = {COMPARE: {"status": "ahead"}, RULES: rules(*OURS, "tests")}
 
-    def variables(self, place, change, private):
+    def numbers(self, place, *names):
+        words = ["git", "rev-parse", *names]
+        return subprocess.run(words, cwd=place, env=ENVIRONMENT, capture_output=True, text=True, check=True).stdout.split()
+
+    def variables(self, place, change, private, number):
         """What GitHub sets for a run. If private is None, the event does not name the repository."""
         event = Path(place, ".git/event.json")
         payload = {} if private is None else {"repository": {"private": private}}
-        ask = ["git", "log", "-1", "--format=%H %P"]
-        sha, *parents = subprocess.run(ask, cwd=place, env=ENVIRONMENT, capture_output=True, text=True, check=True).stdout.split()
         if change is not None:
-            payload |= {"number": 7, "pull_request": {"base": {"ref": "main", "sha": parents[0]}, "head": {"sha": parents[1]}}}
+            head = self.numbers(place, "HEAD^2")[0]
+            payload |= {"number": 7, "pull_request": {"merged": False, "base": {"ref": "main", "sha": number}, "head": {"sha": head}}}
         event.write_text(json.dumps(payload))
         ref, into = ("refs/heads/main", "") if change is None else ("refs/pull/7/merge", "main")
         return ENVIRONMENT | {
             "GITHUB_ACTION_PATH": f"/any/_actions/LordGnomish/.github/{COMMIT}/gates", "GITHUB_REPOSITORY": "LordGnomish/example",
             "GITHUB_REF": ref, "GITHUB_BASE_REF": into, "GITHUB_EVENT_PATH": str(event), "GITHUB_TOKEN": "invented",
-            "GITHUB_SHA": sha, "GITHUB_EVENT_NAME": "push" if change is None else "pull_request",
+            "GITHUB_SHA": self.numbers(place, "HEAD")[0], "GITHUB_EVENT_NAME": "push" if change is None else "pull_request",
             "GITHUB_API_URL": f"http://127.0.0.1:{SERVER.server_port}"}
 
-    def expect(self, reasons, change=None, main=(), private=False, event_change=None, says="^", **more):
-        """Main, or a pull request with this change, is red for exactly these reasons, in this order."""
+    def expect(self, reasons, change=None, main=(), private=False, before=None, event=None, newest=None, git=None, says=None, **more):
+        """Main, or a pull request with this change, is red for exactly these reasons, in this order.
+
+        `event` changes the event, `newest` is what GitHub calls the newest main, `git` is one more command in the folder."""
         main = dict(main)
         event_private = GitHub.answers.get(EXAMPLE, {}).get("private") if private is None else private
         machine = UBUNTU
@@ -139,16 +153,25 @@ class Case(unittest.TestCase):
             machine = own[0] if own else OWN
         said = io.StringIO()
         with tempfile.TemporaryDirectory() as place:
-            make(place, main, change, machine)
-            variables = self.variables(place, change, private)
-            if event_change:
-                event = Path(variables["GITHUB_EVENT_PATH"])
-                payload = json.loads(event.read_text())
-                event.write_text(json.dumps(event_change(payload)))
-            with mock.patch.dict(os.environ, variables | more, clear=True), contextlib.chdir(place), contextlib.redirect_stdout(said):
+            number = make(place, main, change, machine, before)
+            variables = self.variables(place, change, private, number)
+            variables |= {name: value(variables[name]) if callable(value) else value for name, value in more.items()}
+            if event:
+                path = Path(place, ".git/event.json")
+                path.write_text(json.dumps(event(json.loads(path.read_text()))))
+            if git:
+                subprocess.run(["git", *git], cwd=place, env=ENVIRONMENT, capture_output=True, check=True)
+                variables["GITHUB_SHA"] = self.numbers(place, "HEAD")[0]
+            here, *parents = self.numbers(place, "HEAD", "HEAD^{tree}", "HEAD^@")
+            known = {f"/repos/{variables['GITHUB_REPOSITORY']}/{NEWEST}": {"object": {"sha": newest or number}}}
+            with (mock.patch.object(GitHub, "answers", known | GitHub.answers), mock.patch.dict(os.environ, variables, clear=True),
+                    contextlib.chdir(place), contextlib.redirect_stdout(said)):
                 red = gates.main()
         self.compare(reasons, red, said.getvalue())
-        self.assertRegex(said.getvalue(), says)
+        first = f"Looked at: commit {here}, tree {parents[0]}, parents {' and '.join(parents[1:]) or 'none'}\n"
+        self.assertEqual(said.getvalue()[:len(first)], first)
+        self.assertEqual("main has moved" in said.getvalue(), says is not None)
+        self.assertIn(says or "", said.getvalue())
 
     def compare(self, reasons, red, said):
         found = [line for line in said.splitlines() if line.startswith("RED: ")]
@@ -422,7 +445,7 @@ class TheMachines(Case):
 
 class TheAnswers(Case):
     def test_github_answers_with_an_error(self):
-        for address, status in (COMPARE, 500), (RULES, 403), (RULES, 404):
+        for address, status in (COMPARE, 500), (RULES, 403), (RULES, 404), (f"{EXAMPLE}/{NEWEST}", 404):
             GitHub.answers = {COMPARE: {"status": "ahead"}, RULES: rules(*OURS, "tests"), address: status}
             self.expect([f"no whole answer to {address}"], {})
 
@@ -433,6 +456,8 @@ class TheAnswers(Case):
             self.expect([f"no whole answer to {RULES}"], {})
         GitHub.answers |= {RULES: rules(*OURS, "tests"), COMPARE: b"{}"}
         self.expect([f"no whole answer to {COMPARE}"], {})
+        GitHub.answers |= {COMPARE: {"status": "ahead"}, f"{EXAMPLE}/{NEWEST}": {"object": None}}
+        self.expect([f"no whole answer to {EXAMPLE}/{NEWEST}"], {})
 
     def test_the_next_page_counts_and_has_to_come(self):
         GitHub.answers[RULES] = rules(*OURS) + [{"type": "deletion"}] * 98 + rules("tests", "more")
@@ -445,10 +470,25 @@ class TheAnswers(Case):
             GitHub.answers[RULES] = answer
             self.expect([f"do not ask for {sorted(OURS)}"], {})
 
-    def test_a_question_without_the_token(self): self.expect(["HTTPError 401"] * 2, {}, GITHUB_TOKEN="")
+    def test_main_has_to_ask_for_its_newest_commit(self):
+        answer = rules(*OURS, "tests")
+        for value in False, None, "true":
+            answer[1]["parameters"]["strict_required_status_checks_policy"] = value
+            GitHub.answers[RULES] = answer
+            self.expect(["let in a branch without the newest main"], {})
+        del answer[1]["parameters"]["strict_required_status_checks_policy"]
+        self.expect(["let in a branch without the newest main"], {})
+        for more in rules("tests"), [{"type": "deletion"}] * 100:  # one rule that asks for it is enough, also on another page, because it holds for all
+            GitHub.answers[RULES] = answer + rules("tests") + more
+            self.expect([], {})
+
+    def test_a_question_without_the_token(self):
+        self.expect(["HTTPError 401"] * 2, GITHUB_TOKEN="")
+        self.expect(["HTTPError 401"], {}, GITHUB_TOKEN="")
 
     def test_a_real_run_asks_only_github(self):
-        self.expect(["a real run asks only https://api.github.com, and not http://127.0.0.1"] * 2, {}, GITHUB_ACTIONS="true")
+        for change, times in (None, 2), ({}, 1):
+            self.expect(["a real run asks only https://api.github.com, and not http://127.0.0.1"] * times, change, GITHUB_ACTIONS="true")
 
 
 class TheRun(Case):
@@ -456,13 +496,14 @@ class TheRun(Case):
         action = (HERE / "action.yml").read_text()
         with tempfile.TemporaryDirectory() as place, tempfile.TemporaryDirectory() as tools:
             # Python must not take this json.py, and the files of the commit count, not those in the folder. There they have other ends of lines
-            make(place, {}, {"json.py": "raise SystemExit\n", ".gitattributes": "* text eol=crlf\n", "tests.py": "new\n"})
+            number = make(place, {}, {"json.py": "raise SystemExit\n", ".gitattributes": "* text eol=crlf\n", "tests.py": "new\n"})
+            GitHub.answers[f"{EXAMPLE}/{NEWEST}"] = {"object": {"sha": number}}
             subprocess.run(["git", "clone", "-q", f"--depth={re.search('fetch-depth: (.*)', action)[1]}", f"file://{place}", f"{tools}/work"], check=True)
             Path(tools, "python3").symlink_to(sys.executable)
             Path(tools, COMMIT).mkdir()
             Path(tools, COMMIT, "gates").symlink_to(HERE)
             outside = {name: value for name, value in os.environ.items() if not name.startswith("GITHUB_")}
-            github = self.variables(place, {}, False) | {"GITHUB_ACTION_PATH": f"{tools}/{COMMIT}/gates", "PATH": f"{tools}:{os.environ['PATH']}", "PYTHONPATH": ".", "TMPDIR": tools}
+            github = self.variables(place, {}, False, number) | {"GITHUB_ACTION_PATH": f"{tools}/{COMMIT}/gates", "PATH": f"{tools}:{os.environ['PATH']}", "PYTHONPATH": ".", "TMPDIR": tools}
             done = subprocess.run(["bash", "-c", re.search("run: (.*)", action)[1]], cwd=f"{tools}/work", env=outside | github, capture_output=True, text=True, check=False)
             self.assertEqual((done.stderr, len(os.listdir(tools))), ("", 3))  # nothing stays behind
         self.compare([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], bool(done.returncode), done.stdout)
@@ -473,26 +514,56 @@ class TheRun(Case):
             self.expect(["this is only for main and for a pull request into it"], change, **variables)
 
     def test_the_commit_that_lies_here_is_the_one_of_the_event(self):
-        for change in None, {}:
-            for value in "", OTHER, OTHER[:12]:
-                self.expect(["the commit that lies here is not the one of the event"], change, GITHUB_SHA=value)
-        self.expect([], None, GITHUB_EVENT_NAME="schedule", says=r"Looked at: commit [0-9a-f]{40}, tree [0-9a-f]{40}\n")
-        self.expect(["main is looked at after a push and every day"], None, GITHUB_EVENT_NAME="workflow_dispatch")
+        for change in None, {"tests.py": "new\n"}:  # that file is protected, but when this is wrong nothing else is looked at
+            for value in "", OTHER, OTHER[:12], lambda right: right[:12]:
+                self.expect(["the event is about another commit: '"], change, GITHUB_SHA=value)
+        self.expect([], GITHUB_EVENT_NAME="schedule")
+        self.expect([], {"HEAD": "a file with this name\n"})
+
+    def test_main_itself_has_a_push_and_the_run_of_every_day(self):
+        def pull(**more):
+            return lambda event: event | {"number": 7, "pull_request": {"base": {"ref": "main", "sha": OTHER}, "head": {"sha": OTHER}} | more}
+        self.expect([], event=pull(merged=True), GITHUB_EVENT_NAME="pull_request")  # its text was changed after it was in
+        for name, merged in ("pull_request", False), ("pull_request", "true"), ("pull_request_target", True), ("workflow_dispatch", True), ("", True):
+            self.expect([f"main is looked at after a push and every day, and not for {name!r}"], event=pull(merged=merged), GITHUB_EVENT_NAME=name)
+        self.expect(["do not say which pull request this is: KeyError"], GITHUB_EVENT_NAME="pull_request")
 
     def test_the_event_is_about_this_pull_request(self):
         def pull(**more):
             return lambda event: event | {"pull_request": event["pull_request"] | more}
-        self.expect([], {}, says=r"Pull request 7: base [0-9a-f]{40}, head [0-9a-f]{40}\n")
-        for change in (lambda event: event | {"number": 8}), pull(base={"ref": "other", "sha": OTHER}), pull(head={"sha": OTHER}):
-            self.expect(["the event is about another pull request, another head or another base"], {}, event_change=change)
-        for change in (lambda event: event | {"pull_request": None}), (lambda event: {"pull_request": event["pull_request"]}), pull(head={}):
-            self.expect(["the event does not say which pull request this is"], {}, event_change=change)
-        self.expect(["the event is about another pull request"], {}, GITHUB_EVENT_NAME="pull_request_target")
+        for event in (lambda event: event | {"number": 8}), pull(base={"ref": "other", "sha": OTHER}), pull(head={"sha": OTHER}):
+            self.expect(["the event is about another pull request, another head or another base"], {}, event=event)
+        self.expect(["the event is about another pull request, another head or another base"], {}, GITHUB_EVENT_NAME="pull_request_target")
+        for event in (lambda event: []), (lambda event: {"pull_request": event["pull_request"]}), pull(head={}), *(
+                pull(base={"ref": "main", "sha": value}) for value in (None, "", [], OTHER[:12], f"\n::error::{OTHER}")):
+            self.expect(["do not say which pull request this is"], {}, event=event)
+        for place in "/not/there", "checks.toml", "odd":  # the last one is no text at all, and nothing of it may come out
+            self.expect(["do not say which pull request this is"], {"odd": "invented \udcff"}, GITHUB_EVENT_PATH=place)
 
-    def test_main_has_moved_since_the_last_commit_of_the_pull_request(self):
+    def test_what_lies_here_is_put_together_out_of_main_and_the_head(self):
+        def out_of(*parents):
+            """The same files, put together out of other commits."""
+            return ["-c", "alias.x=!git reset --hard $(git commit-tree 'HEAD^{tree}' -m x " + " ".join(f"-p {one}" for one in parents) + ")", "x"]
+        for parents in (), ("HEAD^1",), ("HEAD^1", "HEAD^2", "HEAD"):
+            self.expect(["do not say which pull request this is: ValueError"], {"tests.py": "new\n"}, git=out_of(*parents))
+        self.expect(["the event is about another pull request, another head or another base"], {}, git=out_of("HEAD^2", "HEAD^1"))
+        self.expect(["and that is not main"], {}, git=out_of("HEAD", "HEAD^2"))
+
+    def test_a_pull_request_that_was_turned_to_main(self):
+        """GitHub goes on showing it put together with the branch where it was before. In there nobody protects tests.py."""
+        change, before = {"tests.py": "new\n"}, {gates.LIST: 'files = ["scanner.toml"]\n'}
+        self.expect(["and that is not main. Bring the newest main into the branch"], change, before=before)
+        self.expect([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], change)
+
+    def test_main_has_moved(self):
         def older(event):
             return event | {"pull_request": event["pull_request"] | {"base": {"ref": "main", "sha": OTHER}}}
-        self.expect([], {}, event_change=older, says=f"main has moved since the last commit of this pull request. The event still names {OTHER}")
+        self.expect([], {}, event=older)  # after a push the event still has the old main, and what lies here has the newest one
+        self.expect([], {}, newest=OTHER, says=f"main has moved since, to {OTHER}. That has to come into the branch before this can go in\n")
+        self.expect(["and that is not main"], {}, event=older, newest="e" * 40)
+
+    def test_what_git_replace_has_put_there_does_not_count(self):
+        self.expect([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], {"tests.py": "new\n"}, git=["replace", "HEAD^{tree}", "HEAD^1^{tree}"])
 
     def test_another_yq_does_not_start(self):
         gates.yq.cache_clear()

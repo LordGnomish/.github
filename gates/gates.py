@@ -39,10 +39,15 @@
    checks.toml in the shared repository. Two entries with the same path and sha256 are red. A list missing from the base
    protects nothing, so the first pull request can bring it.
 
-5. The commit that lies here is not the one of the event. For a pull request its number, its head and main have to be the
-   ones of the event, and for main it has to be a push or the run of every day. Before anything else it says which commit,
-   which tree and which two parents it has looked at. When main has moved since the last commit of the pull request, the
-   event still names the old base, and it says that too. That is no mistake: main asks for its newest commit by itself.
+5. What lies here is not what the event is about. Before anything else it says which commit, which tree and which parents it
+   has looked at. The commit has to be the one of the event. For a pull request the number, the head and the name of the
+   base have to be the ones of the event too, and the commit has to be put together out of main and this head. Main is the
+   commit that the event names or the newest one that GitHub names, because after a push the event still has the old one.
+   When a pull request is turned to main, GitHub can go on showing it put together with the branch where it was before.
+   Then nothing here has looked at main, and this is red until the newest main comes into the branch. When main has moved
+   since, it says so. That is not red, because the rules of main have to ask that its newest commit is in the branch. When
+   they ask for jobs and not for that, this is red. For main itself the event has to be a push, the run of every day, or a
+   change of the text of a pull request that is in already. When one of these is not right, nothing else is looked at.
 
 caller.yml is only for pull requests into main. A part that goes into another branch first has no result of these jobs
 there, so none can count too early. When somebody turns it to main, GitHub starts the workflow, because caller.yml has the
@@ -74,7 +79,8 @@ class Bad(Exception):
 
 
 def git(*words):
-    done = subprocess.run(["git", *words], capture_output=True, check=False)
+    """What git says. Something that was put in the place of a commit, a tree or a file with git replace does not count."""
+    done = subprocess.run(["git", *words], env=os.environ | {"GIT_NO_REPLACE_OBJECTS": "1"}, capture_output=True, check=False)
     if done.returncode:
         raise Bad(f"git {words[0]} does not work: {done.stderr.decode(errors='replace').strip()}")
     return done.stdout
@@ -166,16 +172,17 @@ def caller_problems(head, machine):
 
 
 def asked_jobs():
-    """The contexts that main asks for, and those whose integration_id is not GitHub Actions."""
-    asked, wrong = set(), []
+    """The contexts that main asks for, those whose integration_id is not GitHub Actions, and whether a branch needs the newest main."""
+    asked, wrong, newest = set(), [], False
     for page in itertools.count(1):
         found, more = ask(f"/repos/{os.environ['GITHUB_REPOSITORY']}/rules/branches/main?per_page=100&page={page}", lambda rules: [
-            (check["context"], check.get("integration_id")) for rule in rules if rule["type"] == "required_status_checks"
-            for check in rule["parameters"]["required_status_checks"]])
-        asked.update(name for name, _ in found)
-        wrong.extend(one for one in found if one[1] != 15368)
+            (check["context"], check.get("integration_id"), rule["parameters"].get("strict_required_status_checks_policy") is True)
+            for rule in rules if rule["type"] == "required_status_checks" for check in rule["parameters"]["required_status_checks"]])
+        asked.update(name for name, _, _ in found)
+        wrong.extend((name, number) for name, number, _ in found if number != 15368)
+        newest = newest or any(strict for _, _, strict in found)
         if not more:
-            return asked, wrong
+            return asked, wrong, newest
 
 
 @functools.cache
@@ -263,12 +270,14 @@ def jobs_of(files):
 
 def job_problems(head, machine):
     """Do required checks have the right origin, one job, a full run, and a safe machine?"""
-    asked, wrong = asked_jobs()
+    asked, wrong, newest = asked_jobs()
     jobs = list(jobs_of(head))
     called = [(job.path, name, job.reasons) for job in jobs for name in job.names]
     print(f"The rules of main ask for {sorted(asked)}")
     for name, number in wrong:
         yield f"the rules of main name {name!r}, but its integration_id is {number!r}, and not 15368"
+    if asked and not newest:
+        yield "the rules of main let in a branch without the newest main (strict_required_status_checks_policy)"
     if missing := {name for path, name, _ in called if path == GATES} - asked:
         yield f"the rules of main do not ask for {sorted(missing)}, but {GATES} has them"
     if missing := asked - {name for _, name, _ in called}:
@@ -414,44 +423,46 @@ def entry_problems(head):
             yield f"entry {number} of {LIST} was used. Delete it"
 
 
-def what_lies_here(ref):
-    """Says what this run looks at. It has to be the commit of the event, and nothing that somebody has put in its place."""
-    commit, tree, *parents = git("show", "-s", "--format=%H %T %P", "HEAD").decode().split()
+def what_lies_here(ref, into):
+    """Says what lies here. When it is not what the event is about, this ends with a Bad."""
+    commit, tree, *parents = git("rev-parse", "HEAD^{commit}", "HEAD^{tree}", "HEAD^@").decode().split()
+    print(f"Looked at: commit {commit}, tree {tree}, parents {' and '.join(parents) or 'none'}")
+    if not re.fullmatch(r"refs/(heads/main|pull/\d+/merge)", ref) or into != "main":
+        raise Bad(f"this is only for main and for a pull request into it, and not for {ref!r} into {into!r}")
     if commit != os.environ.get("GITHUB_SHA"):
-        raise Bad("the commit that lies here is not the one of the event")
-    print(f"Looked at: commit {commit}, tree {tree}")
+        raise Bad(f"the event is about another commit: {os.environ.get('GITHUB_SHA')!r}")
     kind = os.environ.get("GITHUB_EVENT_NAME")
-    if not (number := re.fullmatch(r"refs/pull/(\d+)/merge", ref)):
-        if kind not in ("push", "schedule"):
-            raise Bad(f"main is looked at after a push and every day, and not for {kind!r}")
-        return
     try:
-        base, head = parents
-        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        if ref == "refs/heads/main":
+            # GitHub names main for a pull request that is in already, too, and somebody can still change its text
+            if kind in ("push", "schedule") or kind == "pull_request" and event["pull_request"]["merged"] is True:
+                return
+            raise Bad(f"main is looked at after a push and every day, and not for {kind!r}")
         pull = event["pull_request"]
-        named = kind, str(event["number"]), pull["base"]["ref"], pull["head"]["sha"]
-        before = pull["base"]["sha"]
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise Bad(f"the event does not say which pull request this is: {error!r}") from error
-    if named != ("pull_request", number[1], "main", head):
+        named = kind, f"refs/pull/{event['number']}/merge", pull["base"]["ref"], pull["head"]["sha"]
+        base, head = parents
+        before = re.fullmatch("[0-9a-f]{40}", pull["base"]["sha"])[0]
+    except (OSError, ValueError, KeyError, TypeError) as error:  # only the kind of error, because its text can have the whole event in it
+        raise Bad(f"the event and the parents do not say which pull request this is: {type(error).__name__}") from error
+    if named != ("pull_request", ref, "main", head):
         raise Bad(f"the event is about another pull request, another head or another base: {named}")
-    print(f"Pull request {number[1]}: base {base}, head {head}")
-    if base != before:
-        print(f"main has moved since the last commit of this pull request. The event still names {before}")
+    newest, _ = ask(f"/repos/{os.environ['GITHUB_REPOSITORY']}/git/ref/heads/main", lambda answer: answer["object"]["sha"])
+    if base not in (before, newest):
+        raise Bad(f"it is put together with {base}, and that is not main. Bring the newest main into the branch, then GitHub puts it together anew")
+    if base != newest:
+        print(f"main has moved since, to {newest}. That has to come into the branch before this can go in")
 
 
 def main():
     ref, into = os.environ.get("GITHUB_REF", ""), os.environ.get("GITHUB_BASE_REF") or "main"
+    try:
+        what_lies_here(ref, into)
+    except (Bad, OSError) as why:
+        print(f"RED: {why}")
+        return True
     # GitHub shows a pull request as if it were merged, so its base is the first parent. The base of main is main itself.
     red, base, head = [], files_of("HEAD^1" if ref.startswith("refs/pull/") else "HEAD"), files_of("HEAD")
-    if not re.fullmatch(r"refs/(heads/main|pull/\d+/merge)", ref) or into != "main":
-        red.append(f"this is only for main and for a pull request into it, and not for {ref!r} into {into!r}")
-    else:
-        try:
-            what_lies_here(ref)
-        except (Bad, OSError) as why:
-            print(f"RED: {why}")
-            return True
     try:
         machine = machine_of(base, head, is_private())
     except (Bad, OSError) as why:
