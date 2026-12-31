@@ -1,4 +1,5 @@
 """A codeql that is played: it reads every file, finds nothing by itself, and writes down its words. And a small repository for it."""
+import datetime
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECK = HERE / "code_scan.py"
+LIST = ".github/code-scan.toml"
 # Nothing of this computer comes in: no setting of git, and no pull request that these tests run for.
 ENVIRONMENT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -81,6 +83,18 @@ def finding(path="a.py", line=3, rule="py/bad-thing", message="This is bad.", pl
     where = {"artifactLocation": {"uri": path.replace(" ", "%20")}, "region": {"startLine": line, "startColumn": 1}}
     return {"ruleId": rule, "message": {"text": message}, "locations": [{"physicalLocation": where}],
             "partialFingerprints": {"primaryLocationLineHash": place}}
+
+
+def days(number):
+    """The date this many days from today."""
+    return str(datetime.date.today() + datetime.timedelta(days=number))
+
+
+def entry(kind, *words, wait=10, reason="It has to be."):
+    """One entry for the list, with these words for what it is about."""
+    names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}
+    texts = [f"{name} = {json.dumps(word)}\n" for name, word in zip((*names[kind], "reason"), (*words, reason), strict=True)]
+    return f"[[{kind}]]\n{''.join(texts)}waits_until = {days(wait)}\n"
 
 
 class Played(unittest.TestCase):
