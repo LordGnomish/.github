@@ -1,0 +1,30 @@
+# A trial for C16-16. It never goes into main: does a part of a chain get its checks when it is turned to main?
+name: Turned to main
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  turned-to-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      ACTION: ${{ github.event.action }}
+      BASE: ${{ github.event.pull_request.base.ref }} ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          echo "event: $ACTION"
+          echo "base:  $BASE"
+          echo "head:  $HEAD"
+          echo "sha:   $GITHUB_SHA"
+          git log -1 --format='tree:  %T%nparents: %P'
