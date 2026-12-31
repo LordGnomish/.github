@@ -3,7 +3,8 @@
 
 A file that was only moved adds nothing. A binary file counts as 1 for every 10,000 bytes that it begins.
 
-In GitHub it needs no arguments: HEAD is the merge of the pull request into the newest base, and BASE its first parent.
+In GitHub it needs no arguments: HEAD is the merge of the pull request into its base, and BASE its first parent. When
+somebody changes the text of a pull request that is in already, there is nothing to count.
 On this computer: size.py BASE HEAD [NUMBER]. The number matters only if the pull request has an entry in the list.
 
 The list is .github/pull-request-size.toml. Only the one in BASE counts, and everything in it can be left out:
@@ -24,6 +25,7 @@ with /. There are no stars.
 """
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -43,6 +45,14 @@ def git(*words):
     return done.stdout.decode(errors="surrogateescape")
 
 
+def is_in_already():
+    """Somebody changes the text of a pull request that is in already. GitHub shows main then, and not the pull request."""
+    if (os.environ.get("GITHUB_EVENT_NAME"), os.environ.get("GITHUB_REF")) != ("pull_request", "refs/heads/main"):
+        return False
+    with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
+        return json.load(event)["pull_request"]["merged"] is True
+
+
 def arguments():
     """BASE, HEAD and the number of the pull request, or None if nobody knows it."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -52,6 +62,9 @@ def arguments():
     given = parser.parse_args()
     merge = re.fullmatch(r"refs/pull/(\d+)/merge", os.environ.get("GITHUB_REF", ""))
     if not given.base and not merge:
+        if is_in_already():
+            print("This pull request is in already, so there is nothing to count.")
+            sys.exit()
         sys.exit("Without BASE and HEAD this works only in GitHub, and only for the event pull_request.")
     return given.base or "HEAD^1", given.head, given.number or (merge and int(merge[1]))
 

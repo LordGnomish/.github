@@ -6,7 +6,7 @@ description: Red if a pull request adds more than 600 lines that are written by 
 runs:
   using: composite
   steps:
-    - name: The merge of the pull request into the newest base, and its parents
+    - name: The merge of the pull request into its base, and its parents
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
