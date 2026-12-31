@@ -8,7 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 COPY = HERE.parent / "copy"
-LOWEST = "minimum_version = ssl.TLSVersion.TLSv1_3"
+LOWEST = "minimum_version = ssl.TLSVersion.TLSv1_2"
 CHANGES = {
     "cave-smart-home": [
         ("deploy/check/then_answers.py", "            TLS = ssl.create_default_context(cafile=certificate)\n", f"            context = ssl.create_default_context(cafile=certificate)\n            context.{LOWEST}\n            TLS = context\n"),
@@ -26,7 +26,7 @@ CHANGES = {
         want(!two.contains(&word), format!("debug leaks '{word}': '{two}'"))?;
 '''),
     ],
-    "cave-smart-home-blood": [("research/hue-runtime-api/test_native_api.py", '    client_ctx=ssl.create_default_context(cafile=str(d/"api.pem"))\n', '    client_ctx=ssl.create_default_context(cafile=str(d/"api.pem"));client_ctx.minimum_version=ssl.TLSVersion.TLSv1_3\n')],
+    "cave-smart-home-blood": [("research/hue-runtime-api/test_native_api.py", '    client_ctx=ssl.create_default_context(cafile=str(d/"api.pem"))\n', '    client_ctx=ssl.create_default_context(cafile=str(d/"api.pem"));client_ctx.minimum_version=ssl.TLSVersion.TLSv1_2\n')],
 }
 for path, old, new in CHANGES[sys.argv[1]]:
     text = (COPY / path).read_text()
