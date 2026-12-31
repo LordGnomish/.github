@@ -1,5 +1,5 @@
 name: Algorithms
-description: Red if an RSA or elliptic-curve name has no current reason in .github/algorithms.toml. For pull_request, and every day with schedule. See algorithms.py
+description: Red if the code names an old kind of key and .github/algorithms.toml has no entry for it that counts today. See algorithms.py
 
 runs:
   using: composite
@@ -8,7 +8,7 @@ runs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: .algorithms # so that the other files of the job stay as they are
-        # one more line stands here
+        persist-credentials: false
     - name: Check the names and their list
       run: python3 -I "$GITHUB_ACTION_PATH/algorithms.py"
       working-directory: .algorithms
