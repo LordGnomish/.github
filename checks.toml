@@ -130,8 +130,19 @@ tests = [
 ]
 
 [checks.publish-build]
-files = ["action.yml", "publish.py", "test_inputs.py"]
+files = ["action.yml", "publish.py", "test_inputs.py", "test_publish.py"]
 tests = [
     "test_inputs.Inputs.test_good_input_goes_on", "test_inputs.Inputs.test_a_name_that_is_not_right", "test_inputs.Inputs.test_a_folder_that_is_not_right",
     "test_inputs.Inputs.test_how_many_files", "test_inputs.Inputs.test_a_list_of_packages_that_is_none",
+    "test_publish.PublishTests.test_right_run", "test_publish.PublishTests.test_stops_before_and_after_each_call", "test_publish.PublishTests.test_tag_at_other_commit",
+    "test_publish.PublishTests.test_public_release_already", "test_publish.PublishTests.test_tag_at_right_commit_without_release",
+    "test_publish.PublishTests.test_two_old_drafts_are_deleted", "test_publish.PublishTests.test_somebody_else_makes_tag", "test_publish.PublishTests.test_no_signature",
+    "test_publish.PublishTests.test_other_predicate_kind_only", "test_publish.PublishTests.test_predicate_differs_in_one_value",
+    "test_publish.PublishTests.test_predicate_key_order_is_right", "test_publish.PublishTests.test_asset_comes_back_with_other_bytes",
+    "test_publish.PublishTests.test_asset_missing_at_last_look", "test_publish.PublishTests.test_longer_tag_is_not_ours",
+    "test_publish.PublishTests.test_public_release_on_second_page", "test_publish.PublishTests.test_signature_calls_have_all_words",
+    "test_publish.PublishTests.test_signature_exit1_with_good_list", "test_publish.PublishTests.test_signature_empty_list",
+    "test_publish.PublishTests.test_final_look_wrong", "test_publish.PublishTests.test_patch_body_is_exact",
+    "test_publish.PublishTests.test_upload_answer_wrong_name_or_size", "test_publish.PublishTests.test_id_not_a_number",
+    "test_publish.PublishTests.test_no_input_calls_have_empty_stdin",
 ]
