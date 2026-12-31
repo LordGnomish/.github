@@ -290,17 +290,19 @@ class TheJobs(Case):
         conditions = ["always()", "!cancelled()", "!cancelled() && steps.earlier.outcome == 'success'"]
         for job in "tests", "second":
             for condition in conditions:
-                for text in condition, "${{  " + condition + "  }}":
-                    changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(repr(text)))
+                for text in condition, "${{  " + condition + "  }}", " " + condition.replace("()", "(  )").replace(" ", "\n "):
+                    changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(json.dumps(text)))
                     self.expect([], {TESTS: changed})
 
     def test_a_step_if_that_can_keep_it_away(self):
         steps = ("    steps:\n      - id: earlier\n        run: echo first\n      - if: {}\n        run: echo second\n"
                  "      - id: later\n        run: echo third\n")
-        conditions = [repr(text) for text in ("false", "true", "", "success()", "failure()", "cancelled()", "always() && false",
-                                              "!cancelled() && steps.unknown.outcome == 'success'",
-                                              "!cancelled() && steps.later.outcome == 'success'")]
-        conditions += ["false", "true", "null", "[]"]
+        outcome = "!cancelled() && steps.{}.outcome == '{}'"
+        texts = ["false", "true", "", "success()", "failure()", "cancelled()", "always() && false", "!cancelled() || false"]
+        texts += [outcome.format(*pair) for pair in (("unknown", "success"), ("later", "success"), ("earlier", "failure"))]
+        texts += ["al ways()", "!can celled()", outcome.format("ear lier", "success"), outcome.format("earlier", "suc cess")]
+        texts += [outcome.format("earlier", " success"), "${{ always()", "always() }}", "${{ always() }} x", "${{ ${{ always() }} }}"]
+        conditions = [json.dumps(text) for text in texts] + ["false", "true", "null", "[]"]
         for job in "tests", "second":
             for condition in conditions:
                 changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(condition))
