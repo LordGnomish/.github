@@ -84,7 +84,7 @@ CLEAR = re.compile(
     r"""[a-z0-9][\w.-]* (\[[\w,. -]*\])? \s*==\s* \d[\w.!+-]* \s*(;[^$]*)?  # one version, and perhaps for which machines
     | (-e\s*|--editable[\s=]+)(?!\S*\.\.)\.[^\s"'\\$]* | \.(\[[^\s$]*\])?  # a folder of our own
     | (-[if]|--(index-url|extra-index-url|find-links|trusted-host|no-index|no-binary|only-binary|prefer-binary|require-hashes|pre
-        |all-releases|only-final|use-feature)) ([\s=]+[^\s"'\\$-][^\s"'\\$]*)?  # one option that brings no library""",
+        |all-releases|only-final|use-feature)) ([\s=]+(?!-)[^\s"'\\$]+)?  # one option that brings no library""",
     re.VERBOSE | re.IGNORECASE | re.ASCII,
 )
 
