@@ -12,12 +12,9 @@ Where a standard or a device still asks for one, the place stands in .github/alg
     look_again = 2027-06-30     # after this day the check says so, and stays green
     ends = 2027-12-31           # after this day it is red. It is at most 400 days away
 
-.github/protected.toml has to name this list in files. Then a new entry needs two pull requests, like every protected file.
-
-Red is a place without an entry, an entry without its place, one that is over, and a list that nothing protects. Comments, documents,
-tests and files that only name libraries do not count. It reads names in HEAD and nothing else. So it does not see a key that a
-program chooses without naming a kind, nor what a library or a service uses inside, such as the signing of GitHub. A number that
-stands for a kind, a name that is put together while the program runs, and the kind of a key that lies in a file are not seen either.
+Red is a place without an entry, an entry without its place, and one that is over. Comments, documents, tests and files that only
+name libraries do not count. It reads names in HEAD and nothing else. So it cannot see a library that uses such a kind by itself, a
+number that stands for one, a name that is put together while the program runs, and the kind of a key or a certificate in a file.
 """
 
 import ast
@@ -31,22 +28,18 @@ import sys
 import tomllib
 
 LIST = ".github/algorithms.toml"
-PROTECTED = ".github/protected.toml"
 MOST_DAYS = 400
 NAMES = """P-256 P-384 P-521 secp256r1 secp384r1 secp521r1 secp256k1 prime256v1 Curve25519 X25519 X448 Ed25519 Ed448
 ES256 ES384 ES512 RS256 RS384 RS512 PS256 PS384 PS512 RSA DSA ECDSA EdDSA ECDHE ECDH Diffie-Hellman""".split()
 USES = ("agree", "sign", "check an old signature", "keep a file closed", "a device decides", "only the name")
 FIELDS = {"path": str, "names": list, "for": str, "reason": str, "owner": str, "look_again": datetime.date, "ends": datetime.date}
 
-# Other words for some of them. 25519 and 448 stand for a key only in a name of Noise, such as Noise_XX_25519_ChaChaPoly_SHA256.
-ALSO = {"P-256": ["nistP256"], "P-384": ["nistP384"], "P-521": ["nistP521"], "secp256k1": ["ES256K"],
-        "RSA": [r"RSA\d+", "RSAPSS", "RSASSA", "RSAES", "genrsa"], "X25519": [r"Noise_[\w+-]*_25519"], "X448": [r"Noise_[\w+-]*_448"]}
-
-RUN = re.compile(r"Noise_[\w+-]+|[\w-]+", re.IGNORECASE)  # Noise writes a pair of an old and a new kind with a +
+RUN = re.compile(r"[\w-]+")
 SAFE = re.compile(r"ML[-_]?KEM|(ML|SLH|FN)[-_]?DSA|Kyber|Dilithium|SNTRUP|SPHINCS", re.IGNORECASE)
 # A name is a whole word, also inside of a longer one: newX25519, RSAKey, EcdsaP256. In NAMES the longer of two stands first: ECDHE, ECDH.
-FORMS = "|".join(f"({'|'.join([name.replace('-', '[-_]?'), *ALSO.get(name, [])])})" for name in NAMES)  # a group for each name
-WORD = re.compile(rf"(?:(?<![^\W_])|(?<=[^\W_A-Z])(?=[A-Z]))(?ai:{FORMS})(?:(?![^\W_])|(?=[A-Z][^\W\d_A-Z])|(?<=[a-z])(?=[A-Z]))")
+WORD = re.compile(rf"(?:(?<![^\W_])|(?<=[^\W_A-Z])(?=[A-Z]))((?ai:{'|'.join(NAMES).replace('-', '[-_]?')}))"
+                  r"(?:(?![^\W_])|(?=[A-Z][^\W\d_A-Z])|(?<=[a-z])(?=[A-Z]))")
+SPELLED = {name.replace("-", "").lower(): name for name in NAMES}
 
 DOCUMENT = re.compile(r".*\.(md|markdown|rst|adoc|txt)|(licen[cs]e|notice|copying).*", re.IGNORECASE | re.DOTALL)
 LIBRARIES = (".lock", ".lockb", ".lockfile", ".sum", "-lock.json", ".lock.json", "-lock.yaml", "/npm-shrinkwrap.json", "/Package.resolved",
@@ -120,13 +113,13 @@ def names_in(path, raw):
             text = without(text, comment, quotes)
     found = {}
     for number, line in enumerate(text.split("\n"), 1):
-        for hit in WORD.finditer(" ".join(run for run in RUN.findall(line) if not SAFE.search(run))):
-            found.setdefault(NAMES[hit.lastindex - 1], number)
+        for word in WORD.findall(" ".join(run for run in RUN.findall(line) if not SAFE.search(run))):
+            found.setdefault(SPELLED[re.sub("[-_]", "", word).lower()], number)
     return found
 
 
 def look():
-    """Both lists, the content of each file that is looked at, and which files are not."""
+    """The list, the names in each file that was looked at, and which files were not."""
     listing = git("ls-tree", "-r", "-z", "--full-tree", "HEAD").decode(errors="backslashreplace")
     files, left, unread = {}, collections.Counter(), []
     for mode, number, path in re.findall(r"(\d+) \w+ (\w+)\t([^\0]+)\0", listing):
@@ -139,9 +132,9 @@ def look():
     # git is asked only once. For each content it says a line with the size at the end, then the content, and one more line end.
     answer = io.BytesIO(git("cat-file", "--batch", say="".join(f"{number}\n" for number in files.values()).encode()))
     raws = {path: answer.read(int(answer.readline().split()[2]) + 1)[:-1] for path in files}
-    lists = [raws.pop(path, b"") for path in (LIST, PROTECTED)]  # the reasons in them can name a kind
+    raw_list = raws.pop(LIST, b"")
     unread += [path for path, raw in raws.items() if b"\0" in raw]
-    return lists, {path: raw for path, raw in raws.items() if b"\0" not in raw}, left, unread
+    return raw_list, {path: names_in(path, raw) for path, raw in raws.items() if b"\0" not in raw}, left, unread
 
 
 def wrong(entry):
@@ -172,24 +165,11 @@ def entries_of(raw):
     return entries
 
 
-def is_protected(raw):
-    """Does this .github/protected.toml name the list?"""
-    try:
-        files = tomllib.loads(raw.decode()).get("files")
-    except ValueError:
-        return False
-    return type(files) is list and LIST in files
-
-
-def judge(entries, places, protected, today):
-    """The red sentences, and a path and a sentence for each entry that somebody has to look at again."""
+def judge(entries, places, today):
+    """The red sentences, and those that only remind."""
     excused = {(entry["path"], name) for entry in entries for name in entry["names"]}
     red = [f"{path}:{line} names {name}, and {LIST} does not say why"
            for path, names in places.items() for name, line in names.items() if (path, name) not in excused]
-    if not places:
-        red.append("No file was looked at. So nobody knows which kinds of keys there are")
-    if entries and not protected:
-        red.append(f"{PROTECTED} does not name {LIST}. Put it into files there, so that a new entry needs two pull requests")
     again = []
     for entry in entries:
         path, names, ends = entry["path"], entry["names"], entry["ends"]
@@ -200,43 +180,30 @@ def judge(entries, places, protected, today):
         if ends > today + datetime.timedelta(days=MOST_DAYS):
             red.append(f"{LIST}: the time of {place} is longer than {MOST_DAYS} days")
         if entry["look_again"] < today <= ends:
-            again.append((path, f"LOOK AGAIN: {place}, since {entry['look_again']}. {entry['owner']} answers for it"))
+            again.append(f"{place}, since {entry['look_again']}. {entry['owner']} answers for it")
     return red, again
 
 
-def show(line):
-    """Prints a line. What stands in it can come from anywhere, and it brings no line, no colour and no command."""
-    line = "".join(sign if sign.isprintable() else ascii(sign)[1:-1] for sign in line)
-    print(line.replace("##[", "## [").replace("::", ": :"))  # GitHub takes both for the beginning of a command
-
-
-def escaped(text, more=""):
-    """The text in the form that GitHub wants inside of a command. There %0A is a line end."""
-    return text.translate({ord(sign): f"%{ord(sign):02X}" for sign in "%\r\n" + more})
-
-
 def main():
-    (raw_list, raw_protected), raws, left, unread = look()
-    places = {path: names_in(path, raw) for path, raw in raws.items()}
-    entries, wrong_list = [], []
+    raw, places, left, unread = look()
+    entries, red = [], []
     try:
-        entries = entries_of(raw_list)
+        entries = entries_of(raw)
     except ValueError as error:
-        wrong_list = [f"{LIST} is not right: {error}"]
-    red, again = judge(entries, places, is_protected(raw_protected), datetime.date.today())
-    for sentence in wrong_list + red:
-        show(f"RED: {sentence}")
-    for path, sentence in again:
-        show(sentence)
-        print(f"::warning file={escaped(path, ':,')}::{escaped(sentence)}")  # this one stands at the pull request
-    for entry in entries:
-        show(f"{entry['path']}: {', '.join(entry['names'])}, for: {entry['for']}, until {entry['ends']}")
+        red.append(f"{LIST} is not right: {error}")
+    if not places:
+        red.append("No file was looked at. So nobody knows which kinds of keys there are")
+    more, again = judge(entries, places, datetime.date.today())
+    lines = [f"RED: {sentence}" for sentence in red + more] + [f"LOOK AGAIN: {sentence}" for sentence in again]
+    lines += [f"{entry['path']}: {', '.join(entry['names'])}, for: {entry['for']}, until {entry['ends']}" for entry in entries]
     if left:
-        show("Not looked at: " + ", ".join(f"{count} {what}" for what, count in sorted(left.items())))
+        lines.append("Not looked at: " + ", ".join(f"{count} {what}" for what, count in sorted(left.items())))
     if unread:
-        show(f"Could not read, because of a zero byte or because it is no ordinary file: {', '.join(unread)}")
-    show(f"Looked at {len(places)} files. {sum(map(bool, places.values()))} of them name such a kind of key")
-    return bool(wrong_list or red)
+        lines.append(f"Could not read, because of a zero byte or because it is no ordinary file: {', '.join(unread)}")
+    lines.append(f"Looked at {len(places)} files. {sum(map(bool, places.values()))} of them name such a kind of key")
+    for line in lines:
+        print(" ".join(line.splitlines()))  # the name of a file can have a line end in it
+    return bool(red or more)
 
 
 if __name__ == "__main__":

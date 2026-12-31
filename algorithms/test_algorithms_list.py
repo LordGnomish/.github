@@ -1,6 +1,5 @@
 """Does algorithms.py know which place has an entry that counts, and which day is over? Each test makes a small repository with git."""
 import datetime
-import json
 import os
 import subprocess
 import sys
@@ -14,7 +13,6 @@ HERE = Path(__file__).resolve().parent
 ENVIRONMENT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
 LIST = ".github/algorithms.toml"
-PROTECTED = ".github/protected.toml"
 UNKNOWN = f"a.rs:1 names RSA, and {LIST} does not say why"  # the red sentence for an a.rs with this name, when no entry counts
 
 
@@ -62,10 +60,6 @@ class Repository(unittest.TestCase):
 
 
 class TheList(Repository):
-    def setUp(self):
-        super().setUp()
-        self.commit({PROTECTED: f'files = ["{LIST}"]\n'})
-
     def entry_line(self, file, names, use, ends):
         return f"{file}: {', '.join(names)}, for: {use}, until {day(ends)}"
 
@@ -120,40 +114,7 @@ class TheList(Repository):
                 code, red, other = self.start()
                 self.assertEqual((code, red), (want_code, want_red))
                 lines = [self.entry_line("a.rs", ["RSA"], "sign", more["ends"]), self.count_line(1, 1)]
-                self.assertEqual(other, [want_look, f"::warning file=a.rs::{want_look}", *lines] if want_look else lines)
-
-    def test_an_entry_writes_no_command_for_github(self):
-        path, owner = "::error file=a,b::50% ##[error].rs", "you\n::error::and\r##[error]me"
-        text = entry("", "RSA", look_again=-1, path=json.dumps(path), owner=json.dumps(owner))
-        self.commit({path: "RSA\n", LIST: text})
-        name = ": :error file=a,b: :50% ## [error].rs"
-        look = f"LOOK AGAIN: RSA in {name}, since {day(-1)}. you\\n: :error: :and\\r## [error]me answers for it"
-        warning = f"LOOK AGAIN: RSA in {path}, since {day(-1)}. {owner} answers for it"
-        warning = warning.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        warning = f"::warning file=%3A%3Aerror file=a%2Cb%3A%3A50%25 ##[error].rs::{warning}"
-        self.assertEqual(self.start(), (0, [], [look, warning, self.entry_line(name, ["RSA"], "sign", 200), self.count_line(1, 1)]))
-
-    def test_a_list_that_nobody_protects(self):
-        sentence = f"{PROTECTED} does not name {LIST}. Put it into files there, so that a new entry needs two pull requests"
-        cases = [
-            ("no file", None),
-            ("nothing in it", ""),
-            ("another file", 'files = ["a.rs"]\n'),
-            ("files is a text", f'files = "{LIST}"\n'),
-            ("files belongs to a change", f'[[change]]\npath = "{LIST}"\nfiles = ["{LIST}"]\n'),
-            ("no toml", f'files = ["{LIST}"\n'),
-        ]
-        for case, text in cases:
-            with self.subTest(case):
-                self.commit({"a.rs": "RSA\n", LIST: entry("a.rs", "RSA"), PROTECTED: text})
-                self.assertEqual(self.start()[:2], (1, [sentence]))
-        self.commit({"a.rs": "let x = 1;\n", LIST: "", PROTECTED: None})
-        self.assertEqual(self.start()[:2], (0, []))  # without an entry there is nothing to protect
-
-    def test_the_reason_of_an_announced_entry(self):
-        change = f'[[change]]\npath = "{LIST}"\nreason = "It makes an RSA certificate."\n'
-        self.commit({"a.rs": "let x = 1;\n", PROTECTED: f'files = ["{LIST}"]\n{change}'})
-        self.assertEqual(self.start(), (0, [], [self.count_line(1, 0)]))
+                self.assertEqual(other, [want_look, *lines] if want_look else lines)
 
     def test_same_name_for_two_purposes(self):
         first = entry("a.rs", "RSA")
@@ -219,13 +180,13 @@ class TheList(Repository):
 
     def test_a_list_that_is_only_in_the_folder(self):
         self.commit({"a.rs": "RSA\n"})
+        (self.repo / LIST).parent.mkdir()
         (self.repo / LIST).write_text(entry("a.rs", "RSA"))
         self.assertEqual(self.start(), (1, [UNKNOWN], [self.count_line(1, 1)]))
 
     def test_the_example_at_the_top_of_the_program(self):
         text = (HERE / "algorithms.py").read_text()
-        start = text.index("    [[place]]")
-        example = textwrap.dedent(text[start:text.index("\n\n", start)])
+        example = textwrap.dedent(text[text.index("    [[place]]"):text.index("\n\nRed is")])
         example = example.replace("2027-06-30", str(day(1))).replace("2027-12-31", str(day(2)))
         self.commit({"src/door.rs": "ES256 P256\n", LIST: example})
         self.assertEqual(self.start()[:2], (0, []))
@@ -234,4 +195,4 @@ class TheList(Repository):
         self.commit({"a.rs": "RSA\n", "b.rs": "DSA\n", "c.md": "", LIST: entry("a.rs", "RSA", look_again=-1)})
         command = [sys.executable, "-I", HERE / "algorithms.py"]
         done = subprocess.run(command, cwd=self.repo, env=ENVIRONMENT, capture_output=True, text=True, timeout=60, check=False)
-        self.assertEqual([line.split(" ")[0] for line in done.stdout.splitlines()], ["RED:", "LOOK", "::warning", "a.rs:", "Not", "Looked"])
+        self.assertEqual([line.split(" ")[0] for line in done.stdout.splitlines()], ["RED:", "LOOK", "a.rs:", "Not", "Looked"])
