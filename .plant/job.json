@@ -1,1 +1,1 @@
-{"folder": ".", "program": "tests.py", "tests": ["-f", "guards_here"], "cases": [], "cwd": ".", "parallel": 3, "seconds": 1500}
+{"folder": "secrets", "program": "check.py", "tests": ["-f", "test_check"], "cases": [["only the version is a new one", "VERSION = \"8.30.1\"", "VERSION = \"8.30.2\""], ["only the tag is a new one", "download/v8.30.1/gitleaks_8.30.1_", "download/v8.30.0/gitleaks_8.30.0_"], ["only the file is a new one", "/gitleaks_8.30.1_linux", "/gitleaks_8.30.0_linux"]], "cwd": ".", "parallel": 3, "seconds": 900}
