@@ -37,8 +37,13 @@ def need(test, message=GENERAL):
     if not test:
         raise Halt(message)
 
-def identifier(value):
-    need(isinstance(value, int) and not isinstance(value, bool))
+def same(value, wanted):
+    """The same kind and the same value. For Python True and 1.0 are the same as 1."""
+    return type(value) is type(wanted) and value == wanted
+
+def identifier(value, message=GENERAL):
+    need(type(value) is int, message)
+    need(value > 0, message)
     return value
 
 def options():
@@ -132,15 +137,19 @@ def attempt(words, data=None):
         return None
 
 def check_assets(value, expected, message):
-    fields = ["name", "size", "state", "digest"]
-    # Nobody knows the right numbers of the files of a release that was public before.
-    if "id" in expected[0]:
-        fields.append("id")
-    try:
-        found = sorted([asset[field] for field in fields] for asset in value["assets"])
-    except (KeyError, TypeError) as error:
-        raise Halt(message) from error
-    need(found == sorted([asset[field] for field in fields] for asset in expected), message)
+    assets = value.get("assets")
+    need(isinstance(assets, list), message)
+    need(all(isinstance(asset, dict) for asset in assets), message)
+    need(len(assets) == len(expected), message)
+    numbers = set()
+    for wanted in expected:
+        found = [asset for asset in assets if same(asset.get("name"), wanted["name"])]
+        need(len(found) == 1, message)
+        # The right number is known, and among these words, only for a file that this run has sent.
+        for word, right in wanted.items():
+            need(same(found[0].get(word), right), message)
+        numbers.add(identifier(found[0].get("id"), message))
+    need(len(numbers) == len(expected), message)
 
 def release_words(commit, tag, draft):
     """What the release says about itself, in the request and in every answer."""
@@ -152,9 +161,7 @@ def release_words(commit, tag, draft):
 def release_is_right(value, release_id, expected, commit, tag, message=FINAL, draft=False):
     need(isinstance(value, dict), message)
     for name, word in ({"id": release_id} | release_words(commit, tag, draft)).items():
-        # For Python 1 is the same as True.
-        need(type(value.get(name)) is type(word), message)
-        need(value.get(name) == word, message)
+        need(same(value.get(name), word), message)
     check_assets(value, expected, message)
 
 def tag_is_right(value, commit, ref_name, message):
@@ -239,7 +246,8 @@ def upload(repo, release_id, contents, item):
     ], contents[name])
     need(isinstance(asset, dict))
     message = f"{name} arrived with another name or size"
-    need(asset.get("name") == name and asset.get("size") == item["size"], message)
+    need(same(asset.get("name"), name), message)
+    need(same(asset.get("size"), item["size"]), message)
     item["id"] = identifier(asset.get("id"))
     returned = out([
         "api", f"repos/{repo}/releases/assets/{item['id']}",
@@ -268,7 +276,7 @@ def undo_public(repo, release_id):
     release = attempt(["api", address])
     message = FINAL + ", and nobody knows whether it is still public"
     if isinstance(release, dict):
-        if release.get("id") == release_id:
+        if same(release.get("id"), release_id):
             if release.get("draft") is True:
                 message = FINAL + ", it is a draft again"
             if release.get("draft") is False:
