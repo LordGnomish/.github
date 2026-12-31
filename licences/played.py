@@ -129,8 +129,8 @@ class Played(unittest.TestCase):
         self.env = {"PATH": f"{self.place}:{os.environ['PATH']}", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": f"{self.place}/settings"}
 
     def repository(self, main, change):
-        """What the action checks out: main with these files, or a pull request that changes some."""
-        root = Path(tempfile.mkdtemp(dir=self.place))
+        """A folder in which the action has checked out main with these files, or a pull request that changes some."""
+        root, work = (Path(tempfile.mkdtemp(dir=self.place)) for _ in range(2))
 
         def git(*words):
             subprocess.run(["git", *words], cwd=root, env=self.env, check=True, capture_output=True)
@@ -148,20 +148,20 @@ class Played(unittest.TestCase):
             commit(change)
             git("reset", "--hard", "HEAD^")
             git("merge", "--no-ff", "--no-edit", "ORIG_HEAD")
-        git("clone", f"--depth={ACTION['fetch-depth']}", f"file://{root}", ACTION["path"])
-        (root / ACTION["path"] / ".github").mkdir(exist_ok=True)
+        git("clone", f"--depth={ACTION['fetch-depth']}", f"file://{root}", work / ACTION["path"])
+        (work / ACTION["path"] / ".github").mkdir(exist_ok=True)
         for path in "Cargo.lock", "uv.lock", LIST:  # these only lie there, and git does not know them like this
-            (root / ACTION["path"] / path).write_text("something else")
-        return root
+            (work / ACTION["path"] / path).write_text("something else")
+        return work
 
     def expect(self, reasons, main, change=None, said=None, address=None, checksum=None, **more):
         """The check is red for exactly these reasons, and beside them it says exactly this. A reason with … at its end goes on."""
-        root = self.repository(main, change)
-        (root / "tmp").mkdir()
-        env = self.env | {"GITHUB_ACTION_PATH": str(HERE), "TMPDIR": f"{root}/tmp", "PLAYED": f"{root}/played"} | more
+        work = self.repository(main, change)
+        (work / "tmp").mkdir()
+        env = self.env | {"GITHUB_ACTION_PATH": str(HERE), "TMPDIR": f"{work}/tmp", "PLAYED": f"{work}/played"} | more
         env["GITHUB_REF"] = "refs/heads/main" if change is None else "refs/pull/1/merge"
         line = f"{ACTION['run']} --scanner={address or f'file://{self.place}/scanner'} --sha256={checksum or sha256(SCANNER)}"
-        place = root / ACTION["working-directory"]
+        place = work / ACTION["working-directory"]
         done = subprocess.run(["bash", "-c", line], cwd=place, env=env, capture_output=True, text=True, check=False)
         lines = done.stdout.splitlines()
         red = [line for line in lines if line.startswith("RED: ")]
@@ -172,5 +172,5 @@ class Played(unittest.TestCase):
         self.assertEqual(lines[: len(red)], red)
         if said is not None:
             self.assertEqual(lines[len(red) :], said)
-        self.assertEqual([*(root / "tmp").iterdir(), *HERE.glob("__pycache__/lock_files*")], [])  # nothing stays behind
-        self.calls = [json.loads(call) for call in (root / "played").read_text().splitlines()] if (root / "played").exists() else []
+        self.assertEqual([*(work / "tmp").iterdir(), *HERE.glob("__pycache__/lock_files*")], [])  # nothing stays behind
+        self.calls = [json.loads(call) for call in (work / "played").read_text().splitlines()] if (work / "played").exists() else []
