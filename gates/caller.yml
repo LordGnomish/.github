@@ -44,10 +44,15 @@ jobs:
     steps:
       - uses: LordGnomish/.github/known-holes@COMMIT
 
-  planted:
+  tests-stay:
     runs-on: MACHINE
     steps:
-      - uses: LordGnomish/.github/planted@COMMIT
+      - uses: LordGnomish/.github/tests-stay@COMMIT
+
+  algorithms:
+    runs-on: MACHINE
+    steps:
+      - uses: LordGnomish/.github/algorithms@COMMIT
 
   gates:
     runs-on: MACHINE
