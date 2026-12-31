@@ -128,5 +128,7 @@ tests = [
     "test_gates.TwoSteps.test_the_list_has_to_be_there", "test_gates.TwoSteps.test_the_list_itself_has_to_be_an_ordinary_file",
     "test_gates.TwoSteps.test_the_same_entry_twice_is_red", "test_gates.TwoSteps.test_an_empty_list_protects_nothing",
     "test_gates.TheJobs.test_a_step_if_that_cannot_keep_it_away", "test_gates.TheJobs.test_a_step_if_that_can_keep_it_away",
-    "test_gates.TheJobs.test_a_step_if_in_a_job_that_nobody_asks_for",
+    "test_gates.TheJobs.test_a_step_if_in_a_job_that_nobody_asks_for", "test_gates.TheRun.test_the_commit_that_lies_here_is_the_one_of_the_event",
+    "test_gates.TheRun.test_the_event_is_about_this_pull_request",
+    "test_gates.TheRun.test_main_has_moved_since_the_last_commit_of_the_pull_request",
 ]

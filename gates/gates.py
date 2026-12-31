@@ -39,6 +39,11 @@
    checks.toml in the shared repository. Two entries with the same path and sha256 are red. A list missing from the base
    protects nothing, so the first pull request can bring it.
 
+5. The commit that lies here is not the one of the event. For a pull request its number, its head and main have to be the
+   ones of the event, and for main it has to be a push or the run of every day. Before anything else it says which commit,
+   which tree and which two parents it has looked at. When main has moved since the last commit of the pull request, the
+   event still names the old base, and it says that too. That is no mistake: main asks for its newest commit by itself.
+
 caller.yml is only for pull requests into main. A part that goes into another branch first has no result of these jobs
 there, so none can count too early. When somebody turns it to main, GitHub starts the workflow, because caller.yml has the
 type edited. Where it runs for another branch all the same, it is red.
@@ -409,12 +414,44 @@ def entry_problems(head):
             yield f"entry {number} of {LIST} was used. Delete it"
 
 
+def what_lies_here(ref):
+    """Says what this run looks at. It has to be the commit of the event, and nothing that somebody has put in its place."""
+    commit, tree, *parents = git("show", "-s", "--format=%H %T %P", "HEAD").decode().split()
+    if commit != os.environ.get("GITHUB_SHA"):
+        raise Bad("the commit that lies here is not the one of the event")
+    print(f"Looked at: commit {commit}, tree {tree}")
+    kind = os.environ.get("GITHUB_EVENT_NAME")
+    if not (number := re.fullmatch(r"refs/pull/(\d+)/merge", ref)):
+        if kind not in ("push", "schedule"):
+            raise Bad(f"main is looked at after a push and every day, and not for {kind!r}")
+        return
+    try:
+        base, head = parents
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        pull = event["pull_request"]
+        named = kind, str(event["number"]), pull["base"]["ref"], pull["head"]["sha"]
+        before = pull["base"]["sha"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Bad(f"the event does not say which pull request this is: {error!r}") from error
+    if named != ("pull_request", number[1], "main", head):
+        raise Bad(f"the event is about another pull request, another head or another base: {named}")
+    print(f"Pull request {number[1]}: base {base}, head {head}")
+    if base != before:
+        print(f"main has moved since the last commit of this pull request. The event still names {before}")
+
+
 def main():
     ref, into = os.environ.get("GITHUB_REF", ""), os.environ.get("GITHUB_BASE_REF") or "main"
     # GitHub shows a pull request as if it were merged, so its base is the first parent. The base of main is main itself.
     red, base, head = [], files_of("HEAD^1" if ref.startswith("refs/pull/") else "HEAD"), files_of("HEAD")
     if not re.fullmatch(r"refs/(heads/main|pull/\d+/merge)", ref) or into != "main":
         red.append(f"this is only for main and for a pull request into it, and not for {ref!r} into {into!r}")
+    else:
+        try:
+            what_lies_here(ref)
+        except (Bad, OSError) as why:
+            print(f"RED: {why}")
+            return True
     try:
         machine = machine_of(base, head, is_private())
     except (Bad, OSError) as why:
