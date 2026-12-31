@@ -455,6 +455,7 @@ class Holes(Repository):
 
     def test_another_number_for_the_same_hole(self):
         self.expect(GREEN, HOLE, entries({"number": "CVE-1", "name": "Holey"}))
+        self.expect(GREEN, HOLE | entries({"versions": ["1.0.0", "1.1.0"]}, {"number": "CVE-1"}))  # what one names, the other need not
         old, new = ({"number": number, "name": "renamed", "versions": ["1.0.0", "1.1.0"]} for number in ("TEST-4", "COPY-4"))
         self.expect(GREEN, {"Cargo.lock": crate("1.0.0", "renamed")} | entries(old), {"Cargo.lock": crate("1.1.0", "renamed")} | entries(new))
 
