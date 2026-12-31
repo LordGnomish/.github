@@ -149,7 +149,7 @@ class Files(Repository):
 
 class Comments(Repository):
     def test_hash_comments(self):
-        text = "# ES256\na = RSA  # ES384\ns = ' # DSA'\nt = \" # ECDSA\"\nu=1#P-256\nv = '#' # ES512\n"
+        text = "# ES256\na = RSA  # ES384\ns = ' # DSA'\nt = \" # ECDSA\" # ES512\nu=1#P-256\n"
         counts = {"RSA", "DSA", "ECDSA", "P-256"}
         files = """a.py a.sh a.bash a.toml a.yml a.yaml a.cfg a.conf a.ini a.service a.socket a.timer a.rb a.tf a.bzl a.bazel a.mk a.nix
             Dockerfile Containerfile Makefile b/Caddyfile Justfile"""
@@ -157,7 +157,7 @@ class Comments(Repository):
                    | dict.fromkeys(("c.json", "MyDockerfile"), (text, counts | {"ES256", "ES384", "ES512"})))
 
     def test_slash_comments(self):
-        text = "\n".join(["int a = DSA; // RSA", "/// ECDSA", "b;//ES256", 'u = "https://x/ES384"; // ES512', 's = "x // RS256";',
+        text = "\n".join(["int a = DSA; // RSA", "/// ECDSA", "b;//ES256", 'u = "https://x/ES384"; // ES512', 's = "x // RS256"; // PS384',
                           "/* a", "RS384", "*/ int c = ECDH; /* RS512 */", "x/*Ed448*/",
                           "{/*X448*/ }/*X448*/ (/*X448*/ )/*X448*/ ,/*X448*/", "/* PS256"])
         counts = {"DSA", "ES384", "RS256", "ECDH", "Ed448", "PS256"}
@@ -166,12 +166,12 @@ class Comments(Repository):
         self.finds(dict.fromkeys(files.split(), (text, counts)) | {"a.json": ("// RSA /* DSA */", {"RSA", "DSA"})})
 
     def test_html_comments(self):
-        text = "\n".join(["<!--", "ES256", "--> X<!-- DSA -->RSA", "<!-- ECDSA"])
-        self.finds(dict.fromkeys(("a.html", "a.htm", "a.xml", "a.svg", "a.plist", "a.vue"), (text, {"RSA", "ECDSA"})))
+        text = "\n".join(["<!--", "ES256", "--> ECDH X<!-- DSA -->RSA", "<!-- ECDSA"])
+        self.finds(dict.fromkeys(("a.html", "a.htm", "a.xml", "a.svg", "a.plist", "a.vue"), (text, {"ECDH", "RSA", "ECDSA"})))
 
     def test_python_texts(self):
         good = '"""ES256\n  # and it ends here"""\n\ndef f():\n    """ES384"""\n    return "RSA"\n'
-        places = 'x = "ü"; "ES512"; y = DSA\n\x0c\n"""\nES256"""; z = ECDH\nclass A:\n    "PS256"\n'
+        places = 'x = "üüüüüüüü"; "ES512"; y = DSA\n\x0c\n"""\nES256"""; z = ECDH\nclass A:\n    "PS256"\n'
         self.finds({"good.py": (good, {"RSA"}), "places.py": (places, {"DSA", "ECDH"}), "bad.py": ('"""ECDSA"""\ndef f(:\n', {"ECDSA"}),
                     # Python itself reads neither of these two. The one is too long for it, and the other one too deep.
                     "long.py": ("x = " + "+".join(["RSA"] * 20000), {"RSA"}), "deep.py": ("x = " + "-" * 20000 + "RSA", {"RSA"})})

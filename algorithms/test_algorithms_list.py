@@ -129,6 +129,7 @@ class TheList(Repository):
         cases = [
             ("no toml", "not toml"),
             ("another table", good.replace("[[place]]", "[place]", 1)),
+            ("another table with nothing in it", "[place]\n"),
             ("one more table", good + "[[hole]]\n"),
             ("field less", "\n".join(line for line in good.splitlines() if not line.startswith("reason = "))),
             ("field more", entry("a.rs", "RSA", extra='"x"')),
