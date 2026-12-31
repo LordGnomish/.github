@@ -98,7 +98,7 @@ def layout_problems(listed):
         name = str(path.relative_to(ROOT))
         if path.is_symlink():
             found.append(f"{name} is a link")
-        elif not re.fullmatch(r"\.github/(workflows|actionlint\.yaml|workflows/[a-z][a-z0-9-]*\.yml)", name):
+        elif not re.fullmatch(r"\.github/(workflows|actionlint\.yaml|known-holes\.toml|workflows/[a-z][a-z0-9-]*\.yml)", name):
             found.append(f"{name} is something that nobody has named")
     return found
 
