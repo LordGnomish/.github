@@ -255,7 +255,8 @@ class Programs(Repository):
         self.expect(reasons, files | keepers())
 
     def test_a_version_osv_scanner_does_not_take(self):
-        self.expect(["osv-scanner could not look at everything (0000-"], {FLOW: fetches("caddyserver/caddy", "v3.0.0")})
+        said = self.expect(["osv-scanner could not look at everything"], REPAIRED | {FLOW: fetches("caddyserver/caddy", "v3.0.0")})
+        self.assertRegex(said, r" \(0000-\w+ is Cargo\.lock, 0001-\w+ is \.github/workflows/x\.yml\): ")
         # It takes 1.2 for 1.2.0, and in a Cargo.lock it takes everything. So it is not even asked about these.
         odd = {"mikefarah/yq": ["release-1.2", "v4"], "zizmorcore/zizmor": ["2026-12-31", "v1.2.3.4", "v2026.01"]}
         why = "and osv-scanner can only be asked about a version like 1.2.3"
