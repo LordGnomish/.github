@@ -2,7 +2,7 @@
 """CodeQL reads all code of this repository. Every finding is red, and so is every file that it has not read.
 
 It looks at a fresh copy of HEAD, and only in a public repository. A language that has a file here and is not in SCANNED is red.
-The exceptions of a repository stand in its .github/code-scan.toml:
+An action that CodeQL has not read is only named. The exceptions of a repository stand in its .github/code-scan.toml:
 
     [[finding]]
     rule = "py/bad-thing"
@@ -19,6 +19,8 @@ The exceptions of a repository stand in its .github/code-scan.toml:
 An entry counts only when exactly the same one stands in the base too. That is HEAD^1 for a pull request, and otherwise HEAD.
 So it comes first, in a pull request of its own, and waits until the day that it names, at most 30 days away. After that day it
 is red when nothing needs it. One entry is for one finding, and a second one with the same place stays red.
+What stays unseen: CodeQL passes over Rust code behind cfg(not(rust_analyzer)) without a word, and it does not understand a Rust
+file that belongs to no crate. A comment or a file with settings hides nothing from this version. A new one has to be tried again.
 """
 
 import argparse
@@ -49,7 +51,6 @@ LANGUAGES = {ending: language for language, endings in ENDINGS.items() for endin
 WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 # Without these CodeQL stops at a file name with an umlaut, and it passes over a JavaScript file with long lines and calls it read.
 SETTINGS = {"LC_ALL": "C.UTF-8", "CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FILES": "true"}
-MOST_SECONDS = 30 * 60
 LIST = ".github/code-scan.toml"
 MEANS = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}  # the fields that say what an entry is for
 MOST_DAYS = 30
@@ -94,8 +95,7 @@ def entries_of(commit):
         if kind not in MEANS or not isinstance(items, list):
             raise ValueError(f"it has [[finding]] and [[elsewhere]], and {kind} is something else")
         form = dict.fromkeys((*MEANS[kind], "reason"), str) | {"waits_until": datetime.date}
-        for item in items:
-            # A text with nothing in it has no type here, so it fits nowhere.
+        for item in items:  # a text with nothing in it has no type here, so it fits nowhere
             if not isinstance(item, dict) or {field: str(value).strip() and type(value) for field, value in item.items()} != form:
                 raise ValueError(f"[[{kind}]] has {', '.join(form)}, and nothing else. The last one is a day, and the others are texts")
             key = kind, *(item[field] for field in MEANS[kind])
@@ -182,7 +182,7 @@ def run_codeql(program, language, step, *words):
     pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
     with subprocess.Popen(command, env=os.environ | SETTINGS, start_new_session=True, **pipes) as started:
         try:
-            said, _ = started.communicate(timeout=MOST_SECONDS)
+            said, _ = started.communicate(timeout=30 * 60)
         except subprocess.TimeoutExpired as error:
             os.killpg(started.pid, signal.SIGKILL)
             raise Bad(f"{name} took longer than 30 minutes") from error

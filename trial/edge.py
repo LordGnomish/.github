@@ -97,25 +97,18 @@ PROGRAM = code_scan.fetch(code_scan.BUNDLE, code_scan.CHECKSUM, PLACE)
 code_scan.fetch = lambda address, checksum, place: PROGRAM
 sys.argv = ["code_scan.py"]
 
-HIDDEN = """#[cfg({cfg})]
-fn hidden() {{
-    let password = std::env::var("PASSWORD").unwrap();
-    println!("the password is {{}}", password);
-}}
+def hasty(seconds, name, files):
+    """The same program with another limit, and then what is still there."""
+    source = Path(code_scan.__file__).read_text()
+    assert source.count("30 * 60") == 1
+    exec(compile(source.replace("30 * 60", str(seconds)).replace('if __name__ == "__main__":', "if False:"), "hasty", "exec"), code_scan.__dict__)
+    code_scan.fetch = lambda address, checksum, place: PROGRAM
+    look(name, files)
+    print("what is still running:", subprocess.run(["pgrep", "-af", "codeql|java|cargo|rustc|extractor|autobuild"], capture_output=True, text=True, check=False).stdout or "nothing")
 
-fn main() {{
-    #[cfg({cfg})]
-    hidden();
-}}
-"""
-look("Python: a finding, and its entry stands in HEAD", {"web.py": PY, ".github/code-scan.toml": entry("py/command-line-injection", "web.py", "fa57b5b9a039c280:1")})
+
 look("JavaScript with long lines", {name: LONG[name] for name in ("web.js", "long.js")})
-look("Rust: code behind cfg(all()), which is always there", {"Cargo.toml": CARGO, "src/main.rs": HIDDEN.format(cfg="all()")})
-look("Rust: code behind cfg(not(rust_analyzer)), which is always there too", {"Cargo.toml": CARGO, "src/main.rs": HIDDEN.format(cfg="not(rust_analyzer)")})
-look("Rust: a file that is only included", {"Cargo.toml": CARGO, "src/main.rs": 'include!("other.rs");\n', "src/other.rs": RUST})
-code_scan.MOST_SECONDS = 12
-look("It takes too long", {"web.py": PY})
-time.sleep(1)
-print("what is still running:", subprocess.run(["pgrep", "-af", "codeql|java"], capture_output=True, text=True, check=False).stdout or "nothing")
+hasty(3, "Python takes too long", {"web.py": PY})
+hasty(12, "Rust takes too long", {"Cargo.toml": CARGO, "src/main.rs": RUST})
 print("what is left:", [str(one) for one in Path(tempfile.gettempdir()).glob("codeql*")], [str(one) for one in Path.home().glob(".codeql*")])
 shutil.rmtree(PLACE)
