@@ -1,6 +1,0 @@
-# What the check code-scan of LordGnomish/.github lets through here, and why. Its code_scan.py says how an entry has to look.
-
-[[elsewhere]]
-language = "c-cpp"
-reason = "The job codeql-c-cpp in research-security.yml lets CodeQL look at it."
-waits_until = 2027-01-20

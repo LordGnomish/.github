@@ -1,6 +1,0 @@
-# What the check code-scan of LordGnomish/.github lets through here, and why. Its code_scan.py says how an entry has to look.
-
-[[elsewhere]]
-language = "swift"
-reason = "The job sast in security-evidence.yml lets CodeQL look at the app on a machine with Xcode, but not at its tests."
-waits_until = 2027-01-20
