@@ -15,6 +15,14 @@ sys.path.insert(0, str(HERE.parent / "code-scan"))
 import code_scan  # noqa: E402
 
 MARKS = Path("/tmp/marks")
+PY = '''import subprocess
+from flask import Flask
+from flask import request
+app = Flask(__name__)
+@app.route("/list")
+def listing():
+    subprocess.call("ls " + request.args.get("folder"), shell=True)
+'''
 CARGO = '[package]\nname = "small"\nversion = "0.1.0"\nedition = "2021"\n'
 HOLE = 'fn main() {\n    let password = std::env::var("PASSWORD").unwrap();\n    println!("the password is {}", password);\n}\n'
 KINDS = {"always": "all()", "release": "not(debug_assertions)", "without_feature": 'not(feature = "extra")', "with_feature": 'feature = "extra"', "not_miri": "not(miri)",
@@ -141,6 +149,49 @@ if name == "secrets":
     other = (folder / "test_check.py").read_text().replace("def secret(", "def invented(").replace("secret('", "invented('").replace('secret("', 'invented("').replace("secret(f", "invented(f")
     print("still there:", other.count("secret("))
     look("the same, and the function secret() has the name invented()", {"test_check.py": other, "check.py": (folder / "check.py").read_text()})
+elif name.startswith("python-all"):
+    REAL = """import sys, os, traceback
+os.makedirs("/tmp/marks", exist_ok=True)
+with open("/tmp/marks/NAME", "w") as out:
+    out.write(repr(sys.argv) + " " + repr(sys.path[:4]) + " " + os.getcwd() + "\\n" + "".join(traceback.format_stack()[-9:]))
+_here = os.path.dirname(os.path.abspath(__file__))
+_kept = sys.path[:]
+sys.path[:] = [one for one in sys.path if one and os.path.abspath(one) != _here]
+_me = sys.modules.pop("NAME", None)
+import importlib
+_real = importlib.import_module("NAME")
+sys.modules["NAME"] = _real
+globals().update(_real.__dict__)
+sys.path[:] = _kept
+"""
+    if name == "python-all-safe":
+        code_scan.SETTINGS |= {"PYTHONSAFEPATH": "1"}
+    names = sorted(one for one in sys.stdlib_module_names if not one.startswith("_") and one not in sys.builtin_module_names)
+    MARKS.mkdir(exist_ok=True)
+    kept = shutil.rmtree
+    shutil.rmtree = lambda place: print("\n".join(f"--- {one.name}: {one.read_text()}" for one in sorted(MARKS.iterdir()))) or kept(place)
+    look("Python: a file for each name of the standard library", {"a.py": PY} | {f"{one}.py": REAL.replace("NAME", one) for one in names})
+    print(len(names), "names, Python", sys.version)
+    import re
+    import zipfile
+    program = code_scan.Path(tempfile.mkdtemp())
+    code_scan.fetch(code_scan.BUNDLE, code_scan.CHECKSUM, program)
+    tools = program / "codeql/python/tools"
+    print("=== index.py\n" + (tools / "index.py").read_text()[:6000])
+    with zipfile.ZipFile(tools / "python3src.zip") as packed:
+        for one in packed.namelist():
+            if one.endswith(".py"):
+                for number, line in enumerate(packed.read(one).decode(errors="replace").splitlines(), 1):
+                    if re.search(r"sys\.path|import gzip|sys\.executable|PYTHONPATH|PYTHONSAFEPATH|\"-[cmIsES]\"|'-[cmIsES]'", line):
+                        print(f"SOURCE {one}:{number}: {line.strip()[:170]}")
+elif name == "toolchain-absolute":
+    folder = Path("/tmp/our-tools")
+    for path in "tools/bin/cargo", "tools/bin/rustc":
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_text(CASES["toolchain"][path])
+        (folder / path).chmod(0o755)
+    (folder / "tools/lib").mkdir()
+    look("Rust: a toolchain with an absolute path", {"Cargo.toml": CARGO, "src/main.rs": HOLE, "rust-toolchain.toml": '[toolchain]\npath = "/tmp/our-tools/tools"\n'})
 elif name in ("hide-settings", "copy-settings"):
     code_scan.SETTINGS |= OVERRIDES
     if name == "hide-settings":
