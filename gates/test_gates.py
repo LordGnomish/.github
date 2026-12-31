@@ -127,7 +127,7 @@ class Case(unittest.TestCase):
             "GITHUB_SHA": sha, "GITHUB_EVENT_NAME": "push" if change is None else "pull_request",
             "GITHUB_API_URL": f"http://127.0.0.1:{SERVER.server_port}"}
 
-    def expect(self, reasons, change=None, main=(), private=False, event_change=None, says="", **more):
+    def expect(self, reasons, change=None, main=(), private=False, event_change=None, says="^", **more):
         """Main, or a pull request with this change, is red for exactly these reasons, in this order."""
         main = dict(main)
         event_private = GitHub.answers.get(EXAMPLE, {}).get("private") if private is None else private
@@ -148,7 +148,7 @@ class Case(unittest.TestCase):
             with mock.patch.dict(os.environ, variables | more, clear=True), contextlib.chdir(place), contextlib.redirect_stdout(said):
                 red = gates.main()
         self.compare(reasons, red, said.getvalue())
-        self.assertIn(says, said.getvalue())
+        self.assertRegex(said.getvalue(), says)
 
     def compare(self, reasons, red, said):
         found = [line for line in said.splitlines() if line.startswith("RED: ")]
@@ -476,13 +476,13 @@ class TheRun(Case):
         for change in None, {}:
             for value in "", OTHER, OTHER[:12]:
                 self.expect(["the commit that lies here is not the one of the event"], change, GITHUB_SHA=value)
-        self.expect([], None, GITHUB_EVENT_NAME="schedule", says="Looked at: commit ")
+        self.expect([], None, GITHUB_EVENT_NAME="schedule", says=r"Looked at: commit [0-9a-f]{40}, tree [0-9a-f]{40}\n")
         self.expect(["main is looked at after a push and every day"], None, GITHUB_EVENT_NAME="workflow_dispatch")
 
     def test_the_event_is_about_this_pull_request(self):
         def pull(**more):
             return lambda event: event | {"pull_request": event["pull_request"] | more}
-        self.expect([], {}, says="Pull request 7: base ")
+        self.expect([], {}, says=r"Pull request 7: base [0-9a-f]{40}, head [0-9a-f]{40}\n")
         for change in (lambda event: event | {"number": 8}), pull(base={"ref": "other", "sha": OTHER}), pull(head={"sha": OTHER}):
             self.expect(["the event is about another pull request, another head or another base"], {}, event_change=change)
         for change in (lambda event: event | {"pull_request": None}), (lambda event: {"pull_request": event["pull_request"]}), pull(head={}):
