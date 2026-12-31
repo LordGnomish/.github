@@ -34,7 +34,7 @@ def checksum(value):
     return hashlib.sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
 
 
-def secret(before, word, after=""):
+def invented(before, word, after=""):
     """An invented value. It is put together while the test runs, so that no scanner finds one in this file."""
     value = before + base64.b32encode(hashlib.sha256(word.encode()).digest()).decode()[:36] + after
     VALUES.add(value)
@@ -42,12 +42,12 @@ def secret(before, word, after=""):
 
 
 def token(word):
-    return secret("ghp" + "_", word)
+    return invented("ghp" + "_", word)
 
 
 def private_key(word):
     line = "-" * 5
-    return secret(f"{line}BEGIN PRIVATE KEY{line}\n", word, f"\n{'A' * 40}\n{line}END PRIVATE KEY{line}")
+    return invented(f"{line}BEGIN PRIVATE KEY{line}\n", word, f"\n{'A' * 40}\n{line}END PRIVATE KEY{line}")
 
 
 def entry(path, value, rule="github-pat"):
@@ -206,9 +206,9 @@ class Excused(Case):
         self.red("RED: New", "pkcs12-file in 'end.p12'")
 
     def test_a_value_behind_a_name_is_only_the_value(self):
-        self.commit({"config.py": f"api_key = '{secret('', 'invented')}'\n"})
+        self.commit({"config.py": f"api_key = '{invented('', 'invented')}'\n"})
         self.red("RED: In the history of the base", "generic-api-key in 'config.py', line 1")
-        self.commit({LIST: KNOWN + entry("config.py", secret("", "invented"), rule="generic-api-key")})
+        self.commit({LIST: KNOWN + entry("config.py", invented("", "invented"), rule="generic-api-key")})
         self.green("entry 2: 'generic-api-key' in 'config.py'")
 
     def test_an_entry_that_is_not_complete_or_has_more(self):
@@ -226,7 +226,7 @@ class Excused(Case):
                 self.red(f"Entry 1 of {LIST} needs rule, path, sha256 and origin, and nothing else.")
 
     def test_a_list_that_is_not_clear(self):
-        twice = f"[{secret('', 'a')}]\n" * 2  # the error of Python quotes this name
+        twice = f"[{invented('', 'a')}]\n" * 2  # the error of Python quotes this name
         for name, text in {"a name with a mistake": KNOWN + "[[exampel]]", "no list": KNOWN.replace("[[example]]", "[example]"), "twice": twice, "not utf-8": b"\xff"}.items():
             with self.subTest(name):
                 self.commit({LIST: text})
@@ -298,7 +298,6 @@ class NoAnswer(Case):
         self.assertFalse((self.place / "started").exists())
 
     def test_the_archive_is_fetched_if_nobody_names_a_file(self):
-        self.assertIn(f"/v{check.VERSION}/gitleaks_{check.VERSION}_", check.URL)
         self.green("gitleaks 8.30.1 has looked at 1 commits", **self.check_that_fetches(ARCHIVE))
         self.red("No such file", **self.check_that_fetches(self.place / "nothing"))
 

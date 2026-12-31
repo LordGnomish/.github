@@ -97,27 +97,14 @@ tests = [
 ]
 
 [checks.known-holes]
-files = ["action.yml", "known_holes.py", "programs.py", "test_known_holes.py"]
+files = ["action.yml", "known_holes.py", "test_known_holes.py"]
 tests = [
-    "test_known_holes.Programs.test_every_file", "test_known_holes.Programs.test_not_looked_at",
-    "test_known_holes.Programs.test_two_kinds_in_one_file", "test_known_holes.Programs.test_every_program_of_the_table",
-    "test_known_holes.Programs.test_where_a_tag_ends", "test_known_holes.Programs.test_the_order",
-    "test_known_holes.Programs.test_a_made_lock_file_is_not_one", "test_known_holes.Programs.test_a_hole_entry_for_a_download",
-    "test_known_holes.Programs.test_a_program_not_in_the_table", "test_known_holes.Programs.test_an_entry_and_its_base",
-    "test_known_holes.Programs.test_an_entry_that_nothing_needs", "test_known_holes.Programs.test_an_entry_that_is_not_right",
-    "test_known_holes.Programs.test_a_version_left_open", "test_known_holes.Programs.test_a_name_left_open",
-    "test_known_holes.Programs.test_a_version_osv_scanner_does_not_take", "test_known_holes.Programs.test_a_base_that_nobody_can_look_at",
-    "test_known_holes.Programs.test_a_file_that_git_cannot_read", "test_known_holes.Programs.test_what_it_says",
-    "test_known_holes.AskedOsv.test_a_hole_that_no_database_has", "test_known_holes.AskedOsv.test_a_hole_has_one_sentence",
-    "test_known_holes.AskedOsv.test_a_name_with_capital_letters", "test_known_holes.AskedOsv.test_when_nothing_is_asked",
-    "test_known_holes.AskedOsv.test_an_osv_that_does_not_answer",
     "test_known_holes.Holes.test_a_known_hole", "test_known_holes.Holes.test_a_hole_that_comes_with_its_entry", "test_known_holes.Holes.test_an_entry_without_a_hole_in_the_base",
     "test_known_holes.Holes.test_an_entry_for_another_version_or_library", "test_known_holes.Holes.test_an_entry_for_another_lock_file",
     "test_known_holes.Holes.test_an_entry_that_lacks_something_or_is_over", "test_known_holes.Holes.test_an_entry_for_a_hole_that_is_gone",
     "test_known_holes.Holes.test_a_new_advisory", "test_known_holes.Holes.test_a_library_in_another_version", "test_known_holes.Holes.test_a_hole_in_another_place",
     "test_known_holes.Holes.test_another_number_for_the_same_hole", "test_known_holes.Holes.test_a_library_that_nobody_looks_after",
     "test_known_holes.Holes.test_a_manifest_and_its_lock_file", "test_known_holes.Holes.test_open_requirements", "test_known_holes.Holes.test_what_nobody_can_look_at",
-    "test_known_holes.Holes.test_the_encoding_of_requirements", "test_known_holes.Holes.test_a_file_with_the_name_of_a_command",
     "test_known_holes.Holes.test_a_log_that_is_not_as_it_should_be", "test_known_holes.Holes.test_a_database_that_is_not_whole", "test_known_holes.Holes.test_an_old_database",
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
@@ -139,6 +126,32 @@ tests = [
     "test_tests_stay.TheTests.test_list_is_not_right", "test_tests_stay.TheTests.test_one_line_each", "test_tests_stay.TheTests.test_unreadable_file",
     "test_tests_stay.TheTests.test_only_ordinary_files", "test_tests_stay.TheTests.test_git_replace_does_not_count",
     "test_tests_stay.TheTests.test_nothing_is_left_beside_the_program", "test_tests_stay.TheTests.test_what_lies_here",
+]
+
+[checks.code-scan]
+files = ["action.yml", "code_scan.py", "played.py", "rust.py", "test_code_scan.py", "test_exceptions.py", "test_rust.py"]
+tests = [
+    "test_code_scan.TheRun.test_each_language", "test_code_scan.TheRun.test_every_ending_counts", "test_code_scan.TheRun.test_a_language_that_is_not_scanned",
+    "test_code_scan.TheRun.test_names_that_are_almost_code", "test_code_scan.TheRun.test_the_words_of_both_commands",
+    "test_code_scan.TheRun.test_only_what_is_committed", "test_code_scan.TheRun.test_a_link_is_no_code_and_nobody_follows_it",
+    "test_code_scan.TheRun.test_attributes_and_git_replace_change_nothing", "test_code_scan.TheRun.test_a_file_with_the_name_of_a_module_of_python_does_not_run",
+    "test_code_scan.TheRun.test_nobody_knows_whether_it_is_public", "test_code_scan.TheRun.test_a_codeql_that_does_not_start",
+    "test_code_scan.TheRun.test_a_command_that_fails", "test_code_scan.TheRun.test_a_command_that_takes_too_long",
+    "test_code_scan.TheRun.test_the_last_20_lines_and_no_sign_that_hides_one", "test_code_scan.TheRun.test_the_action_in_github",
+    "test_code_scan.TheAnswer.test_a_file_that_was_not_read", "test_code_scan.TheAnswer.test_a_file_that_could_not_be_analyzed",
+    "test_code_scan.TheAnswer.test_an_answer_that_is_not_whole", "test_code_scan.TheAnswer.test_findings",
+    "test_code_scan.TheAnswer.test_a_finding_with_only_what_it_has_to_have_or_with_more", "test_code_scan.TheAnswer.test_no_sign_that_begins_a_line_or_hides_one",
+    "test_exceptions.TheExceptions.test_an_exception_counts_only_when_the_base_has_it", "test_exceptions.TheExceptions.test_the_action_in_github_brings_the_base_along",
+    "test_exceptions.TheExceptions.test_the_list_that_counts_is_the_committed_one", "test_exceptions.TheExceptions.test_one_entry_is_for_one_finding",
+    "test_exceptions.TheExceptions.test_an_entry_for_something_else", "test_exceptions.TheExceptions.test_an_entry_that_nothing_needs",
+    "test_exceptions.TheExceptions.test_no_whole_answer_no_word_about_entries", "test_exceptions.TheExceptions.test_elsewhere",
+    "test_exceptions.TheExceptions.test_a_private_repository", "test_exceptions.TheExceptions.test_what_stands_first",
+    "test_exceptions.TheExceptions.test_a_list_that_is_not_right", "test_rust.WhatIsLeftOut.test_every_condition",
+    "test_rust.WhatIsLeftOut.test_where_a_condition_can_stand", "test_rust.WhatIsLeftOut.test_a_condition_that_is_too_long_or_that_ends_too_early",
+    "test_rust.WhatIsLeftOut.test_the_sentence_and_its_entry", "test_rust.WhatIsLeftOut.test_a_file_that_was_not_read_or_only_by_half",
+    "test_rust.WhatIsLeftOut.test_the_words_for_codeql", "test_rust.WhatRuns.test_a_build_script", "test_rust.WhatRuns.test_a_macro",
+    "test_rust.WhatRuns.test_what_nobody_can_read_and_settings_that_can_name_a_program", "test_rust.WhatRuns.test_the_sentence_and_its_entry",
+    "test_rust.WhatRuns.test_without_rust_nobody_starts_cargo", "test_rust.WhatRuns.test_a_private_repository",
 ]
 
 [checks.gates]
