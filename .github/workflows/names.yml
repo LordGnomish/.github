@@ -3,309 +3,68 @@ on:
   pull_request:
 permissions: {}
 jobs:
-  x01:
-    name: x01 ${{ toJSON(matrix) }}
+  s1:
+    name: Image
+    if: false
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        v: [1, keep]
-        exclude:
-          - {v: "1"}
+        v: [1, 2]
     steps: [{run: "true"}]
-  x02:
-    name: x02 ${{ toJSON(matrix) }}
+  s2:
+    name: Build ${{ matrix.v }} end
+    if: false
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        v: ["1", keep]
-        exclude:
-          - {v: 1}
+        v: [1, 2]
     steps: [{run: "true"}]
-  x03:
-    name: x03 ${{ toJSON(matrix) }}
+  s3:
+    if: false
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        v: [true, keep]
-        exclude:
-          - {v: 1}
+        v: [1, 2]
     steps: [{run: "true"}]
-  x04:
-    name: x04 ${{ toJSON(matrix) }}
+  s4:
+    name: called ${{ matrix.v }}
+    if: false
+    uses: ./.github/workflows/called.yml
+    strategy:
+      matrix:
+        v: [1, 2]
+  s5:
+    name: some ${{ matrix.v }}
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        v: [1, keep]
-        exclude:
-          - {v: true}
+        v: [1, 2]
     steps: [{run: "true"}]
-  x05:
-    name: x05 ${{ toJSON(matrix) }}
+  s6:
+    name: plain ${{ github.event_name }} with an expression
+    if: false
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [true, keep]
-        exclude:
-          - {v: "true"}
     steps: [{run: "true"}]
-  x06:
-    name: x06 ${{ toJSON(matrix) }}
+  s7:
+    name: called without a matrix
+    if: false
+    uses: ./.github/workflows/called.yml
+  letters:
+    name: letters ${{ toJSON(matrix) }}
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        v: ["true", keep]
-        exclude:
-          - {v: true}
-    steps: [{run: "true"}]
-  x07:
-    name: x07 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [true, keep]
-        exclude:
-          - {v: "1"}
-    steps: [{run: "true"}]
-  x08:
-    name: x08 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [x, keep]
-        exclude:
-          - {v: X}
-    steps: [{run: "true"}]
-  x09:
-    name: x09 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["", keep]
-        exclude:
-          - {v: null}
-    steps: [{run: "true"}]
-  x10:
-    name: x10 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [null, keep]
-        exclude:
-          - {v: ""}
-    steps: [{run: "true"}]
-  x11:
-    name: x11 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [0, keep]
-        exclude:
-          - {v: null}
-    steps: [{run: "true"}]
-  x12:
-    name: x12 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [null, keep]
-        exclude:
-          - {v: 0}
-    steps: [{run: "true"}]
-  x13:
-    name: x13 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [false, keep]
-        exclude:
-          - {v: 0}
-    steps: [{run: "true"}]
-  x14:
-    name: x14 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [0, keep]
-        exclude:
-          - {v: ""}
-    steps: [{run: "true"}]
-  x15:
-    name: x15 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [false, keep]
-        exclude:
-          - {v: null}
-    steps: [{run: "true"}]
-  x16:
-    name: x16 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["1.0", keep]
-        exclude:
-          - {v: 1}
-    steps: [{run: "true"}]
-  x17:
-    name: x17 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [1.0, keep]
-        exclude:
-          - {v: 1}
-    steps: [{run: "true"}]
-  x18:
-    name: x18 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["01", keep]
-        exclude:
-          - {v: 1}
-    steps: [{run: "true"}]
-  x19:
-    name: x19 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [[1, 2], keep]
-        exclude:
-          - {v: [1, 2]}
-    steps: [{run: "true"}]
-  x20:
-    name: x20 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [{k: 1}, keep]
-        exclude:
-          - {v: {k: 1}}
-    steps: [{run: "true"}]
-  x21:
-    name: x21 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [{k: 1}, keep]
-        exclude:
-          - {v: {k: "1"}}
-    steps: [{run: "true"}]
-  x22:
-    name: x22 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [{k: 1, l: 2}, keep]
-        exclude:
-          - {v: {k: 1}}
-    steps: [{run: "true"}]
-  x23:
-    name: x23 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [[1], keep]
-        exclude:
-          - {v: 1}
-    steps: [{run: "true"}]
-  x24:
-    name: x24 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["x ", keep]
-        exclude:
-          - {v: x}
-    steps: [{run: "true"}]
-  i01:
-    name: i01 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [1, keep]
+        v: [x, y]
         include:
-          - {v: "1", w: hit}
+          - {V: y, w: hit}
+          - {V: z}
     steps: [{run: "true"}]
-  i02:
-    name: i02 ${{ toJSON(matrix) }}
+  after:
+    name: after ${{ matrix.v }}
+    needs: s1
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        v: ["1", keep]
-        include:
-          - {v: 1, w: hit}
-    steps: [{run: "true"}]
-  i04:
-    name: i04 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [1, keep]
-        include:
-          - {v: true, w: hit}
-    steps: [{run: "true"}]
-  i06:
-    name: i06 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["true", keep]
-        include:
-          - {v: true, w: hit}
-    steps: [{run: "true"}]
-  i08:
-    name: i08 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [x, keep]
-        include:
-          - {v: X, w: hit}
-    steps: [{run: "true"}]
-  i09:
-    name: i09 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["", keep]
-        include:
-          - {v: null, w: hit}
-    steps: [{run: "true"}]
-  i11:
-    name: i11 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [0, keep]
-        include:
-          - {v: null, w: hit}
-    steps: [{run: "true"}]
-  i16:
-    name: i16 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["1.0", keep]
-        include:
-          - {v: 1, w: hit}
-    steps: [{run: "true"}]
-  i21:
-    name: i21 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [{k: 1}, keep]
-        include:
-          - {v: {k: "1"}, w: hit}
-    steps: [{run: "true"}]
-  i22:
-    name: i22 ${{ toJSON(matrix) }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [{k: 1, l: 2}, keep]
-        include:
-          - {v: {k: 1}, w: hit}
+        v: [1, 2]
     steps: [{run: "true"}]
