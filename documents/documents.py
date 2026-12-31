@@ -81,7 +81,7 @@ def look(head):
         except UnicodeDecodeError as why:
             red.append(f"{path} is no UTF-8, so nobody can read it: {why}")
         wrong = [(line, wrong_link(path, address, there, names)) for line, address in page.links]
-        red += dict.fromkeys(f"{path}:{line}: {why}" for line, why in sorted(one for one in wrong if one[1]))
+        red += dict.fromkeys(f"{path}:{line}: {why}" for line, why in wrong if why)
     return red, [f"Pages: {len(pages)} read"]
 
 
