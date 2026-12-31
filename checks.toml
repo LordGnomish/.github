@@ -73,6 +73,8 @@ tests = [
     "test_workflows.TheCheck.test_an_expired_exception_is_red", "test_workflows.TheCheck.test_a_stale_exception_is_red",
     "test_workflows.TheCheck.test_a_first_exception_can_be_added_for_a_finding_of_the_base",
     "test_workflows.TheCheck.test_an_exception_that_the_base_does_not_have_excuses_nothing", "test_workflows.TheCheck.test_one_exception_cannot_excuse_a_second_occurrence",
+    "test_workflows.TheCheck.test_runner_values_from_include", "test_workflows.TheCheck.test_two_names_that_can_be_the_same_are_said_once",
+    "test_workflows.TheCheck.test_which_names_can_be_the_same",
 ]
 
 [checks.known-holes]
