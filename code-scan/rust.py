@@ -24,6 +24,8 @@ an entry for each file and condition. A condition that a macro puts together out
 
 [[unread]] has only a path. It is for a file that CodeQL has not read, or only by half, and for one that no crate has: CodeQL knows its
 words, but not what they mean, and finds next to nothing in it.
+
+All this is so in the version of CodeQL that code_scan.py names. Whoever takes a new one tries it again.
 """
 
 import json
@@ -45,11 +47,12 @@ class Lonely extends @file {
 from Lonely file
 select file, "no crate has it"
 """
-# The build that CodeQL sees: 1 is yes, and 0 is no. It has all features, too. Try it again with a new version of CodeQL.
+# The build that CodeQL sees: 1 is yes, and 0 is no. It has all features, too.
 WORDS = {"true": 1, "test": 1, "debug_assertions": 1, "unix": 1}
 WORDS |= {"false": 0, "windows": 0, "miri": 0, "doc": 0, "doctest": 0, "rust_analyzer": 0}
 VALUES = {"target_os": "linux", "target_family": "unix", "target_env": "gnu", "target_arch": "x86_64", "target_endian": "little"}
 VALUES |= {"target_pointer_width": "64", "panic": "unwind"}
+# Where a condition stands: in an attribute, also behind another condition, and in a macro that chooses between several.
 HIDES = re.compile(r"#\s*!?\s*\[\s*(?:cfg_attr\s*\([^]]*?\W)?(cfg)\s*\(|\b(cfg_(?:if|match|select))\s*!")
 WORD = re.compile(r'"[^"]*"|\w+|\S')
 

@@ -120,7 +120,7 @@ class WhatRuns(Played):
         one, two = (hashlib.sha256(text).hexdigest() for text in (b"one", b"two"))
         red = "RED: build.rs runs while CodeQL looks, so its answer proves nothing. Its SHA-256 is "
         self.commit({"Cargo.toml": "", "build.rs": "one", "a.py": ""})
-        self.assertEqual((self.start(), {one["language"] for one in self.asked()}), ([red + one, PYTHON], {"python"}))
+        self.assertEqual((self.start(), {asked["language"] for asked in self.asked()}), ([red + one, PYTHON], {"python"}))
         self.commit({LIST: entry("runs", "build.rs", one)})
         self.assertEqual(self.start(ref=PULL), [red + one + NEW, PYTHON])
         self.assertEqual(self.start(), [used(f"build.rs {one}"), PYTHON, RUST])
