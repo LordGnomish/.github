@@ -139,7 +139,7 @@ def test_e(x): x.skip("e")
                            test_d=["pytest.importorskip('d')", *more], test_e=more)
 
     def test_broken_file(self):
-        for content, why in ((b"x = 1\ndef broken(:\n", "line 2"), (b"\xff\xfe", "decode")):
+        for content, why in ((b"x = 1\ndef broken(:\n", "line 2"), (b"\xff\xfe", "decode|Non-UTF-8")):  # Python 3.14 says the second one
             with self.subTest(content=content), self.assertRaisesRegex(ValueError, why):
                 read_tests.tests_in("t.py", content)
 
