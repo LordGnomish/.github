@@ -1,0 +1,16 @@
+name: Documents
+description: Red if a page names something that is not there. For pull_request and main. See documents.py
+
+runs:
+  using: composite
+  steps:
+    - name: The commit, and its parents for the base of a pull request
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: .documents # so that the other files of the job stay as they are
+        fetch-depth: 2
+        persist-credentials: false
+    - name: Read the pages
+      run: python3 -I "$GITHUB_ACTION_PATH/documents.py"
+      working-directory: .documents
+      shell: bash
