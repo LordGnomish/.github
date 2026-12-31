@@ -17,8 +17,10 @@
    may have no filter for pull requests but branches with main alone, and types with the three that GitHub takes by
    itself. The job may have no if and no continue-on-error, and no job that it waits for may have one. A step of such a
    job, or of a job that it waits for, may not have continue-on-error either, whatever its value is; the message counts
-   steps from 1. The if of a step is not looked at. A job inside of a called workflow, or one that gets its name from
-   include or exclude in a matrix, is not found here, so main cannot ask for it.
+   steps from 1. A step may have an if only when it runs in every good run: always(), !cancelled(), or
+   !cancelled() && steps.ID.outcome == 'success' with the id of an earlier step. The one in gates.yml is not looked at,
+   because every byte of that file is. A job inside of a called workflow, or one that gets its name from include or
+   exclude in a matrix, is not found here, so main cannot ask for it.
 4. A file has changed that may only change in two steps. .github/protected.toml names these files:
 
        files = ["tests.py", ".gitleaks.toml"]  # also one that is not there, so that nobody can just bring it
@@ -33,7 +35,7 @@
    A path leaves the list in the same two steps, with the word free. Everything else in the list can always change. The
    mode of a protected file never changes. In the shared repository a check or a test leaves checks.toml in two steps too.
    In the new commit the list itself has to be an ordinary file with mode 100644, not a link, folder or executable, and it
-   has to be there. A path may occur only once in files. An entry needs a path in files, except for gates.yml, and also
+   has to be there and to name a path besides its own. A path may occur only once in files. An entry needs a path in files, except for gates.yml, and also
    checks.toml in the shared repository. Two entries with the same path and sha256 are red. A list missing from the base
    protects nothing, so the first pull request can bring it.
 
@@ -200,7 +202,21 @@ def filters(given):
     return [name for name, value in (given or {}).items() if not (value == ["main"] if name == "branches" else name == "types" and usual <= {*value})]
 
 
-def reasons(workflow, events, key):
+def bad_if(given, earlier):
+    """Can this if keep a step away although everything before it was good?"""
+    if not isinstance(given, str):
+        return True
+    given = given.strip()
+    if given.startswith("${{") and given.endswith("}}"):
+        given = given[3:-2]
+    given = re.sub(r"\s+", "", given)
+    if given in {"always()", "!cancelled()"}:
+        return False
+    found = re.fullmatch(r"!cancelled\(\)&&steps\.([^.]+)\.outcome=='success'", given)
+    return found is None or found[1] not in earlier
+
+
+def reasons(workflow, events, key, look_at_steps=True):
     """Why a job does not run for every pull request."""
     waiting, seen = [key], set()
     if "pull_request" not in events:
@@ -215,9 +231,14 @@ def reasons(workflow, events, key):
                 yield f"the job {one!r} has an if"
             if "continue-on-error" in job:
                 yield f"the job {one!r} has continue-on-error"
+            earlier = []
             for number, step in enumerate(job.get("steps") or [], 1):
-                if isinstance(step, dict) and "continue-on-error" in step:
-                    yield f"step {number} of the job {one!r} has continue-on-error"
+                if isinstance(step, dict):
+                    if "continue-on-error" in step:
+                        yield f"step {number} of the job {one!r} has continue-on-error"
+                    if look_at_steps and "if" in step and bad_if(step["if"], earlier):
+                        yield f"step {number} of the job {one!r} has an if that can keep it away"
+                    earlier.append(step.get("id"))
             needs = job.get("needs") or []
             waiting += [needs] if isinstance(needs, str) else needs
 
@@ -232,7 +253,7 @@ def jobs_of(files):
                 on = workflow["on"]
                 events = on if isinstance(on, dict) else dict.fromkeys([on] if isinstance(on, str) else on)
                 for key, job in workflow["jobs"].items():
-                    yield Job(path, key, job, events, list(reasons(workflow, events, key)), list(names(key, job)))
+                    yield Job(path, key, job, events, list(reasons(workflow, events, key, path != GATES)), list(names(key, job)))
             except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError) as error:
                 raise Bad(f"{path!r} is no workflow that can be read here: {error!r}") from error
 
@@ -363,6 +384,8 @@ def entry_problems(head):
         if head[LIST][0] not in MODES:
             return
     paths, entries = read_list(head, keep_self=True)
+    if not {*paths} - {LIST}:
+        yield f"{LIST} protects nothing"
     for path, count in collections.Counter(paths).items():
         if count > 1:
             yield f"{LIST} names {path!r} more than once in files"
