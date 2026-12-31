@@ -92,10 +92,15 @@ def asset_row(a):
         d = "sha256:" + hashlib.sha256(base64.b64decode(a["content"])).hexdigest()
     return {"id": a["id"], "name": a["name"], "size": a["size"], "state": a.get("state", "uploaded"), "digest": d}
 
+def release_ans(rel):
+    words = ("id", "tag_name", "target_commitish", "name", "body", "draft", "prerelease")
+    return {word: rel.get(word) for word in words} | {"assets": [asset_row(a) for a in rel.get("assets", [])]}
+
 def over_ans(ans, over):
     if isinstance(over, list):  # no release at all
         return over
     over = dict(over or {})
+    without = over.pop("without", None)
     want = over.pop("assets", None)
     rows = over.pop("rows", ans["assets"])
     if want == "more":
@@ -106,6 +111,7 @@ def over_ans(ans, over):
         rows = [dict(r, **o) for r, o in zip(rows, want)] + rows[len(want):]
     ans.update(over)
     ans["assets"] = rows
+    ans.pop(without, None)
     return ans
 
 def tag_ans(ref, sha, over):
@@ -215,16 +221,11 @@ elif args[0] == "api":
             payload = json.dumps({"id": rid, "draft": not rel["draft"], "prerelease": True})  # never what is true
         else:
             if act.get("side") == "change_draft":
-                rel["tag_name"] = "other-" + TAG
-                rel["target_commitish"] = "b" * 40
+                rel |= {"tag_name": "other-" + TAG, "target_commitish": "b" * 40, "name": "other", "body": "other"}
                 rel["prerelease"] = False
             if act.get("side") == "other_public":
                 other_id = max([r["id"] for r in s.get("releases", [])], default=0) + 1
-                other = {
-                    "id": other_id, "tag_name": rel["tag_name"], "draft": False, "prerelease": True,
-                    "target_commitish": rel["target_commitish"],
-                    "assets": [dict(a) for a in rel.get("assets", [])],
-                }
+                other = rel | {"id": other_id, "draft": False, "assets": [dict(a) for a in rel.get("assets", [])]}
                 s.setdefault("releases", []).append(other)
             clash = any(
                 r.get("tag_name") == rel.get("tag_name") and not r.get("draft") and r["id"] != rid
@@ -241,33 +242,21 @@ elif args[0] == "api":
                         if a["name"] == s["swap"]:
                             a["content"] = base64.b64encode(b"other").decode("ascii")
                             a["size"] = len(b"other")
-                ans = {"id": rel["id"], "draft": rel["draft"], "prerelease": rel["prerelease"]}
-                ans["tag_name"] = rel["tag_name"]
-                ans["target_commitish"] = rel.get("target_commitish")
-                ans["assets"] = [asset_row(a) for a in rel.get("assets", [])]
-                payload = json.dumps(over_ans(ans, s.get("patch_over", {})))
+                payload = json.dumps(over_ans(release_ans(rel), s.get("patch_over", {})))
     elif rest[0].startswith("repos/") and "/releases/tags/" in rest[0]:
         tag = rest[0].rsplit("/", 1)[1]
         rel = next((r for r in s.get("releases", []) if r["tag_name"] == tag and not r.get("draft")), None)
         if rel is None:
             rel = next((r for r in s.get("releases", []) if r["tag_name"] == tag), None)
-        omit = s.get("omit_final_assets", [])
-        rows = [asset_row(a) for a in rel.get("assets", []) if a["name"] not in omit]
-        ans = {"id": act.get("final_id", rel["id"]), "tag_name": rel["tag_name"]}
-        ans["draft"] = act.get("final_draft", rel["draft"])
-        ans["prerelease"] = act.get("final_prerelease", rel["prerelease"])
-        ans["target_commitish"] = rel.get("target_commitish")
-        ans["assets"] = rows
+        ans = release_ans(rel)
+        ans |= {word: act["final_" + word] for word in ("id", "draft", "prerelease") if "final_" + word in act}
+        ans["assets"] = [row for row in ans["assets"] if row["name"] not in s.get("omit_final_assets", [])]
         payload = json.dumps(over_ans(ans, s.get("final_over", {})))
     elif rest[0].startswith("repos/") and "/releases/" in rest[0]:
         rid = int(rest[0].rsplit("/", 1)[1])
         rel = find_release(rid) or {"id": 0, "draft": False, "prerelease": False, "tag_name": "", "assets": []}
-        ans = {"id": rel["id"], "draft": rel["draft"], "prerelease": rel["prerelease"]}
-        ans["tag_name"] = rel["tag_name"]
-        ans["target_commitish"] = rel.get("target_commitish")
-        ans["assets"] = [asset_row(a) for a in rel.get("assets", [])]
         over = "draft_over_last" if s.get("took_back") else "draft_over"
-        payload = json.dumps(over_ans(ans, s.get(over, {})))
+        payload = json.dumps(over_ans(release_ans(rel), s.get(over, {})))
     elif rest[0].startswith("repos/") and "/git/ref/tags/" in rest[0]:
         tag = rest[0].rsplit("/", 1)[1]
         if tag in s.get("tags", {}):

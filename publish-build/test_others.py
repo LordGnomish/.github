@@ -118,8 +118,8 @@ class Others(Played):
         self.assertEqual(self.kinds().count("take_back"), 1)
 
     def test_each_word_of_the_answer_counts(self):
-        wrong = [{"id": 99}, {"tag_name": "build-x"}, {"target_commitish": "b" * 40}]
-        wrong += [{"draft": True}, {"draft": None}, {"prerelease": False}, {"prerelease": None}]
+        wrong = [{"id": 99}, {"tag_name": "build-x"}, {"target_commitish": "b" * 40}, {"name": "other"}]
+        wrong += [{"body": "other"}, {"draft": True}, {"draft": None}, {"prerelease": False}, {"prerelease": None}]
         fields = [("id", 99), ("name", "b.txt"), ("size", 4), ("state", "new")]
         fields += [("digest", "sha256:" + "0" * 64), ("digest", None)]
         wrong += [{"assets": [{key: value}]} for key, value in fields]

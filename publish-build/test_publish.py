@@ -256,6 +256,8 @@ class PublishTests(Played):
             ("prerelease", {"prerelease": False}),
             ("tag", {"tag_name": "other-tag"}),
             ("commit", {"target_commitish": "b" * 40}),
+            ("name", {"name": "other"}),
+            ("text", {"body": "other"}),
             ("too_much", {"assets": "more"}),
             ("too_few", {"assets": "fewer"}),
             ("asset_id", {"assets": [{"id": 999}]}),

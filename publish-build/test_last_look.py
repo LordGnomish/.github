@@ -19,8 +19,11 @@ NOT_OUR_TAG = [{"ref": "refs/tags/other"}, ["no tag"]]
 
 def wrong_releases():
     """Each word of it once as another one, one file more, one file fewer, and something that is no release at all."""
-    words = [{"id": 99}, {"tag_name": "build-x"}, {"target_commitish": "b" * 40}]
-    words += [{"draft": True}, {"draft": None}, {"prerelease": False}, {"prerelease": None}]
+    words = [{"id": 99}, {"id": True}, {"tag_name": "build-x"}, {"target_commitish": "b" * 40}, {"without": "assets"}]
+    words += [{"name": "other"}, {"name": None}, {"without": "name"}]
+    words += [{"body": "other"}, {"body": None}, {"without": "body"}]
+    words += [{"draft": True}, {"draft": None}, {"draft": 0}]
+    words += [{"prerelease": False}, {"prerelease": None}, {"prerelease": 1}]
     fields = [("name", "b.txt"), ("size", 4), ("state", "new"), ("digest", "sha256:" + "0" * 64), ("digest", None)]
     words += [{"assets": [{field: value}]} for field, value in fields]
     return words + [{"assets": "more"}, {"assets": "fewer"}, {"rows": None}, {"rows": [{}]}, ["no release"]]
