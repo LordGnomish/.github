@@ -14,7 +14,7 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **One file calls them all:** `gates/caller.yml` is what a repository has as `.github/workflows/gates.yml`, with the commit and the machine filled in and nothing else changed. The job `gates` in it is red when that file is different, when the rules of `main` do not ask for one of the checks, and when a protected file changes in one step. The first lines of `gates/gates.py` say how all of this works.
 
-**No test goes away in silence:** `tests-stay/` is red when a pull request loses a test, or when a test gets a new reason to be skipped. Whoever does that on purpose says why in `.github/tests-gone.toml`, in the same pull request.
+**Code in Rattle:** `rattle/` is only for a repository that has some, so it is not in `gates/caller.yml`. Such a repository calls it in a workflow of its own, in a job with 60 minutes that may only read. The check compiles and proves every crate, runs the tests, and plants a mistake for each contract, which the prover has to refuse. `tests/native.tests` in that repository names what has to be there. The first lines of `rattle/rattle.py` say how that list looks and what green means.
 
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.
