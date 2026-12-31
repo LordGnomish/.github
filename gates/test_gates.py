@@ -538,8 +538,9 @@ class TheRun(Case):
         for event in (lambda event: event | {"number": 8}), pull(base={"ref": "other", "sha": OTHER}), pull(head={"sha": OTHER}):
             self.expect(["the event is about another pull request, another head or another base"], {}, event=event)
         self.expect(["the event is about another pull request, another head or another base"], {}, GITHUB_EVENT_NAME="pull_request_target")
+        odd = None, "", [], OTHER[:12], f"\n::error::{OTHER}"
         for event in (lambda event: []), (lambda event: {"pull_request": event["pull_request"]}), pull(head={}), *(
-                pull(base={"ref": "main", "sha": value}) for value in (None, "", [], OTHER[:12], f"\n::error::{OTHER}")):
+                pull(**part) for value in odd for part in ({"base": {"ref": "main", "sha": value}}, {"head": {"sha": value}})):
             self.expect(["do not say which pull request this is"], {}, event=event)
         for place in "/not/there", "checks.toml", "odd":  # the last one is no text at all, and nothing of it may come out
             self.expect(["do not say which pull request this is"], {"odd": "invented \udcff"}, GITHUB_EVENT_PATH=place)
