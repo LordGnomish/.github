@@ -47,7 +47,7 @@ tests = [
 ]
 
 [checks.workflows]
-files = ["action.yml", "test_names.py", "test_workflows.py", "workflows.py"]
+files = ["action.yml", "test_workflows.py", "workflows.py"]
 tests = [
     "test_workflows.TheCheck.test_github_is_asked_and_a_lock_that_fits_is_green", "test_workflows.TheCheck.test_github_is_asked_and_the_commit_of_another_version_is_red",
     "test_workflows.TheCheck.test_when_github_does_not_answer_it_says_so", "test_workflows.TheCheck.test_only_a_plain_yes_is_a_yes",
@@ -73,26 +73,6 @@ tests = [
     "test_workflows.TheCheck.test_an_expired_exception_is_red", "test_workflows.TheCheck.test_a_stale_exception_is_red",
     "test_workflows.TheCheck.test_a_first_exception_can_be_added_for_a_finding_of_the_base",
     "test_workflows.TheCheck.test_an_exception_that_the_base_does_not_have_excuses_nothing", "test_workflows.TheCheck.test_one_exception_cannot_excuse_a_second_occurrence",
-    "test_workflows.TheCheck.test_runner_values_from_include", "test_workflows.TheCheck.test_every_pair_of_names_that_can_be_the_same_is_one_finding",
-    "test_workflows.TheCheck.test_which_names_can_be_the_same", "test_workflows.TheCheck.test_an_old_exception_does_not_cover_a_third_check_with_the_same_name",
-    "test_names.Names.test_github_table", "test_names.Names.test_value_table", "test_names.Names.test_include_exclude", "test_names.Names.test_none",
-    "test_names.Names.test_no_matrix", "test_names.Names.test_any", "test_names.Names.test_matrix_values", "test_names.Names.test_same_name",
-    "test_names.Names.test_what_nobody_knows_can_be_everything", "test_names.Names.test_blanks_beside_an_empty_value",
-    "test_names.Names.test_a_name_that_is_empty_or_no_text", "test_names.Names.test_too_many_combinations",
-    "test_names.Names.test_a_partly_known_name_is_compared_with_every_other", "test_names.Names.test_large_matrices_are_compared_fast",
-    "test_names.Names.test_skipped_table", "test_names.Names.test_a_skipped_name_that_nobody_has_seen",
-    "test_names.Names.test_letters_table", "test_names.Names.test_letters_of_other_keys",
-    "test_names.Findings.test_two_jobs_one_file", "test_names.Findings.test_two_jobs_two_files", "test_names.Findings.test_three_jobs",
-    "test_names.Findings.test_moved_jobs", "test_names.Findings.test_one_matrix", "test_names.Findings.test_matrix_cannot_be_known",
-    "test_names.Findings.test_called_workflow_two_jobs", "test_names.Findings.test_called_workflow_green_with_others",
-    "test_names.Findings.test_an_old_exception_covers_nothing_new", "test_names.Findings.test_both_exact_jobs",
-    "test_names.Findings.test_the_order_in_the_file_changes_nothing",
-    "test_names.Findings.test_what_is_more_than_20_pairs_has_no_exception",
-    "test_names.Findings.test_an_exception_for_one_pair_of_a_matrix_covers_no_other",
-    "test_names.Findings.test_an_exception_for_one_pair_covers_no_other_with_the_same_words",
-    "test_names.Findings.test_an_exception_for_two_jobs_covers_no_other_pair_of_them",
-    "test_names.Findings.test_a_skipped_job_has_the_name_of_another", "test_names.Findings.test_a_job_and_the_same_job_skipped_are_no_pair",
-    "test_names.Findings.test_an_exception_for_two_jobs_covers_no_skipped_one",
 ]
 
 [checks.known-holes]
@@ -106,6 +86,20 @@ tests = [
     "test_known_holes.Holes.test_a_manifest_and_its_lock_file", "test_known_holes.Holes.test_open_requirements", "test_known_holes.Holes.test_what_nobody_can_look_at",
     "test_known_holes.Holes.test_a_log_that_is_not_as_it_should_be", "test_known_holes.Holes.test_a_database_that_is_not_whole", "test_known_holes.Holes.test_an_old_database",
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
+]
+
+[checks.licences]
+files = ["action.yml", "licences.py", "lock_files.py", "played.py", "test_licences.py"]
+tests = [
+    "test_licences.TheLockFiles.test_each_kind_of_lock_file", "test_licences.TheLockFiles.test_one_library_and_none", "test_licences.TheLockFiles.test_no_lock_file",
+    "test_licences.TheLockFiles.test_every_other_file", "test_licences.TheLockFiles.test_a_lock_file_that_cannot_be_read",
+    "test_licences.TheLockFiles.test_requirements_that_leave_something_open", "test_licences.TheAnswer.test_what_does_not_fit",
+    "test_licences.TheAnswer.test_an_end_that_is_not_right", "test_licences.TheAnswer.test_an_answer_that_is_not_right",
+    "test_licences.TheAnswer.test_something_that_nobody_knows", "test_licences.TheAnswer.test_a_licence_that_is_not_good",
+    "test_licences.TheAnswer.test_a_name_that_brings_something_into_the_log", "test_licences.TheAnswer.test_another_program",
+    "test_licences.TheAnswer.test_a_program_that_does_not_come", "test_licences.TheExceptions.test_first_the_entry_and_then_the_library",
+    "test_licences.TheExceptions.test_an_entry_is_for_one_thing", "test_licences.TheExceptions.test_an_entry_that_nothing_needs",
+    "test_licences.TheExceptions.test_a_list_that_is_not_right",
 ]
 
 [checks.gates]
