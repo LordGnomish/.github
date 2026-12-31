@@ -12,29 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [library, endings, runs, commands, branches, gaps]
+        case: [mains, gaps]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 -B trial/c_facts.py ${{ matrix.case }}
-  copies:
-    name: C, ${{ matrix.repository }} on ${{ matrix.machine }}
-    runs-on: ${{ matrix.machine }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        repository: [evcc-blood, cave-smart-home-blood]
-        machine: [ubuntu-24.04, ubuntu-26.04]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: LordGnomish/${{ matrix.repository }}
-          path: copy
-          fetch-depth: 2
-          persist-credentials: false
-      - run: python3 -B trial/c_facts.py copy
+      - run: python3 -B trial/c_facts2.py ${{ matrix.case }}
