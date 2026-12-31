@@ -7,7 +7,7 @@ Where a standard or a device still asks for one, the place stands in .github/alg
     path = "src/door.rs"
     names = ["ES256", "P-256"]  # as they stand in NAMES
     for = "a device decides"    # one of USES
-    reason = "The phones that sign in here make no other kind of key."
+    reason = "The phones that sign in here make no other kind of key."  # whoever reviews the entry decides whether it is good
     owner = "architect"         # who answers for it: a role, and never the name of a person
     look_again = 2027-06-30     # after this day the check says so, and stays green
     ends = 2027-12-31           # after this day it is red. It is at most 400 days away
@@ -36,7 +36,7 @@ FIELDS = {"path": str, "names": list, "for": str, "reason": str, "owner": str, "
 
 RUN = re.compile(r"[\w-]+")
 SAFE = re.compile(r"ML[-_]?KEM|(ML|SLH|FN)[-_]?DSA|Kyber|Dilithium|SNTRUP|SPHINCS", re.IGNORECASE)
-# A name is a whole word, also one inside of a longer word that is written together: newX25519, RSAKey, EcdsaP256.
+# A name is a whole word, also inside of a longer one: newX25519, RSAKey, EcdsaP256. In NAMES the longer of two stands first: ECDHE, ECDH.
 WORD = re.compile(rf"(?:(?<![^\W_])|(?<=[^\W_A-Z])(?=[A-Z]))((?ai:{'|'.join(NAMES).replace('-', '[-_]?')}))"
                   r"(?:(?![^\W_])|(?=[A-Z][^\W\d_A-Z])|(?<=[a-z])(?=[A-Z]))")
 SPELLED = {name.replace("-", "").lower(): name for name in NAMES}

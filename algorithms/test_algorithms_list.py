@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -182,6 +183,13 @@ class TheList(Repository):
         (self.repo / LIST).parent.mkdir()
         (self.repo / LIST).write_text(entry("a.rs", "RSA"))
         self.assertEqual(self.start(), (1, [UNKNOWN], [self.count_line(1, 1)]))
+
+    def test_the_example_at_the_top_of_the_program(self):
+        text = (HERE / "algorithms.py").read_text()
+        example = textwrap.dedent(text[text.index("    [[place]]"):text.index("\n\nRed is")])
+        example = example.replace("2027-06-30", str(day(1))).replace("2027-12-31", str(day(2)))
+        self.commit({"src/door.rs": "ES256 P256\n", LIST: example})
+        self.assertEqual(self.start()[:2], (0, []))
 
     def test_the_order_of_the_lines(self):
         self.commit({"a.rs": "RSA\n", "b.rs": "DSA\n", "c.md": "", LIST: entry("a.rs", "RSA", look_again=-1)})
