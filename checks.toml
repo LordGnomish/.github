@@ -158,7 +158,7 @@ tests = [
 ]
 
 [checks.planted]
-files = ["action.yml", "planted.py", "test_planted.py"]
+files = ["action.yml", "planted.py", "test_planted.py", "test_planted_copies.py"]
 tests = [
     "test_planted.TheAnswer.test_noticed_and_not_noticed", "test_planted.TheAnswer.test_cannot_be_planted", "test_planted.TheAnswer.test_red_without_a_mistake",
     "test_planted.TheAnswer.test_each_entry_runs_once_without_its_mistake", "test_planted.TheAnswer.test_too_long", "test_planted.TheAnswer.test_refused",
@@ -169,4 +169,10 @@ tests = [
     "test_planted.NotAnyMore.test_no_list_before_or_a_broken_one", "test_planted.NotAnyMore.test_the_list_of_today_is_wrong",
     "test_planted.NotAnyMore.test_an_entry_with_root_before", "test_planted.OddEntries.test_a_name_with_a_line_break",
     "test_planted.OddEntries.test_a_test_that_cannot_start", "test_planted.OddEntries.test_too_long_without_a_mistake",
+    "test_planted_copies.TheRuns.test_folder", "test_planted_copies.TheRuns.test_another_folder_is_another_test", "test_planted_copies.TheRuns.test_root",
+    "test_planted_copies.TheRuns.test_sudo_kill", "test_planted_copies.TheRuns.test_only_head_counts", "test_planted_copies.TheRuns.test_repository_stays",
+    "test_planted_copies.TheRuns.test_four_at_a_time", "test_planted_copies.TheRuns.test_the_same_port",
+    "test_planted_copies.TheCopy.test_it_has_everything_and_only_one_place_changes", "test_planted_copies.TheCopy.test_a_link_that_leads_out",
+    "test_planted_copies.TheCopy.test_a_list_that_is_a_link", "test_planted_copies.TheCopy.test_what_a_test_leaves",
+    "test_planted_copies.TheCopy.test_the_real_sudo",
 ]
