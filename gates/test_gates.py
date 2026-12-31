@@ -17,7 +17,9 @@ NEWEST = "git/ref/heads/main"
 OURS, TESTS = ["size", "secrets", "workflows", "known-holes", "gates"], ".github/workflows/tests.yml"
 UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
 WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {runs-on: MACHINE}\n"
-WORKFLOW += "  second:\n    needs: first\n    runs-on: MACHINE\n  tests:\n    needs: [second]\n    runs-on: MACHINE\n"
+WORKFLOW += "  second:\n    runs-on: MACHINE\n  tests:\n    runs-on: MACHINE\n"
+# Here tests waits for second, and second waits for first.
+CHAIN = WORKFLOW.replace("second:\n", "second:\n    needs: first\n").replace("tests:\n", "tests:\n    needs: [second]\n")
 LISTED = 'files = ["tests.py", "scanner.toml"]\n'  # the second one is not there
 CHECKS = '[checks.a]\ntests = ["test_a.T.test_1", "test_a.T.test_2"]\n[checks.b]\ntests = ["test_b.T.test_1"]\n'
 
@@ -34,6 +36,10 @@ def rules(*names):
     checks = [{"context": name, "integration_id": 15368} for name in names]
     parameters = {"required_status_checks": checks, "strict_required_status_checks_policy": True}
     return [{"type": "deletion"}, {"type": "required_status_checks", "parameters": parameters}]
+
+
+def ask_for_the_chain():
+    GitHub.answers[RULES] = rules(*OURS, "first", "second", "tests")
 
 
 def entry(path, content, days=60):
@@ -303,32 +309,36 @@ class TheJobs(Case):
             self.expect(["but the job 'tests' has an if"], {TESTS: WORKFLOW.replace("tests:", f"tests:\n    if: {condition}")})
 
     def test_continue_on_error_never_makes_a_required_job_green(self):
-        for value in "true", "false", '"${{ always() }}"':
-            changed = WORKFLOW.replace("tests:", f"tests:\n    continue-on-error: {value}")
-            self.expect(["but the job 'tests' has continue-on-error"], {TESTS: changed})
-        changed = WORKFLOW.replace("second:", "second:\n    continue-on-error: false")
-        self.expect(["but the job 'second' has continue-on-error"], {TESTS: changed})
         self.expect([], {TESTS: WORKFLOW + "  last:\n    runs-on: MACHINE\n    continue-on-error: true\n"})
+        ask_for_the_chain()
+        for value in "true", "false", '"${{ always() }}"':
+            changed = CHAIN.replace("tests:", f"tests:\n    continue-on-error: {value}")
+            self.expect(["but the job 'tests' has continue-on-error"], {TESTS: changed})
+        changed = CHAIN.replace("second:", "second:\n    continue-on-error: false")
+        self.expect(["but the job 'second' has continue-on-error"] * 2, {TESTS: changed})
 
     def test_continue_on_error_never_makes_a_required_step_green(self):
+        extra = "  last:\n    runs-on: MACHINE\n    steps:\n      - run: exit 1\n        continue-on-error: true\n"
+        self.expect([], {TESTS: WORKFLOW + extra})
+        ask_for_the_chain()
         steps = "    steps:\n      - run: echo first\n      - run: echo second\n        continue-on-error: {}\n"
         for job in "tests", "second":
             for value in "true", "false", '"${{ always() }}"':
-                changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(value))
-                self.expect([f"step 2 of the job '{job}' has continue-on-error"], {TESTS: changed})
-        extra = "  last:\n    runs-on: MACHINE\n    steps:\n      - run: exit 1\n        continue-on-error: true\n"
-        self.expect([], {TESTS: WORKFLOW + extra})
+                changed = CHAIN.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(value))
+                self.expect([f"step 2 of the job '{job}' has continue-on-error"] * (2 if job == "second" else 1), {TESTS: changed})
 
     def test_a_step_if_that_cannot_keep_it_away(self):
+        ask_for_the_chain()
         steps = "    steps:\n      - id: earlier\n        run: echo first\n      - if: {}\n        run: echo second\n"
         conditions = ["always()", "!cancelled()", "!cancelled() && steps.earlier.outcome == 'success'"]
         for job in "tests", "second":
             for condition in conditions:
                 for text in condition, "${{  " + condition + "  }}", " " + condition.replace("()", "(  )").replace(" ", "\n "):
-                    changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(json.dumps(text)))
+                    changed = CHAIN.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(json.dumps(text)))
                     self.expect([], {TESTS: changed})
 
     def test_a_step_if_that_can_keep_it_away(self):
+        ask_for_the_chain()
         steps = ("    steps:\n      - id: earlier\n        run: echo first\n      - if: {}\n        run: echo second\n"
                  "      - id: later\n        run: echo third\n")
         outcome = "!cancelled() && steps.{}.outcome == '{}'"
@@ -339,19 +349,20 @@ class TheJobs(Case):
         conditions = [json.dumps(text) for text in texts] + ["false", "true", "null", "[]"]
         for job in "tests", "second":
             for condition in conditions:
-                changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(condition))
+                changed = CHAIN.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(condition))
                 reason = f"step 2 of the job '{job}' has an if that can keep it away"
-                self.expect([reason], {TESTS: changed})
+                self.expect([reason] * (2 if job == "second" else 1), {TESTS: changed})
 
     def test_a_step_if_in_a_job_that_nobody_asks_for(self):
         extra = "  last:\n    runs-on: MACHINE\n    steps:\n      - if: false\n        run: exit 1\n"
         self.expect([], {TESTS: WORKFLOW + extra})
 
     def test_a_job_that_waits_for_a_job_with_an_if(self):
-        self.expect(["but the job 'second' has an if"], {TESTS: WORKFLOW.replace("second:", "second:\n    if: false")})
-        first = "first: {runs-on: MACHINE}"
-        self.expect(["but the job 'first' has an if"], {TESTS: WORKFLOW.replace(first, "first: {if: false, runs-on: MACHINE}")})
         self.expect([], {TESTS: WORKFLOW + "  last:\n    needs: tests\n    if: always()\n    runs-on: MACHINE\n"})  # nobody waits for this one
+        ask_for_the_chain()
+        self.expect(["but the job 'second' has an if"] * 2, {TESTS: CHAIN.replace("second:", "second:\n    if: false")})
+        first = "first: {runs-on: MACHINE}"
+        self.expect(["but the job 'first' has an if"] * 3, {TESTS: CHAIN.replace(first, "first: {if: false, runs-on: MACHINE}")})
 
     def test_a_job_that_no_workflow_has(self): self.expect(["ask for ['tests'], but no workflow has them"], {TESTS: WORKFLOW.replace("tests:", "other:")})
 
@@ -385,8 +396,82 @@ class TheJobs(Case):
             self.expect(reasons, {TESTS: WORKFLOW.replace("tests:", f"tests:\n    name: Tests\n    strategy: {{matrix: {{box: {boxes}}}}}")})
 
     def test_a_workflow_that_cannot_be_read(self):
-        for text in "jobs: [", "", "a: 1", WORKFLOW + "---\n" + WORKFLOW, WORKFLOW + "---\n[", WORKFLOW.replace("first\n", "nobody\n"):
+        for text in "jobs: [", "", "a: 1", WORKFLOW + "---\n" + WORKFLOW, WORKFLOW + "---\n[", CHAIN.replace("first\n", "nobody\n"):
             self.expect([f"'{TESTS}' is no workflow that can be read"], {TESTS: text})
+
+
+class TheChain(Case):
+    def missing(self, name, job, names):
+        return (f"the rules of main ask for '{name}' in '{TESTS}', but it waits for the job '{job}', "
+                f"and they do not ask for {names!r}")
+
+    def unknown(self, name, job):
+        return (f"the rules of main ask for '{name}' in '{TESTS}', but it waits for the job '{job}', and "
+                "nobody can know its names here, so they cannot ask for it")
+
+    def test_one_level(self):
+        GitHub.answers[RULES] = rules(*OURS, "tests", "first")
+        self.expect([self.missing("tests", "second", ["second"])], {TESTS: CHAIN})
+
+    def test_two_levels(self):
+        GitHub.answers[RULES] = rules(*OURS, "tests", "second")
+        self.expect([self.missing("second", "first", ["first"]), self.missing("tests", "first", ["first"])], {TESTS: CHAIN})
+        GitHub.answers[RULES] = rules(*OURS, "tests")
+        self.expect([self.missing("tests", "second", ["second"]), self.missing("tests", "first", ["first"])], {TESTS: CHAIN})
+
+    def test_everything_is_asked_for(self):
+        GitHub.answers[RULES] = rules(*OURS, "first", "second", "tests")
+        self.expect([], {TESTS: CHAIN})
+        matrix = CHAIN.replace("first: {runs-on: MACHINE}", "first:\n    strategy:\n      matrix:\n        box: [a, b]\n    runs-on: MACHINE")
+        GitHub.answers[RULES] = rules(*OURS, "first (a)", "first (b)", "second", "tests")
+        self.expect([], {TESTS: matrix})
+
+    def test_a_matrix_with_names_that_are_missing(self):
+        GitHub.answers[RULES] = rules(*OURS, "tests", "second", "first (b)")
+        matrix = CHAIN.replace("first: {runs-on: MACHINE}", "first:\n    strategy:\n      matrix:\n        box: [a, b, c]\n    runs-on: MACHINE")
+        self.expect([self.missing("second", "first", ["first (a)", "first (c)"]),
+                     self.missing("tests", "first", ["first (a)", "first (c)"])], {TESTS: matrix})
+
+    def test_another_name_than_its_key(self):
+        GitHub.answers[RULES] = rules(*OURS, "tests", "second", "first")
+        named = CHAIN.replace("first: {runs-on: MACHINE}", "first:\n    name: The first one\n    runs-on: MACHINE")
+        self.expect(["ask for ['first'], but no workflow has them",
+                     self.missing("second", "first", ["The first one"]),
+                     self.missing("tests", "first", ["The first one"])], {TESTS: named})
+
+    def test_names_that_nobody_can_know(self):
+        bodies = [
+            "first:\n    strategy:\n      matrix: ${{ fromJSON(x) }}\n    runs-on: MACHINE",
+            "first:\n    strategy:\n      matrix:\n        box: ${{ fromJSON(x) }}\n    runs-on: MACHINE",
+            "first:\n    strategy:\n      matrix: {include: [{box: a}]}\n    runs-on: MACHINE",
+            "first:\n    strategy:\n      matrix:\n        box: [a, b]\n        exclude: [{box: a}]\n    runs-on: MACHINE",
+        ]
+        for body in bodies:
+            GitHub.answers[RULES] = rules(*OURS, "tests", "second")
+            self.expect([self.unknown("second", "first"), self.unknown("tests", "first")],
+                        {TESTS: CHAIN.replace("first: {runs-on: MACHINE}", body)})
+        uses = "first: {uses: ./.github/workflows/more.yml}"
+        GitHub.answers[RULES] = rules(*OURS, "tests", "second")
+        self.expect([self.unknown("second", "first"), self.unknown("tests", "first")],
+                    {TESTS: CHAIN.replace("first: {runs-on: MACHINE}", uses)})
+        GitHub.answers[RULES] = rules(*OURS, "tests", "second", "first")
+        self.expect(["ask for ['first'], but no workflow has them", self.unknown("second", "first"), self.unknown("tests", "first")],
+                    {TESTS: CHAIN.replace("first: {runs-on: MACHINE}", uses)})
+
+    def test_once_for_each_pair(self):
+        GitHub.answers[RULES] = rules(*OURS, "tests", "second")
+        changed = CHAIN.replace("needs: [second]", "needs: [first, second]")
+        self.expect([self.missing("second", "first", ["first"]), self.missing("tests", "first", ["first"])], {TESTS: changed})
+        # Two jobs of one matrix with one name are one check for the rules, so what it waits for is said once.
+        twice = "tests:\n    name: tests ${{ github.event_name }}\n    strategy: {matrix: {box: [a, b]}}\n    needs: [first]\n    runs-on: MACHINE"
+        GitHub.answers[RULES] = rules(*OURS, "tests ${{ github.event_name }}")
+        self.expect([f"more than one job in ['{TESTS}', '{TESTS}']", self.missing("tests ${{ github.event_name }}", "first", ["first"])],
+                    {TESTS: CHAIN.replace("tests:\n    needs: [second]\n    runs-on: MACHINE", twice)})
+
+    def test_a_chain_that_nobody_asks_for(self):
+        GitHub.answers[RULES] = rules(*OURS)
+        changed = WORKFLOW + "  before: {runs-on: MACHINE}\n  last:\n    needs: before\n    runs-on: MACHINE\n"
+        self.expect([], {TESTS: changed})
 
 
 class TheMachines(Case):

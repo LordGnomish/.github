@@ -155,4 +155,8 @@ tests = [
     "test_gates.TheRun.test_main_itself_has_a_push_and_the_run_of_every_day", "test_gates.TheRun.test_only_the_newest_main_counts", "test_gates.TheRun.test_github_names_no_newest_main",
     "test_gates.TheRun.test_what_lies_here_is_put_together_out_of_main_and_the_head", "test_gates.TheRun.test_a_pull_request_that_was_turned_to_main",
     "test_gates.TheRun.test_what_git_replace_has_put_there_does_not_count", "test_gates.TheAnswers.test_main_has_to_ask_for_its_newest_commit",
+    "test_gates.TheChain.test_one_level", "test_gates.TheChain.test_two_levels",
+    "test_gates.TheChain.test_everything_is_asked_for", "test_gates.TheChain.test_a_matrix_with_names_that_are_missing",
+    "test_gates.TheChain.test_another_name_than_its_key", "test_gates.TheChain.test_names_that_nobody_can_know",
+    "test_gates.TheChain.test_once_for_each_pair", "test_gates.TheChain.test_a_chain_that_nobody_asks_for",
 ]
