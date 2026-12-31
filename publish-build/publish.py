@@ -1,15 +1,17 @@
 """Puts what a job has built and signed onto the page of releases, and makes it public only when it has come back unchanged.
 
 The folder PUBLISH_FOLDER has at most 20 ordinary files. One signed statement names every file in it with its checksum.
-PUBLISH_MAIN is the one that actions/attest has signed, and
-PUBLISH_LIST its list of packages in the form of CycloneDX. The release and its tag are called build-COMMIT.
+This program opens each file once, and it checks and reads it while it is open. gh opens PUBLISH_MAIN once more to find
+the statement, but that has to name the bytes that were read here. PUBLISH_MAIN is the one that actions/attest has
+signed, and PUBLISH_LIST its list of packages in the form of CycloneDX. The release and its tag are called build-COMMIT.
 
 First it asks whether the tag stands at another commit and whether there is a public release already. Then both signatures
 have to be there: made by this workflow, on main, for this commit, and on a machine of GitHub. The files go into a draft
 that nobody else can see; older drafts are left alone and nothing is deleted. Each one is fetched again and compared
 byte for byte. Only then come the tag and the public pre-release. The answer that makes it public and the two answers after
 it are checked against what was looked at. If one shows a concurrent change, only the release this run has made public
-becomes a draft again. A command that cannot be finished takes nothing back. What was public before is never changed.
+is turned back into a draft. It is asked for once more then, and only what this answer says about it is believed.
+A command that cannot be finished takes nothing back. What was public before is never changed.
 After a stop the same job can run again.
 """
 import hashlib
@@ -51,26 +53,21 @@ def options():
     need(run == f"{repo}/{workflow}@refs/heads/main", BAD)
     return folder, main_name, list_name, repo, commit, workflow
 
-def check_sizes(folder, names):
-    total = 0
-    for name in names:
-        path = os.path.join(folder, name)
-        try:
-            info = os.stat(path, follow_symlinks=False)
-        except OSError as error:
-            raise Halt(BAD) from error
-        need(stat.S_ISREG(info.st_mode), BAD)
-        need(info.st_size <= 200 * 1024 * 1024, BAD)
-        total += info.st_size
-    need(total <= 500 * 1024 * 1024, BAD)
-
 def read_contents(folder, names):
     contents = {}
+    total = 0
     for name in names:
-        path = os.path.join(folder, name)
         try:
-            with open(path, "rb") as stream:
-                contents[name] = stream.read()
+            # Without O_NONBLOCK a pipe would make it wait until somebody writes.
+            descriptor = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, "rb") as stream:
+                info = os.fstat(descriptor)
+                need(stat.S_ISREG(info.st_mode), BAD)
+                need(info.st_size <= 200 * 1024 * 1024, BAD)
+                total += info.st_size
+                need(total <= 500 * 1024 * 1024, BAD)
+                contents[name] = stream.read(info.st_size + 1)
+                need(len(contents[name]) == info.st_size, BAD)
         except OSError as error:
             raise Halt(BAD) from error
     return contents
@@ -86,7 +83,6 @@ def read_folder(folder, main_name, list_name):
     ) is not None for name in names), BAD)
     need(main_name in names, BAD)
     need(list_name in names, BAD)
-    check_sizes(folder, names)
     contents = read_contents(folder, names)
     try:
         predicate = json.loads(contents[list_name])
@@ -99,7 +95,7 @@ def expectations(names, contents):
     expected = []
     for name in names:
         digest = hashlib.sha256(contents[name]).hexdigest()
-        expected.append({"name": name, "size": len(contents[name]), "digest": "sha256:" + digest})
+        expected.append({"name": name, "size": len(contents[name]), "state": "uploaded", "digest": "sha256:" + digest})
     return expected
 
 def report(tag, commit, expected):
@@ -123,51 +119,44 @@ def out(words, data=None):
 def api(words, data=None):
     try:
         return json.loads(out(words, data))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (ValueError, RecursionError) as error:
         raise Halt(GENERAL) from error
 
 def payload(value):
     return json.dumps(value, separators=(",", ":")).encode()
 
-def verification(words):
+def attempt(words, data=None):
     try:
-        result = gh(words)
-        if result.returncode == 0:
-            return json.loads(result.stdout)
-    except (Halt, UnicodeDecodeError, json.JSONDecodeError):
-        pass
-    return None
+        return api(words, data)
+    except Halt:
+        return None
 
-def check_assets(value, wanted, fields, message):
-    assets = value.get("assets")
-    need(isinstance(assets, list), message)
+def check_assets(value, expected, message):
+    fields = ["name", "size", "state", "digest"]
+    # Nobody knows the right numbers of the files of a release that was public before.
+    if "id" in expected[0]:
+        fields.append("id")
     try:
-        found = [tuple(asset[field] for field in fields) for asset in assets]
-        found.sort()
+        found = sorted([asset[field] for field in fields] for asset in value["assets"])
     except (KeyError, TypeError) as error:
         raise Halt(message) from error
-    need(found == sorted(wanted), message)
+    need(found == sorted([asset[field] for field in fields] for asset in expected), message)
 
-def release_is_right(value, release_id, expected, message=FINAL):
+def release_is_right(value, release_id, expected, commit, tag, message=FINAL, draft=False):
     need(isinstance(value, dict), message)
     need(value.get("id") == release_id, message)
-    need(value.get("draft") is False, message)
+    need(value.get("tag_name") == tag, message)
+    need(value.get("target_commitish") == commit, message)
+    need(value.get("draft") is draft, message)
     need(value.get("prerelease") is True, message)
-    wanted = [(asset["name"], asset["size"], asset["digest"]) for asset in expected]
-    check_assets(value, wanted, ("name", "size", "digest"), message)
+    check_assets(value, expected, message)
 
-def draft_is_right(value, release_id, expected, commit, tag):
-    need(isinstance(value, dict), DRAFT)
-    need(value.get("id") == release_id, DRAFT)
-    need(value.get("draft") is True, DRAFT)
-    need(value.get("prerelease") is True, DRAFT)
-    need(value.get("tag_name") == tag, DRAFT)
-    need(value.get("target_commitish") == commit, DRAFT)
-    wanted = [
-        (asset["id"], asset["name"], asset["size"], "uploaded", asset["digest"])
-        for asset in expected
-    ]
-    check_assets(value, wanted, ("id", "name", "size", "state", "digest"), DRAFT)
+def tag_is_right(value, commit, ref_name, message):
+    need(isinstance(value, dict), message)
+    need(value.get("ref") == ref_name, message)
+    need(isinstance(value.get("object"), dict), message)
+    need(value["object"].get("sha") == commit, message)
+    need(value["object"].get("type") == "commit", message)
 
 def tag_state(repo, commit, tag, ref_name):
     refs = api(["api", f"repos/{repo}/git/matching-refs/tags/{tag}"])
@@ -177,9 +166,7 @@ def tag_state(repo, commit, tag, ref_name):
             continue
         if item.get("ref") != ref_name:
             continue
-        message = "the tag stands at another commit"
-        need(isinstance(item.get("object"), dict), message)
-        need(item["object"].get("sha") == commit, message)
+        tag_is_right(item, commit, ref_name, "the tag stands at another commit")
         return True
     return False
 
@@ -194,7 +181,7 @@ def release_lists(repo, tag):
             if release.get("tag_name") != tag:
                 continue
             if release.get("draft") is not True:
-                return drafts, release
+                return drafts, identifier(release["id"])
             drafts.append(identifier(release["id"]))
     return drafts, None
 
@@ -218,10 +205,10 @@ def signatures(folder, main_name, repo, commit, workflow, predicate, expected):
         "--signer-workflow", f"{repo}/{workflow}", "--source-ref", "refs/heads/main",
         "--source-digest", commit, "--deny-self-hosted-runners", "--format", "json",
     ]
-    signed = verification(base)
+    signed = attempt(base)
     need(isinstance(signed, list), SIGN)
     need(any(subject_matches(entry, expected) for entry in signed), SIGN)
-    listed = verification(base + ["--predicate-type", "https://cyclonedx.org/bom"])
+    listed = attempt(base + ["--predicate-type", "https://cyclonedx.org/bom"])
     need(isinstance(listed, list), BOM)
     wanted = json.dumps(predicate, sort_keys=True, separators=(",", ":"))
     main = [item for item in expected if item["name"] == main_name]
@@ -265,47 +252,35 @@ def make_draft(contents, repo, commit, tag, expected):
         upload(repo, release_id, contents, item)
     return release_id
 
-def public_answer_is_right(value, release_id, expected, commit, tag):
-    need(isinstance(value, dict), FINAL)
-    need(value.get("id") == release_id, FINAL)
-    need(value.get("tag_name") == tag, FINAL)
-    need(value.get("target_commitish") == commit, FINAL)
-    need(value.get("draft") is False, FINAL)
-    need(value.get("prerelease") is True, FINAL)
-    wanted = [
-        (asset["id"], asset["name"], asset["size"], "uploaded", asset["digest"])
-        for asset in expected
-    ]
-    check_assets(value, wanted, ("id", "name", "size", "state", "digest"), FINAL)
-
 def look_at_public(repo, commit, tag, release_id, expected, message=FINAL):
     last = api(["api", f"repos/{repo}/releases/tags/{tag}"])
-    release_is_right(last, release_id, expected, message)
+    release_is_right(last, release_id, expected, commit, tag, message)
     reference = api(["api", f"repos/{repo}/git/ref/tags/{tag}"])
-    need(isinstance(reference, dict), message)
-    need(isinstance(reference.get("object"), dict), message)
-    need(reference["object"].get("sha") == commit, message)
+    tag_is_right(reference, commit, "refs/tags/" + tag, message)
 
 def undo_public(repo, release_id):
-    try:
-        result = gh([
-            "api", "-X", "PATCH", f"repos/{repo}/releases/{release_id}", "--input", "-",
-        ], payload({"draft": True}))
-        reverted = result.returncode == 0
-    except Halt:
-        reverted = False
-    if reverted:
-        raise Halt(FINAL + ", it is a draft again")
-    raise Halt(FINAL + ", and it is still public")
+    address = f"repos/{repo}/releases/{release_id}"
+    attempt(["api", "-X", "PATCH", address, "--input", "-"], payload({"draft": True}))
+    # Whatever the answer to that was, only what is seen now counts.
+    release = attempt(["api", address])
+    message = FINAL + ", and nobody knows whether it is still public"
+    if isinstance(release, dict):
+        if release.get("id") == release_id:
+            if release.get("draft") is True:
+                message = FINAL + ", it is a draft again"
+            if release.get("draft") is False:
+                message = FINAL + ", and it is still public"
+    raise Halt(message)
 
 def make_public(repo, commit, tag, ref_name, tag_exists, release_id, expected):
     if not tag_exists:
-        out(
+        created = api(
             ["api", "-X", "POST", f"repos/{repo}/git/refs", "--input", "-"],
             payload({"ref": ref_name, "sha": commit}),
         )
+        tag_is_right(created, commit, ref_name, GENERAL)
     draft = api(["api", f"repos/{repo}/releases/{release_id}"])
-    draft_is_right(draft, release_id, expected, commit, tag)
+    release_is_right(draft, release_id, expected, commit, tag, DRAFT, draft=True)
     request = {
         "tag_name": tag, "target_commitish": commit, "name": tag,
         "body": f"Built from commit {commit}.", "draft": False, "prerelease": True,
@@ -315,7 +290,7 @@ def make_public(repo, commit, tag, ref_name, tag_exists, release_id, expected):
         published = api([
             "api", "-X", "PATCH", f"repos/{repo}/releases/{release_id}", "--input", "-",
         ], payload(request))
-        public_answer_is_right(published, release_id, expected, commit, tag)
+        release_is_right(published, release_id, expected, commit, tag)
         look_at_public(repo, commit, tag, release_id, expected)
     except Halt as error:
         if str(error) != FINAL:
@@ -331,7 +306,7 @@ def execute():
     tag_exists, drafts, public = existing(repo, commit, tag, ref_name)
     signatures(folder, main_name, repo, commit, workflow, predicate, expected)
     if public is not None:
-        look_at_public(repo, commit, tag, public.get("id"), expected, PUBLIC)
+        look_at_public(repo, commit, tag, public, expected, PUBLIC)
     else:
         release_id = make_draft(contents, repo, commit, tag, expected)
         make_public(repo, commit, tag, ref_name, tag_exists, release_id, expected)
