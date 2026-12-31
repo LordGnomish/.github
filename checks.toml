@@ -117,6 +117,7 @@ tests = [
     "test_known_holes.Holes.test_a_new_advisory", "test_known_holes.Holes.test_a_library_in_another_version", "test_known_holes.Holes.test_a_hole_in_another_place",
     "test_known_holes.Holes.test_another_number_for_the_same_hole", "test_known_holes.Holes.test_a_library_that_nobody_looks_after",
     "test_known_holes.Holes.test_a_manifest_and_its_lock_file", "test_known_holes.Holes.test_open_requirements", "test_known_holes.Holes.test_what_nobody_can_look_at",
+    "test_known_holes.Holes.test_the_encoding_of_requirements", "test_known_holes.Holes.test_a_file_with_the_name_of_a_command",
     "test_known_holes.Holes.test_a_log_that_is_not_as_it_should_be", "test_known_holes.Holes.test_a_database_that_is_not_whole", "test_known_holes.Holes.test_an_old_database",
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]

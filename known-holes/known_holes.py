@@ -78,11 +78,13 @@ MOST_DAYS = 60
 # Each lock file with the folder of its database. All files with requirements belong to PyPI.
 LOCKS = {"Cargo.lock": "crates.io", "package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "go.mod": "Go", "Package.resolved": "SwiftURL"}
 REQUIREMENTS = re.compile(r"(requirements[^/]*|(^|/)requirements/[^/]+)\.txt$")
-# The lines of requirements that leave nothing open.
+# The lines of requirements that leave nothing open. pip reads every option of a line, also in quotes and by its first letters.
+# With --no-require-hashes a library may bring others that do not stand here, and pip puts a value in the place of ${NAME}.
 CLEAR = re.compile(
-    r"""[a-z0-9][\w.-]* (\[[\w,. -]*\])? \s*==\s* \d[\w.!+-]* \s*(;.*)?  # one version, and perhaps for which machines
-    | (-e\s*|--editable[\s=]+)\.\S* | \.(\[\S*\])?                        # a folder of our own
-    | (-i|-f|--(?!editable|requirement|constraint)[\w-]+) .*              # an option that brings no library""",
+    r"""[a-z0-9][\w.-]* (\[[\w,. -]*\])? \s*==\s* \d[\w.!+-]* \s*(;[^$]*)?  # one version, and perhaps for which machines
+    | (-e\s*|--editable[\s=]+)(?!\S*\.\.)\.[^\s"'\\$]* | \.(\[[^\s$]*\])?  # a folder of our own
+    | (-[if]|--(index-url|extra-index-url|find-links|trusted-host|no-index|no-binary|only-binary|prefer-binary|require-hashes|pre
+        |all-releases|only-final|use-feature)) ([\s=]+(?!-)[^\s"'\\$]+)?  # one option that brings no library""",
     re.VERBOSE | re.IGNORECASE | re.ASCII,
 )
 
@@ -150,10 +152,13 @@ def swift_pins(text):
 
 def requirement_lines(text):
     """The lines of a requirements file as pip sees them, without comments and checksums."""
+    for line in text.split("\n")[:2]:  # here a comment can tell pip how to read the whole file
+        if (other := re.match(r"#.*?coding[:=]\s*([-\w.]+)", line)) and other[1].lower() not in ("utf-8", "utf8"):
+            raise ValueError(f"pip reads it as {other[1]}")
     text = "\n".join(text.splitlines())  # there are more line ends than one
     text = re.sub(r"(?m)^\s*#.*", "", text)  # such a comment ends with its line, even after a backslash
     lines = text.replace("\\\n", " ").split("\n")
-    return [line for one in lines if (line := re.sub(r"\s#.*|\s--hash=\S+", "", one).strip())]
+    return [line for one in lines if (line := re.sub(r"\s#.*|\s--hash=[^\s$]+", "", one).strip())]
 
 
 def names_library(manifest):
@@ -253,7 +258,8 @@ def run(scanner, copies):
     """What osv-scanner answers, and which files it has looked at. Its answer leaves out a lock file without a library, but its log names every one."""
     words = ["--offline", "--all-packages", "--allow-no-lockfiles", "--verbosity=info", "--format=json", *(f"--lockfile={copy}" for copy in copies)]
     place = {"OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": str(scanner.parent)}
-    done = subprocess.run([scanner, "scan", "source", *words], env=place, capture_output=True, text=True, check=False)
+    # In its own folder, because it warns when a file has the name of one of its commands, like scan.
+    done = subprocess.run([scanner, "scan", "source", *words], cwd=scanner.parent, env=place, capture_output=True, text=True, check=False)
     # For a hole it ends with 1, even if it could not look at something else, like a library from git. Only its log tells that.
     harmless = HARMLESS.replace("\n", "|").format(place=re.escape(str(scanner.parent)), copy="|".join(map(re.escape, copies)))
     if (bad := [line for line in done.stderr.splitlines() if not re.fullmatch(harmless, line)]) or done.returncode not in (0, 1):

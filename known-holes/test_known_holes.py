@@ -175,7 +175,7 @@ class Repository(unittest.TestCase):
                 git("merge", "--no-ff", "--no-edit", "ORIG_HEAD")
             settings = ["--config=color.ui=always", "--config=grep.lineNumber=true"]  # what a computer can have, and it changes nothing
             git("clone", *settings, f"--depth={ACTION['fetch-depth']}", f"file://{place}", ACTION["path"])
-            Path(place, ACTION["path"], "any-folder").mkdir()
+            Path(place, ACTION["path"], "any-folder").mkdir(exist_ok=True)
             ref = "refs/heads/main" if change is None else "refs/pull/1/merge"
             env = {"PATH": f"{PLACE}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(action), "GITHUB_REF": ref}
             line = f"{ACTION['run']} --scanner={scanner} --database={database} --osv={osv}"
@@ -487,9 +487,22 @@ class Holes(Repository):
     def test_open_requirements(self):
         web, words = "https://example.com", ("-r ", "-c ", "--requirement=", "--constraint ")
         lines = ["fine", "fine>=1", "fine==1.*", "fine==1,<2", f"-e git+{web}", f"--editable=git+{web}", f"fine @ {web}", *(f"{word}any.txt" for word in words)]
+        lines += ["--no-require-hashes", "--no-r", "--requirem any.txt", "--pre -rany.txt", '--pre "-rany.txt"', "--pre \\-rany.txt"]
+        lines += [f"--edit git+{web}", f"-i {web} -r any.txt", "-e ../other", "-e .\\./other", '-e ."."/other']
+        lines += ["--pre ${MORE}", "fine==1 ; ${MORE}", "-e ./${MORE}", ".[${MORE}]", "--pre --hash=${MORE}"]
         self.expect([f"requirements.txt leaves open what comes with this line: {line}" for line in lines], {"requirements.txt": "# why\r" + "\n".join(lines)})
         fixed = [f"--index-url {web}", f"-i {web}", "-e .", "--editable=./own", ".[more]", "fine==1  # not 2", *(f"{word}requirements/a.txt" for word in words)]
+        fixed += ["--pre", "--require-hashes", "--no-binary :all:", f"--extra-index-url={web}", "-f ./wheels", "fine==1 --hash=sha256:0"]
         self.expect(GREEN, {"requirements.txt": "\n".join(fixed), "requirements/a.txt": "-c ../requirements.txt"})
+
+    def test_the_encoding_of_requirements(self):
+        hidden = "fine==1 # +AAo-holey==1.0.0"  # for pip a line ends in this comment, if it reads the file as UTF-7
+        for text, name in ("# coding: utf-7\n", "utf-7"), ("# why\n#coding=UTF-7 coding: utf-8\n", "UTF-7"):
+            self.expect([f"cannot be read: ValueError('pip reads it as {name}')"], {"requirements.txt": text + hidden})
+        self.expect(GREEN, {"requirements.txt": "# -*- coding: UTF-8 -*-\n# coding: utf8\n# coding: utf-7\n" + hidden})
+
+    def test_a_file_with_the_name_of_a_command(self):
+        self.expect(GREEN, REPAIRED | {"any-folder/scan": "", "any-folder/source": ""})
 
     def test_what_nobody_can_look_at(self):
         own = json.dumps({"packages": {"own": {"name": "own"}, "node_modules/own": {"resolved": "own", "link": True}}})
