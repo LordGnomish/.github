@@ -113,8 +113,8 @@ class TheRun(Played):
         self.commit({"a.py": "", "b.js": ""})
         for way in "create", "analyze":
             with self.subTest(way=way):
-                failed = f"RED: python: codeql database {way} ended with 2"
-                self.assertEqual(self.start({"ends": {f"{way} python": 2}}), [failed, f"{way} python is done", WEB])
+                failed = f"RED: javascript: codeql database {way} ended with 2"
+                self.assertEqual(self.start({"ends": {f"{way} javascript": 2}}), [failed, f"{way} javascript is done", PYTHON])
 
     def test_a_command_that_takes_too_long(self):
         text, hasty = CHECK.read_text(), self.outside / "hasty" / "code_scan.py"
@@ -125,8 +125,8 @@ class TheRun(Played):
         alive = os.open(self.outside / "alive", os.O_RDONLY | os.O_NONBLOCK)
         self.addCleanup(os.close, alive)
         self.commit({"a.py": "", "b.ts": ""})
-        late = "RED: python: codeql database create took longer than 30 minutes"
-        self.assertEqual(self.start({"hangs": ["create python"]}, check=hasty), [late, WEB])
+        late = "RED: javascript: codeql database create took longer than 30 minutes"
+        self.assertEqual(self.start({"hangs": ["create javascript"]}, check=hasty), [late, PYTHON])
         self.assertTrue(select.select([alive], [], [], 20)[0], "what this command has started is still there")
 
     def test_the_last_20_lines_and_no_sign_that_hides_one(self):
