@@ -26,7 +26,8 @@ LEAK = 'fn NAME() { let password = std::env::var("PASSWORD").unwrap(); println!(
 WORLD = """all() true false any() test debug_assertions rust_analyzer miri doc doctest proc_macro overflow_checks ub_checks unix windows tokio_unstable panic="unwind" panic="abort"
 target_os="linux" target_os="macos" target_family="unix" target_family="windows" target_arch="x86_64" target_arch="aarch64" target_endian="little" target_endian="big" target_pointer_width="64" target_pointer_width="32"
 target_env="gnu" target_env="musl" target_env="" target_vendor="unknown" target_vendor="apple" target_abi="" target_has_atomic="64" target_has_atomic="ptr" target_has_atomic="128" target_has_atomic target_thread_local
-target_feature="sse2" target_feature="sse4.2" target_feature="avx2" target_feature="crt-static" relocation_model="pic" feature="extra" feature="default" feature="other" feature="undeclared" feature="serde" feature="once_cell""".split()
+target_feature="sse2" target_feature="sse4.2" target_feature="avx2" target_feature="crt-static" relocation_model="pic" feature="extra" feature="default" feature="other" feature="undeclared" feature="serde" feature="once_cell"
+""".split()
 CASES = {
     "places": {"Cargo.toml": CARGO, "src/main.rs": "mod used;\nmod outer {\n    mod inner;\n}\ninclude!(\"included.rs\");\n#[path = \"odd.rs\"]\nmod another;\nfn main() { used::f(); }\n", "src/used.rs": "pub fn f() {}\n", "src/outer/inner.rs": "", "src/included.rs": "fn g() {}\n",
                "src/odd.rs": "", "src/unused.rs": HOLE, "src/unused_and_empty.rs": "", "tests/one.rs": HOLE, "tests/data/x.rs": HOLE, "tests/common/mod.rs": "", "examples/e.rs": HOLE, ".hidden/x.rs": HOLE, "vendor/x.rs": HOLE, "broken/x.rs": "fn (\n", "src/bin/tool.rs": HOLE,
@@ -51,6 +52,11 @@ fn main() {
     statement(); inside(); dead(); returns();
 }
 '''},
+    "warnings": {"Cargo.toml": CARGO + "[features]\nextra = []\n", "src/main.rs": "mod a; mod b; mod c; mod d; mod e; mod f; mod g; mod h; mod i;\nfn main() {}\n",
+                 "src/a.rs": "macro_rules! without { ($($item:item)*) => { $( #[cfg(not(feature = \"extra\"))] $item )* } }\nwithout! { fn x() {} }\n", "src/b.rs": "pub fn f() { nobody_has_this!(1); }\n",
+                 "src/c.rs": "pub fn f() { let x: i32 = \"a\"; }\n", "src/d.rs": "macro_rules! one { (1) => { 1 } }\npub fn f() -> i32 { one!(2) }\n", "src/e.rs": "pub fn f() { println!(\"{}\"); }\n",
+                 "src/f.rs": "pub fn f() { #[cfg(not(feature = \"extra\"))] println!(\"x\"); #[cfg(feature = \"extra\")] println!(\"y\"); }\n", "src/g.rs": "compile_error!(\"no\");\n",
+                 "src/h.rs": "#[cfg(not(test))]\ncompile_error!(\"no\");\npub fn f() {}\n", "src/i.rs": "macro_rules! nothing { ($($t:tt)*) => {} }\nnothing! { a b c }\npub fn f() {}\n"},
     "world": {"Cargo.toml": CARGO + '[features]\ndefault = []\nextra = []\nother = ["dep:serde"]\n[dependencies]\nserde = { version = "1", optional = true }\nonce_cell = { version = "1", optional = true }\n',
               "src/main.rs": "".join(f"#[cfg({one})]\n" + LEAK.replace("NAME", f"holds_{number}") for number, one in enumerate(WORLD)) + "fn main() {\n" + "".join(f"    #[cfg({one})]\n    holds_{number}();\n" for number, one in enumerate(WORLD)) + "}\n"},
 }
@@ -75,6 +81,18 @@ def timed(name, call, *words):
         print(f"    {name}: {time.monotonic() - begin:.0f} seconds", flush=True)
 
 
+def look_once(program, place, source, name, overrides, queries):
+    """The suite alone, and then the suite and the own query in one call, each with a database that is new to it."""
+    base, answer = place / f"{name}-base", place / f"{name}.sarif"
+    os.environ[OVERRIDES] = overrides
+    timed(f"{name}: create", code_scan.run_codeql, program, "rust", "create", base, "--language=rust", "--build-mode=none", f"--source-root={source}")
+    subprocess.run(["cp", "-r", base, f"{base}-2"], check=True)
+    suite = "codeql/rust-queries:codeql-suites/rust-security-extended.qls"
+    timed(f"{name}: analyze with the suite and our query", code_scan.run_codeql, program, "rust", "analyze", base, suite, queries[0], "--format=sarif-latest", f"--output={answer}")
+    timed(f"{name}: analyze with the suite", code_scan.run_codeql, program, "rust", "analyze", f"{base}-2", suite, "--format=sarif-latest", f"--output={answer}-2")
+    return answer
+
+
 def look(program, place, source, name, overrides, queries=()):
     """One look at Rust with one setting."""
     base, answer = place / f"{name}-base", place / f"{name}.sarif"
@@ -93,6 +111,8 @@ def tell(answer, only=None):
     for note in notes:
         where = (note.get("locations") or [{}])[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "(no place)")
         names.setdefault(note["descriptor"]["id"], set()).add(unquote(where))
+        if note["descriptor"]["id"].endswith(("/extraction-warnings", "/extraction-errors")) and only is None:
+            print(f"    {answer.name}: says of {unquote(where)}: {note['message'].get('text', '')[:300]!r}")
     for name, paths in sorted(names.items()):
         if only is None or name.startswith(only):
             print(f"    {answer.name}: {name}: {len(paths)}: {sorted(paths)[:60]}")
@@ -136,7 +156,7 @@ with tempfile.TemporaryDirectory() as folder:
     code_scan.copy_head(place / "source")
     ours = pack(place)
     queries = [ours / f"{one}.ql" for one in QUERIES]
-    settings = {"first": "-rust_analyzer", "second": "-rust_analyzer,-test,debug_assertions"}
+    settings = {"one": "debug_assertions,-rust_analyzer"}
     if name == "looks-together":
         begin = time.monotonic()
         started = []
@@ -149,9 +169,7 @@ with tempfile.TemporaryDirectory() as folder:
         print(f"both together: {time.monotonic() - begin:.0f} seconds")
     else:
         for word, overrides in settings.items():
-            look(program, place, place / "source", word, overrides, queries)
-        if name == "looks-one-by-one":
-            look(program, place, place / "source", "as-today", "")
+            look_once(program, place, place / "source", word, overrides, queries)
     for file in sorted(place.glob("*.sarif")):
         tell(file)
     for file in sorted(place.glob("*.parsed*")) + sorted(place.glob("*.skipped")):
