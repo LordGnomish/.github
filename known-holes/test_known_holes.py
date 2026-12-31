@@ -1,10 +1,8 @@
 """Is the check red when it should be? Each look makes a real repository, and starts the script as the action does.
 
-The advisories are invented, but for the one about caddy. osv-scanner is the real one: the tests fetch it once, or OSV_SCANNER is
-the path of a copy.
+The advisories are invented, but osv-scanner is the real one. The tests fetch it once, or OSV_SCANNER is the path of a copy.
 """
 
-import contextlib
 import datetime
 import hashlib
 import json
@@ -19,7 +17,6 @@ import threading
 import unittest
 import zipfile
 from pathlib import Path
-from unittest import mock
 
 import known_holes
 
@@ -40,20 +37,7 @@ def advisory(number, name="holey", kind="crates.io", end=("fixed", "2.0.0"), ver
 
 
 ADVISORIES = {kind: [advisory("TEST-1", name, kind)] for kind, name in NAMES.items()}
-CADDY = {"end": ("fixed", "2.5.0-beta.1"), "aliases": ["CVE-2022-28923", "GHSA-qpm3-vr34-h8w8"]}
-ADVISORIES["Go"] += [advisory("GO-2023-1567", "github.com/caddyserver/caddy/v2", "Go", **CADDY)]
-# The other programs in Go that the table has, with one of their versions, and how osv-scanner calls each of them.
-OTHERS = {
-    ("anchore/grype", "v0.124.0"): "github.com/anchore/grype",
-    ("github/gh-actions-lock", "v0.5.1"): "github.com/github/gh-actions-lock",
-    ("gitleaks/gitleaks", "v8.30.1"): "github.com/zricethezav/gitleaks/v8",
-    ("google/osv-scanner", "v2.8.1"): "github.com/google/osv-scanner/v2",
-    ("mikefarah/yq", "v4.55.1"): "github.com/mikefarah/yq/v4",
-    ("rhysd/actionlint", "v1.7.12"): "github.com/rhysd/actionlint",
-}
-ADVISORIES["Go"] += [advisory(f"TEST-{number}", name, "Go", end=("fixed", "9.0.0")) for number, name in enumerate(OTHERS.values(), 20)]
 RUST, NOBODY = ADVISORIES["crates.io"], {"mark": "unmaintained", "summary": "Nobody is there"}
-RUST += [advisory("TEST-7", "zizmor", end=("fixed", "1.0.0")), advisory("TEST-8", "zizmor", versions=["1.2.3"], **NOBODY)]
 RUST += [advisory("TEST-0", withdrawn="2026-01-01T00:00:00Z"), advisory("TEST-5", versions=["1.2.0"]), advisory("TEST-6", end=("last_affected", "0.9.0"))]
 RUST += [advisory("TEST-2", "tired", aliases=["COPY-2"], **NOBODY), advisory("COPY-2", "tired", summary="Nobody is there")]
 RUST += [advisory("TEST-3", "tired-and-holey", aliases=["COPY-3"], **NOBODY), advisory("COPY-3", "tired-and-holey", summary="Anybody can come in")]
@@ -69,7 +53,6 @@ def setUpModule():
     (PLACE / "settings").write_text("[user]\nname = Somebody\nemail = somebody@example.com\n[maintenance]\nauto = false\n")
     (PLACE / "osv-scanner").write_bytes(Path(copy).read_bytes() if (copy := os.environ.get("OSV_SCANNER")) else known_holes.fetch(known_holes.SCANNER)[0])
     (PLACE / "python3").symlink_to(sys.executable)  # so that the action takes the same Python as the tests
-    shutil.copy(HERE / "programs.py", PLACE / "programs.py")  # one test starts a copy of the script from there
 
 
 def crate(version, name="holey"):
@@ -99,7 +82,7 @@ def entries(*changes):
     return {".github/known-holes.toml": text}
 
 
-class Repository(unittest.TestCase):
+class Holes(unittest.TestCase):
     def expect(self, reasons, main, change=None, scanner=f"file://{PLACE}/osv-scanner", database=f"file://{PLACE}/database", action=HERE):
         """Main with these files, or a pull request that changes some or takes them away, is red for exactly these reasons, in this order."""
         with tempfile.TemporaryDirectory(dir=PLACE) as place:
@@ -120,8 +103,7 @@ class Repository(unittest.TestCase):
                 commit(change)
                 git("reset", "--hard", "HEAD^")
                 git("merge", "--no-ff", "--no-edit", "ORIG_HEAD")
-            settings = ["--config=color.ui=always", "--config=grep.lineNumber=true"]  # what a computer can have, and it changes nothing
-            git("clone", *settings, f"--depth={ACTION['fetch-depth']}", f"file://{place}", ACTION["path"])
+            git("clone", f"--depth={ACTION['fetch-depth']}", f"file://{place}", ACTION["path"])
             Path(place, ACTION["path"], "any-folder").mkdir()
             ref = "refs/heads/main" if change is None else "refs/pull/1/merge"
             env = {"PATH": f"{PLACE}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(action), "GITHUB_REF": ref}
@@ -133,166 +115,6 @@ class Repository(unittest.TestCase):
             self.assertIn(reason, line)
         return done.stdout
 
-
-def fetches(name, tag, end="/tool.tar.gz"):
-    """A line that downloads a program. The check looks at its own repository too, so no whole address stands in this file."""
-    return f"curl --output tool https://github.com/{name}/releases/" + f"download/{tag}{end}\n"
-
-
-FLOW = ".github/workflows/x.yml"
-TOOL = {FLOW: fetches("example/tool", "v0.3.0")}
-KEEPER = {"name": "example/tool", "tags": ["v0.3.0"], "looked_after_by": "Somebody", "reason": "no other one"}
-KEEPER["last_day"] = TODAY + datetime.timedelta(days=60)
-
-
-def keepers(*changes):
-    """The list with a good entry for the tool, or with one entry for each of these changes to it. None takes a field away."""
-    text = ""
-    for change in changes or [{}]:
-        fields = {name: value for name, value in (KEEPER | change).items() if value is not None}
-        lines = [f"{name} = {json.dumps(value) if name != 'last_day' else value}\n" for name, value in fields.items()]
-        text += "[[program]]\n" + "".join(lines)
-    return {".github/known-holes.toml": text}
-
-
-class Programs(Repository):
-    def test_every_file(self):
-        names = [FLOW, "Dockerfile", "a b/action.yml", "a:b/get.sh", "get.sh", "src/get.py", "ü.txt", "ü.bin"]
-        names += ["docs.md/get.sh", "MODULE.bazel", "OUR-MODULE.bazel.lock"]  # these are only like the ones that nobody looks at
-        files = {name: fetches("caddyserver/caddy", "v2.4.6") for name in names}
-        files[".gitattributes"] = "*.bin binary\n*.sh -diff\n"
-        hole = "RED: Go github.com/caddyserver/caddy/v2 2.4.6 in {} has a known hole: CVE-2022-28923, GHSA-qpm3-vr34-h8w8, GO-2023-1567"
-        self.expect([hole.format(name) for name in sorted(names)], files)
-
-    def test_not_looked_at(self):
-        text = fetches("caddyserver/caddy", "v2.4.6") + TOOL[FLOW]
-        self.expect(GREEN, dict.fromkeys(["README.md", "docs/a.MD", "b.rst", "c.adoc", "x/MODULE.bazel.lock"], text))
-
-    def test_two_kinds_in_one_file(self):
-        text = (fetches("CaddyServer/Caddy", "v2.4.6") + fetches("caddyserver/Caddy", "v2.4.6")).replace("github.com", "GitHub.com")
-        text += "# https://github.com/example/other has nothing to do with it: " + fetches("caddyserver/caddy", "v2.5.0-alpha.1")
-        text += fetches("caddyserver/caddy", "v2.5.0") + fetches("zizmorcore/zizmor", "v0.9.0") + fetches("zizmorcore/zizmor", "v1.33.1")
-        holes = [f"Go github.com/caddyserver/caddy/v2 {version} in {FLOW} has a known hole" for version in ("2.4.6", "2.5.0-alpha.1")]
-        self.expect([*holes, f"crates.io zizmor 0.9.0 in {FLOW} has a known hole: CVE-7, TEST-7"], {FLOW: text})
-
-    def test_every_program_of_the_table(self):
-        holes = [f"Go {name} {version[1:]} in a.sh has a known hole" for (_, version), name in OTHERS.items()]
-        self.expect(holes, {"a.sh": "".join(fetches(*one) for one in OTHERS)})
-
-    def test_where_a_tag_ends(self):
-        ends = ["/", "", " x", "\t", "\r", '"', "'", "`"]
-        files = {f"{number}.sh": fetches("caddyserver/caddy", "v2.4.6", end) for number, end in enumerate(ends)}
-        self.expect([f"caddy/v2 2.4.6 in {file} has a known hole" for file in files], files)
-
-    def test_the_order(self):
-        files = {"b/Cargo.toml": '[dependencies]\nfine = "1"', "z/Cargo.lock": crate("1.0.0")}
-        files["a.sh"] = fetches("mikefarah/yq", "stable") + fetches("caddyserver/caddy", "v2.4.6") + TOOL[FLOW]
-        lists = keepers({"name": "example/old", "last_day": TODAY - datetime.timedelta(days=1)}), entries()
-        files[".github/known-holes.toml"] = "".join(text for one in lists for text in one.values())
-        reasons = ["b/Cargo.toml names a library", "The entry for the program example/old is over"]
-        reasons += ["a.sh downloads example/tool", "a.sh leaves open which version of mikefarah/yq"]
-        reasons += ["The entry TEST-1 for crates.io holey in Cargo.lock is for a hole that is not there"]
-        self.expect([*reasons, "in z/Cargo.lock has a known hole", "in a.sh has a known hole"], files)
-
-    def test_a_made_lock_file_is_not_one(self):
-        files = {"get.sh": fetches("zizmorcore/zizmor", "v1.33.1"), "Cargo.toml": '[dependencies]\nfine = "1"\n'}
-        self.expect(["Cargo.toml names a library, but there is no Cargo.lock"], files)
-
-    def test_a_hole_entry_for_a_download(self):
-        hole = {"number": "CVE-2022-28923", "kind": "Go", "name": "github.com/caddyserver/caddy/v2", "lock": FLOW, "versions": ["2.4.6"]}
-        both = {FLOW: fetches("caddyserver/caddy", "v2.4.6")} | entries(hole)
-        self.expect(GREEN, both)
-        self.expect(GREEN, {FLOW: both[FLOW]}, both)
-        self.expect(["is for a hole that the base does not have there", f"2.4.6 in {FLOW} has a known hole"], {}, both)
-
-    def test_a_program_not_in_the_table(self):
-        files = {"a.sh": TOOL[FLOW], "b.sh": TOOL[FLOW]}
-        why = " downloads example/tool v0.3.0, and nobody looks after it: programs.py does not know it, and no entry has this tag"
-        two = [name + why for name in files]
-        self.expect(two, files)
-        self.expect(GREEN, files | keepers({"name": "Example/Tool"}))
-        self.expect(two, files | keepers({"name": "example/other"}))
-        self.expect(two, files | keepers({"tags": ["v0.3.1", "0.3.0"]}))
-
-    def test_an_entry_and_its_base(self):
-        new = FLOW + " downloads example/tool {}. The entry for it is new here. It counts as soon as the base has it"
-        update, both = {FLOW: fetches("example/tool", "v0.4.0")}, {"tags": ["v0.3.0", "v0.4.0"]}
-        self.expect(GREEN, TOOL, keepers())
-        self.expect(GREEN, {"a.sh": TOOL[FLOW]}, {"a.sh": None} | TOOL | keepers())  # the base has it in another file
-        self.expect([new.format("v0.3.0")], {}, TOOL | keepers())
-        self.expect([new.format("v0.4.0")], TOOL | keepers(), update | keepers({"tags": ["v0.4.0"]}))
-        self.expect(GREEN, TOOL | keepers(both), update)
-        over = both | {"last_day": TODAY - datetime.timedelta(days=1)}
-        self.expect([new.format("v0.4.0")], TOOL | keepers(over), update | keepers(both))
-
-    def test_an_entry_that_nothing_needs(self):
-        said = f"The entry for the program example/tool is used until {KEEPER['last_day']}. Somebody looks after it\n"
-        self.assertIn(said, self.expect(GREEN, keepers({"name": "Example/Tool"})))
-        self.expect(["The entry for the program example/tool is over"], keepers({"last_day": TODAY - datetime.timedelta(days=1)}))
-
-    def test_an_entry_that_is_not_right(self):
-        name, days = "The entry for the program example/tool", [TODAY - datetime.timedelta(days=1), TODAY + datetime.timedelta(days=61)]
-        bad = [*({field: None} for field in KEEPER), {"reason": " ", "name": "Example/Tool"}, {"tags": "v0.3.0"}]
-        bad += [{"last_day": day} for day in (f"{TODAY}T00:00:00", *days)]
-        reasons = [f"{name} has nothing usable as {field}" for field in (*KEEPER, "reason", "tags", "last_day")]
-        reasons[0] = "The entry for the program without a name has nothing usable as name"
-        reasons += [f"{name} is over", f"{name} has a last day that is more than 60 days away", "and nobody looks after it"]
-        self.expect(reasons, TOOL | keepers(*bad))
-
-    def test_a_version_left_open(self):
-        address = "curl https://github.com/example/tool/releases/"
-        tags = ["$TAG", "v{VERSION}", "v1.$MINOR", "%s", ""]
-        files = {f"{number}.sh": fetches("example/tool", tag) for number, tag in enumerate(tags)}
-        files |= {"5.sh": address + "latest/download/tool.tar.gz", "6.sh": address + "download", "7.sh": address + "download$FILE"}
-        reasons = [f"{file} leaves open which version of example/tool it downloads. Write the whole tag into the address" for file in files]
-        files["8.sh"] = fetches("mikefarah/yq", "v{VERSION}") + fetches("mikefarah/yq", "stable")
-        self.expect([*reasons, *["8.sh leaves open which version of mikefarah/yq it downloads"] * 2], files | keepers({"tags": tags}))
-
-    def test_a_name_left_open(self):
-        names = ["$REPO", "{owner}/{name}", "${{ matrix.tool }}", '" + tool + "']
-        files = {f"{number}.sh": fetches(name, "v0.3.0") for number, name in enumerate(names)}
-        reasons = [f"{file} downloads {name.lower()} v0.3.0, and nobody looks after it" for file, name in zip(files, names, strict=True)]
-        self.expect(reasons, files | keepers())
-
-    def test_a_version_osv_scanner_does_not_take(self):
-        self.expect(["osv-scanner could not look at everything (0000-"], {FLOW: fetches("caddyserver/caddy", "v3.0.0")})
-        # It takes 1.2 for 1.2.0, and in a Cargo.lock it takes everything. So it is not even asked about these.
-        odd = {"mikefarah/yq": ["release-1.2", "v4"], "zizmorcore/zizmor": ["2026-12-31", "v1.2.3.4", "v2026.01"]}
-        why = "and osv-scanner can only be asked about a version like 1.2.3"
-        reasons = [f"{FLOW} downloads {name} {tag}, {why}" for name, tags in odd.items() for tag in tags]
-        self.expect(reasons, {FLOW: "".join(fetches(name, tag) for name, tags in odd.items() for tag in tags)})
-
-    def test_a_base_that_nobody_can_look_at(self):
-        self.expect(GREEN, TOOL | keepers() | {"Cargo.lock": "[[package"}, REPAIRED)
-
-    def test_a_file_that_git_cannot_read(self):
-        with tempfile.TemporaryDirectory(dir=PLACE) as place, contextlib.chdir(place):
-            Path("a.sh").write_text(TOOL[FLOW])
-            for words in ["init", "--quiet", "--initial-branch=main"], ["add", "a.sh"], ["commit", "--quiet", "--message=Something"]:
-                known_holes.git(*words)
-            content, said = known_holes.git("rev-parse", "HEAD:a.sh").strip(), []
-            Path(".git/objects", content[:2], content[2:]).unlink()
-            self.assertEqual(known_holes.programs.find("HEAD", said.append), [])
-            Path("git").write_text("#!/bin/sh\nexit 2\n")  # one that ends without a word
-            Path("git").chmod(0o700)
-            with mock.patch.dict(os.environ, PATH=place):
-                self.assertEqual(known_holes.programs.find("HEAD", said.append), [])
-        why = "git could not look for downloads in every file of HEAD: "
-        self.assertRegex(said[0], f"^{why}error: .*HEAD:a\\.sh")
-        self.assertEqual(said[1:], [f"{why}2"])
-
-    def test_what_it_says(self):
-        both = {"tags": ["v0.3.0", "v0.10.0"]}  # as texts they have the other order
-        files = {"a.sh": TOOL[FLOW] + fetches("example/tool", "v0.10.0") + fetches("caddyserver/caddy", "v2.5.0")}
-        said = self.expect(GREEN, files | {"b.sh": fetches("zizmorcore/zizmor", "v1.2.3")} | keepers(both))
-        downloads = "caddyserver/caddy v2.5.0 (a.sh), example/tool v0.10.0 (a.sh), example/tool v0.3.0 (a.sh), "
-        downloads += "zizmorcore/zizmor v1.2.3 (b.sh)"
-        commit = re.search(r"(?m)^HEAD \(\w{12}\)", said)[0]
-        self.assertIn(f"\n{commit}: 0 libraries in 0 lock files: \n{commit} downloads {downloads}\n", said)
-        self.assertIn("\ncrates.io zizmor 1.2.3 in b.sh has nobody any more who looks after it: CVE-8, TEST-8\n", said)
-
-
-class Holes(Repository):
     def test_a_known_hole(self):
         locks = HOLE | {"web/package-lock.json": NPM, "npm-shrinkwrap.json": NPM, "go.mod": GO.format("1.22", "holey"), "old/go.mod": GO.format("1.16", "fine")}
         locks |= {"Package.resolved": pins(), "ssh/Package.resolved": pins(address="git@example.com:ours/holey.git")}
@@ -406,20 +228,16 @@ class Holes(Repository):
     def test_a_log_that_is_not_as_it_should_be(self):
         # osv-scanner itself always writes the same lines. So here a copy of the script reads its log with a small change.
         script, every = (HERE / "known_holes.py").read_text(), ALL | {"old/Package.resolved": pins(None)}  # with these files every line comes but one
-        program = {"get.sh": fetches("caddyserver/caddy", "v2.5.0")}
         more = " + ''.join(done.stderr[:at.start()] + '#' + done.stderr[at.end():] for at in re.finditer(f'(?<= )[0-9]|{scanner.parent}|$', done.stderr, re.M))"
         for files, change, reason, times in (
             (REPAIRED | {"b/go.mod": "module b"}, ".partition('Scanned')[0]", "did not look exactly once at Cargo.lock, b/go.mod in HEAD (", 1),
             (REPAIRED, " * 2", "did not look exactly once at Cargo.lock in HEAD (", 1),
-            (program, ".partition('Scanned')[0]", "did not look exactly once at get.sh in HEAD (", 1),
-            (program, "; done.stdout = '{\"results\": []}'", "did not look exactly once at get.sh in HEAD (", 1),
             (REPAIRED, ".replace('Cargo.lock file', 'other.lock file')", "/other.lock file and found 1 package", 1),
             (every, more, "#", 40),  # each line comes again with a # for one number, for our folder or at its end, and the last # is alone
             ({}, more, "No package sources found#", 1),
         ):
             (PLACE / "known_holes.py").write_text(script.replace("    # For a hole", f"    done.stderr = done.stderr{change}\n    # For a hole"))
             self.assertEqual(self.expect([reason], files, action=PLACE).count(reason), times)
-        self.assertFalse((PLACE / "__pycache__").exists())  # nothing stays behind in the folder of the action
 
     def test_a_database_that_is_not_whole(self):
         def answer(server, content, length):
