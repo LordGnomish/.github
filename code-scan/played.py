@@ -21,6 +21,7 @@ ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", 
 CODEQL = r'''#!/usr/bin/env python3
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -61,6 +62,9 @@ if step == "analyze":
     notes += [note(f"{language}/baseline/expected-extracted-files", path) for path in files]
     notes += [note("cli/platform"), note(f"{language}/extractor/summary", level="note")]
     notes += [note(*one, level="warning") for one in plan.get("notes", [])]
+    for question in [Path(word) for word in words if word.endswith(".ql")]:  # its name and its sentence, for each of these files
+        name, said = re.search(r'@id (\S+).*select \w+, "(.*)"', question.read_text(), re.S).groups()
+        notes += [note(name, path, said) for path in plan.get("lonely", [])]
     invocation = {"toolExecutionNotifications": notes, "executionSuccessful": True}
     run = {"tool": {"driver": {"name": "CodeQL"}}, "invocations": [invocation], "results": plan.get("findings", {}).get(language, [])}
     answer = {"version": "2.1.0", "runs": [run]}
@@ -92,7 +96,8 @@ def days(number):
 
 def entry(kind, *words, wait=10, reason="It has to be."):
     """One entry for the list, with these words for what it is about."""
-    names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}
+    names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",), "unread": ("path",)}
+    names |= {"hidden": ("path", "behind"), "runs": ("path", "sha256")}
     texts = [f"{name} = {json.dumps(word)}\n" for name, word in zip((*names[kind], "reason"), (*words, reason), strict=True)]
     return f"[[{kind}]]\n{''.join(texts)}waits_until = {days(wait)}\n"
 
