@@ -1,4 +1,4 @@
-"""The first half of the tests for code-scan: the languages it scans, the words of its two commands, and when nothing may start."""
+"""Tests for code_scan.py: which languages, the words of its commands, when nothing may start, and what Rust brings along."""
 import os
 import re
 import select
@@ -7,216 +7,204 @@ import subprocess
 from played import CHECK
 from played import ENVIRONMENT
 from played import HERE
+from played import LIST
 from played import Played
+from played import days
+from played import entry
 
-ELSEWHERE = '[[elsewhere]]\nlanguage = "c-cpp"\nreason = "The board has its own scan."\nwaits_until = 2001-01-01\n'
+PYTHON, RUST = "python: 1 files, 0 findings, 0 seconds", "rust: 1 files, 0 findings, 0 seconds"
+NEW = ". The entry for it is new here. It counts as soon as the base has it"
+PULL = "refs/pull/7/merge"
+
+
+def used(what):
+    return f"{LIST}: the entry for {what} is used: It has to be."
 
 
 class TheRun(Played):
     def test_each_language(self):
-        names = ("a.py", "src/lib.rs", "web/x.tsx", ".github/workflows/x.yml", "act/action.yml", "notes.txt", "Makefile")
-        self.commit({name: "x\n" for name in names})
-        code, lines = self.start()
-        self.assertEqual(code, 0)
-        self.assertEqual(len(lines), 4)
-        for line, head in zip(lines, ("actions: 2", "javascript: 1", "python: 1", "rust: 1")):
-            self.assertRegex(line, rf"^{head} files, 0 findings, \d+ seconds$")
+        names = "a.py", "src/lib.rs", "web/x.tsx", ".github/workflows/x.yml", "act/action.yml", "notes.txt", "Makefile"
+        self.commit(dict.fromkeys(names, ""))
+        heads = "actions: 2", "javascript: 1", "python: 1", "rust: 1"
+        self.assertEqual(self.start(), [f"{head} files, 0 findings, 0 seconds" for head in heads])
 
     def test_every_ending_counts(self):
-        last = {}
-        for ending in ("js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"):
+        for ending in "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx":
             with self.subTest(ending=ending):
-                path = "web/x." + ending
-                self.commit(last | {path: "let x = 1;\n"})
-                last = {path: None}
-                code, lines = self.start()
-                self.assertEqual(code, 0, lines)
-                self.assertEqual({(one["language"], *one["files"]) for one in self.asked()}, {("javascript", path)})
-
-    def test_the_words_of_both_commands(self):
-        self.commit({"a.py": "x\n"})
-        code, _lines = self.start()
-        self.assertEqual(code, 0)
-        asked = self.asked()
-        self.assertEqual(len(asked), 2)
-        create, analyze = asked[0]["words"], asked[1]["words"]
-        suite = "codeql/python-queries:codeql-suites/python-security-extended.qls"
-        self.assertEqual(create, ["database", "create", create[2], "--language=python", "--build-mode=none", create[5], "--threads=0"])
-        self.assertEqual(analyze, ["database", "analyze", create[2], suite, "--format=sarif-latest", analyze[5], "--threads=0"])
-        self.assertTrue(create[5].startswith(f"--source-root={self.outside}/tmp/"))
-        self.assertTrue(analyze[5].startswith(f"--output={self.outside}/tmp/"))
-        for one in asked:
-            self.assertEqual(one["LC_ALL"], "C.UTF-8")
-            self.assertEqual(one["environment"]["CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FILES"], "true")
-            self.assertEqual(one["environment"]["GITHUB_REF"], "refs/heads/main")
-            self.assertEqual(one["files"], ["a.py"])
-
-    def test_only_what_is_committed(self):
-        self.commit({"a.py": "one\n"})
-        for name in ("a.py", "b.py"):
-            with open(os.path.join(self.repo, name), "w") as handle:
-                handle.write("changed\n")
-        code, _lines = self.start()
-        self.assertEqual(code, 0)
-        self.assertEqual(self.asked()[0]["files"], ["a.py"])
-        self.commit({"b.py": "committed\n"})
-        os.remove(os.path.join(self.repo, "b.py"))
-        code, _lines = self.start()
-        self.assertEqual(code, 0)
-        self.assertEqual(self.asked()[0]["files"], ["a.py", "b.py"])
+                self.commit({f"web/x.{ending}": ""})
+                self.assertEqual(self.start(), ["javascript: 1 files, 0 findings, 0 seconds"])
+                self.assertEqual([one["files"] for one in self.asked()], [[f"web/x.{ending}"]] * 2)
+                self.commit({f"web/x.{ending}": None})
 
     def test_a_language_that_is_not_scanned(self):
-        self.commit({"a.py": "x\n"})
-        not_scanned = {"c-cpp": "a.c", "csharp": "a.cs", "go": "a.go", "java-kotlin": "a.java", "ruby": "a.rb", "swift": "a.swift"}
-        last = None
-        for language, path in not_scanned.items():
-            with self.subTest(language=language):
-                now = {path: "x\n"}
-                if last is not None:
-                    now[last] = None
-                self.commit(now)
-                code, lines = self.start()
-                self.assertEqual(code, 1)
-                self.assertEqual(lines[0], f"RED: {language}: this check does not scan it, for example {path}")
-                self.assertEqual({a["language"] for a in self.asked()}, {"python"})
-                last = path
-        with self.subTest(language="go", two_files=True):
-            self.commit({last: None, "x.go": "x\n", "y.go": "y\n"})
-            code, lines = self.start()
-            self.assertEqual(code, 1)
-            said = [line for line in lines if "does not scan it" in line]
-            self.assertEqual(len(said), 1)
-            self.assertEqual(said[0], "RED: go: this check does not scan it, for example x.go")
-
-    def test_nothing_to_scan(self):
-        self.commit({"README.md": "hello\n"})
-        code, lines = self.start()
-        self.assertEqual(code, 1)
-        self.assertEqual(lines, ["RED: there is nothing to scan"])
-        self.assertEqual(self.asked(), [])
-
-    def test_not_public(self):
-        self.commit({"a.py": "x\n"})
-        events = ('{"repository": {"private": true}}', "{}", "not json", None)
-        for event in events:
-            with self.subTest(event=event):
-                code, lines = self.start(event=event)
-                self.assertEqual(code, 1)
-                self.assertEqual(lines, ["RED: CodeQL may only look at public code"])
-                self.assertEqual(self.asked(), [])
-
-    def test_another_checksum(self):
-        self.commit({"a.py": "x\n"})
-        code, lines = self.start(sha256="0" * 64)
-        self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("RED: CodeQL does not start, because its checksum is "))
-        self.assertEqual(self.asked(), [])
-
-    def test_a_command_that_fails(self):
-        self.commit({"a.py": "x\n", "src/lib.rs": "fn f() {}\n"})
-        for way in ("create", "analyze"):
-            with self.subTest(way=way):
-                code, lines = self.start({"ends": {way + " python": 2}})
-                self.assertEqual(code, 1)
-                self.assertEqual(lines[0], f"RED: python: codeql database {way} ended with 2")
-                self.assertEqual(lines[1], f"{way} python is done")
-                self.assertRegex(lines[-1], r"^rust: 1 files, 0 findings, \d+ seconds$")
-                self.assertFalse(any(line.startswith("python:") for line in lines))
-                self.assertIn("rust", {a["language"] for a in self.asked()})
-
-    def test_every_ending_that_is_not_scanned(self):
         languages = dict.fromkeys(("c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx"), "c-cpp")
         languages |= {"cs": "csharp", "go": "go", "java": "java-kotlin", "kt": "java-kotlin", "rb": "ruby", "swift": "swift"}
-        last = {}
         for ending, language in languages.items():
             with self.subTest(ending=ending):
-                self.commit(last | {f"x.{ending}": ""})
-                last = {f"x.{ending}": None}
-                self.assertEqual(self.start(), (1, [f"RED: {language}: this check does not scan it, for example x.{ending}"]))
+                self.commit({"a.py": "", f"x.{ending}": "", f"y.{ending}": ""})
+                self.assertEqual(self.start(), [f"RED: {language}: this check does not scan it, for example x.{ending}", PYTHON])
+                self.commit({f"x.{ending}": None, f"y.{ending}": None})
 
     def test_names_that_are_almost_code(self):
-        names = [".github/workflows/deep/x.yml", ".github/workflows/x.yml.txt", ".github/x.yml", "workflows/x.yml", "my-action.yml"]
-        self.commit(dict.fromkeys([*names, "x.pyc", "py", "x.py/README"], ""))
-        self.assertEqual(self.start(), (1, ["RED: there is nothing to scan"]))
+        names = ".github/workflows/deep/x.yml", ".github/workflows/x.yml.txt", ".github/x.yml", "workflows/x.yml", "my-action.yml"
+        self.commit(dict.fromkeys([*names, "x.pyc", "py", "x.py/README.md"], ""))
+        self.assertEqual((self.start(), self.asked()), (["RED: there is nothing to scan"], []))
         self.commit({"deep/.py": "", ".github/workflows/x.yaml": "", "act/action.yaml": ""})
-        code, lines = self.start()
-        self.assertEqual((code, [line.split(",")[0] for line in lines]), (0, ["actions: 2 files", "python: 1 files"]))
+        self.assertEqual(self.start(), ["actions: 2 files, 0 findings, 0 seconds", PYTHON])
 
-    def test_a_link_is_no_code_and_leads_nowhere(self):
+    def test_the_words_of_both_commands(self):
+        self.commit({"a.py": ""})
+        self.start()
+        create, analyze = (one["words"] for one in self.asked())
+        base, suite = create[2], "codeql/python-queries:codeql-suites/python-security-extended.qls"
+        self.assertEqual(create, ["database", "create", base, "--language=python", "--build-mode=none", create[5], "--threads=0"])
+        self.assertEqual(analyze, ["database", "analyze", base, suite, "--format=sarif-latest", analyze[5], "--threads=0"])
+        for word, before in (base, ""), (create[5], "--source-root="), (analyze[5], "--output="):
+            self.assertTrue(word.startswith(f"{before}{self.outside}/tmp/"), word)
+        wanted = {"LC_ALL": "C.UTF-8", "CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FILES": "true", "GITHUB_REF": "refs/heads/main"}
+        for one in self.asked():
+            self.assertEqual(one["environment"] | wanted, one["environment"])
+
+    def test_only_what_is_committed(self):
+        self.commit({"a.py": "one"})
+        (self.repo / "a.py").write_text("changed")
+        (self.repo / "b.py").write_text("")
+        self.start()
+        self.assertEqual(self.asked()[0]["texts"], {"a.py": "one"})
+        self.commit({"a.py": "one", "b.py": "two"})
+        (self.repo / "b.py").unlink()
+        self.start()
+        self.assertEqual(self.asked()[0]["texts"], {"a.py": "one", "b.py": "two"})
+
+    def test_a_link_is_no_code_and_nobody_follows_it(self):
         for name, goal in {"in.rs": "a.py", "out.rs": "/etc/hostname", "up.rs": "../../../plan.json"}.items():
             os.symlink(goal, self.repo / name)
-        (self.repo / "a.py").write_text("")
+        self.commit({"a.py": ""})
         (self.repo / "a.py").chmod(0o755)
         self.commit({})
-        code, lines = self.start()
-        self.assertEqual((code, len(lines), lines[0].split(",")[0]), (0, 1, "python: 1 files"))
-        self.assertEqual(self.asked()[0]["files"], ["a.py", "in.rs"])
+        self.assertEqual((self.start(), self.asked()[0]["files"]), ([PYTHON], ["a.py"]))
 
     def test_attributes_in_the_repository_change_nothing(self):
         texts = {"gone.py": "gone\n", "subst.py": "# $Format:%n$\n", "id.py": "# $Id$\n"}
         texts |= {".gitattributes": "gone.py export-ignore\nsubst.py export-subst\nid.py ident\n"}
         self.commit(texts)
-        self.assertEqual(self.start()[0], 0)
+        self.start()
         self.assertEqual(self.asked()[0]["texts"], texts)
 
-    def test_nothing_is_fetched_without_need(self):
+    def test_a_file_with_the_name_of_a_module_of_python_does_not_run(self):
+        self.commit({"gzip.py": f"open({str(self.outside / 'ran')!r}, 'w')"})
+        self.assertEqual((self.start(), (self.outside / "ran").exists()), ([PYTHON], False))
+        self.assertTrue(self.asked()[0]["environment"]["PYTHONPATH"].endswith("/codeql/python/tools"))
+
+    def test_nobody_knows_whether_it_is_public(self):
+        self.archive.unlink()  # if it was fetched, one more line would say that it is gone
+        self.commit({"a.py": ""})
+        for event in "{}", "not json", '{"repository": {"private": 0}}', None:
+            with self.subTest(event=event):
+                self.assertEqual(self.start(event=event, sha256="0" * 64), ["RED: CodeQL may only look at public code"])
+
+    def test_a_private_repository(self):
         self.archive.unlink()
-        self.commit({"a.py": ""})
-        self.assertEqual(self.start(event="{}", sha256="0" * 64), (1, ["RED: CodeQL may only look at public code"]))
-        self.commit({"a.py": None, "main/boot.c": "", "README.md": "", ".github/code-scan.toml": ELSEWHERE})
-        self.assertEqual(self.start(sha256="0" * 64), (0, []))
+        private = {"event": '{"repository": {"private": true}}', "sha256": "0" * 64}
+        why = "CodeQL did not look, because this repository is private, and it may only look at public code"
+        files = {"actions": ".github/workflows/x.yml", "c-cpp": "x.c", "python": "a.py", "rust": "build.rs"}
+        red = [f"RED: {language}: this check does not scan it, for example {path}" for language, path in files.items()]
+        old = "".join(entry(kind, "x", *more, wait=-1) for kind, more in (("finding", "yz"), ("unread", ""), ("runs", "")))
+        self.commit(dict.fromkeys([*files.values(), "Cargo.toml"], "") | {LIST: entry("elsewhere", "python") + old})
+        self.assertEqual(self.start(**private), [*red[:2], red[3], used("python"), why])
+        self.commit({LIST: "".join(entry("elsewhere", language) for language in files)})
+        self.assertEqual(self.start(**private), [*map(used, files), why])
+        self.assertEqual(self.start(**private, ref=PULL), [one + NEW for one in (*red[:2], red[3])] + [used("python"), why])
 
-    def test_an_address_with_nothing_there(self):
+    def test_a_codeql_that_does_not_start(self):
+        self.commit({"a.py": ""})
+        gone, other = f"RED: {self.archive.as_uri()} could not be fetched: ", "0" * 64
+        [line] = self.start(sha256=other)
+        self.assertRegex(line, rf"^RED: CodeQL does not start, because its checksum is [0-9a-f]{{64}} and not {other}$")
+        empty = "RED: python: the answer of CodeQL is not whole: FileNotFoundError"
+        for names, begin in (["codeql/codeql", "../escaped"], gone), (["codeql/another"], empty):
+            self.pack(*names)  # start looks whether anything has come into the folder above
+            [line] = self.start()
+            self.assertEqual((line[:len(begin)], self.asked()), (begin, []))
         self.archive.unlink()
-        self.commit({"a.py": ""})
-        code, lines = self.start(sha256="0" * 64)
-        self.assertEqual((code, len(lines)), (1, 1))
-        self.assertTrue(lines[0].startswith(f"RED: {self.archive.as_uri()} could not be fetched: "), lines)
+        [line] = self.start(sha256=other)
+        self.assertEqual(line[:len(gone)], gone)
 
-    def test_an_archive_that_leads_out_of_its_folder(self):
-        self.pack("codeql/codeql", "../escaped")  # start looks whether anything stays in the folder above
-        self.commit({"a.py": ""})
-        code, lines = self.start()
-        self.assertEqual((code, len(lines), self.asked()), (1, 1, []))
-        self.assertTrue(lines[0].startswith(f"RED: {self.archive.as_uri()} could not be fetched: "), lines)
-
-    def test_an_archive_without_the_program(self):
-        self.pack("codeql/another")
-        self.commit({"a.py": ""})
-        code, lines = self.start()
-        self.assertEqual((code, len(lines)), (1, 1))
-        self.assertTrue(lines[0].startswith("RED: python: the answer of CodeQL is not whole: FileNotFoundError"), lines)
+    def test_a_command_that_fails(self):
+        self.commit({"a.py": "", "src/lib.rs": ""})
+        for way in "create", "analyze":
+            with self.subTest(way=way):
+                failed = f"RED: python: codeql database {way} ended with 2"
+                self.assertEqual(self.start({"ends": {f"{way} python": 2}}), [failed, f"{way} python is done", RUST])
 
     def test_a_command_that_takes_too_long(self):
-        text = CHECK.read_text()
+        text, hasty = CHECK.read_text(), self.outside / "code_scan.py"
         self.assertEqual(text.count("30 * 60"), 1)
-        hasty = self.outside / "code_scan.py"
         hasty.write_text(text.replace("30 * 60", "4"))
         os.mkfifo(self.outside / "alive")
         alive = os.open(self.outside / "alive", os.O_RDONLY | os.O_NONBLOCK)
         self.addCleanup(os.close, alive)
         self.commit({"a.py": "", "b.rs": ""})
-        code, lines = self.start({"hangs": ["create python"]}, check=hasty)
-        self.assertEqual((code, len(lines), lines[0]), (1, 2, "RED: python: codeql database create took longer than 30 minutes"))
-        self.assertTrue(lines[1].startswith("rust: 1 files, "))
+        late = "RED: python: codeql database create took longer than 30 minutes"
+        self.assertEqual(self.start({"hangs": ["create python"]}, check=hasty), [late, RUST])
         self.assertTrue(select.select([alive], [], [], 20)[0], "what this command has started is still there")
 
     def test_the_last_20_lines_and_no_sign_that_hides_one(self):
         self.commit({"a.py": ""})
         said = "".join(f"line {number}\n" for number in range(30)) + "\x1b[2K\r::error::\udcff\n"
-        code, lines = self.start({"says": {"analyze python": said}, "ends": {"analyze python": 2}})
-        self.assertEqual(code, 1)
-        self.assertEqual(lines[:2], ["RED: python: codeql database analyze ended with 2", "line 13"])
-        self.assertEqual(lines[17:], ["line 29", "\\x1b[2K", "::error::\ufffd", "analyze python is done"])
+        lines = self.start({"says": {"analyze python": said}, "ends": {"analyze python": 2}})
+        last = [*(f"line {number}" for number in range(13, 30)), "\\x1b[2K", "::error::\ufffd", "analyze python is done"]
+        self.assertEqual(lines, ["RED: python: codeql database analyze ended with 2", *last])
 
     def test_the_action_in_github(self):
-        action = (HERE / "action.yml").read_text()
-        words = dict(re.findall(r"(?m)^ +(run|path|working-directory|fetch-depth|persist-credentials): (.*?)(?: #.*)?$", action))
-        self.commit({"a.py": "", "main.c": "", ".github/code-scan.toml": ELSEWHERE})
+        words = r"(?m)^ +(run|path|working-directory|fetch-depth|persist-credentials): (.*?)(?: #.*)?$"
+        words = dict(re.findall(words, (HERE / "action.yml").read_text()))
+        self.assertEqual((words["run"], words["persist-credentials"]), ('python3 -I "$GITHUB_ACTION_PATH/code_scan.py"', "false"))
+        self.commit({"a.py": "", "main.c": "", LIST: entry("elsewhere", "c-cpp")})
         self.commit({"a.py": "more"})
         clone = ["git", "clone", "-q", f"--depth={words['fetch-depth']}", self.repo.as_uri(), self.outside / words["path"]]
         subprocess.run(clone, env=ENVIRONMENT, check=True)
-        self.assertEqual((words["run"], words["persist-credentials"]), ('python3 -I "$GITHUB_ACTION_PATH/code_scan.py"', "false"))
-        code, lines = self.start(ref="refs/pull/1/merge", repo=words["working-directory"])
-        self.assertEqual((code, len(lines), lines[0].split(",")[0]), (0, 1, "python: 1 files"))
+        self.assertEqual(self.start(ref=PULL, repo=words["working-directory"]), [used("c-cpp"), PYTHON])
+
+
+class TheRust(Played):
+    def test_code_that_hides(self):
+        files = {"a.rs": "#[cfg(not(rust_analyzer))]", "in/Cargo.toml": "# rust_analyzer", "b.rs": "my_rust_analyzer"}
+        self.commit(files | {"x.md": "rust_analyzer", LIST: entry("unread", "a.rs") + entry("runs", "a.rs")})
+        hidden = [f"RED: {path} hides code from CodeQL (rust_analyzer)" for path in ("a.rs", "in/Cargo.toml")]
+        waits = f"{LIST}: the entry for a.rs waits until {days(10)}"
+        self.assertEqual(self.start(), [*hidden, waits, waits, "rust: 2 files, 0 findings, 0 seconds"])
+
+    def test_code_that_runs_while_codeql_looks(self):
+        manifests = "[lib]\nproc-macro = true", "[lib]\nproc_macro = true", '[lib]\ncrate-type = ["proc-macro"]'
+        manifests += '[package]\nbuild = "x.rs"', '[project]\nbuild = "x.rs"', "no toml", "lib = 1\npackage = 1", "[lib]\nx = 2027-01-20"
+        names = "build.rs", "in/.cargo/config.toml", ".cargo/config", "rust-project.json"
+        for path, text in [*(("Cargo.toml", text) for text in manifests), *((name, "") for name in names)]:
+            with self.subTest(path=path, text=text):
+                self.commit({"Cargo.toml": "", "a.py": "", "src/build.rs": "", LIST: None} | {path: text})
+                red = f"RED: {path} runs while CodeQL looks, so its answer proves nothing"
+                self.assertEqual((self.start(), {one["language"] for one in self.asked()}), ([red, PYTHON], {"python"}))
+                self.commit({LIST: entry("runs", path)})
+                self.assertEqual(self.start(ref=PULL), [red + NEW, PYTHON])
+                self.assertEqual(self.start()[:2], [used(path), PYTHON])
+                self.commit({path: None})
+
+    def test_code_that_does_not_run(self):
+        macros = '[lib]\nproc-macro = false\n[dependencies]\nproc-macro2 = "1"'
+        for text in "[package]\nbuild = false", '[package]\nbuild = "build.rs"', macros, "[workspace]":
+            with self.subTest(text=text):
+                self.commit({"Cargo.toml": text, "src/build.rs": ""})
+                self.assertEqual(self.start(), [RUST])
+        self.commit({"src/build.rs": None, "build.rs/README.md": "", ".cargo/config.toml": "", "a.py": ""})
+        self.assertEqual(self.start(), [PYTHON])  # without Rust nobody starts cargo
+
+    def test_a_file_that_was_read_only_by_half_or_not_at_all(self):
+        self.commit({"a.rs": ""})
+        half, unread = ["rust/diagnostics/extraction-warnings", "a.rs"], "RED: CodeQL has not read a.rs"
+        plans = {"notes": [half]}, {"unread": ["a.rs"]}
+        self.assertEqual([self.start(plan) for plan in plans], [[unread, RUST]] * 2)
+        self.commit({LIST: entry("unread", "a.rs")})
+        self.assertEqual([self.start(plan) for plan in plans], [[used("a.rs"), RUST]] * 2)
+        self.assertEqual(self.start(plans[0], ref=PULL), [unread + NEW, RUST])
+        worse = {"notes": [half, ["rust/diagnostics/extraction-errors", "a.rs"]]}
+        self.assertEqual(self.start(worse), [unread, f"{LIST}: the entry for a.rs waits until {days(10)}", RUST])

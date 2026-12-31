@@ -1,8 +1,10 @@
 """A codeql that is played: it reads every file, finds nothing by itself, and writes down its words. And a small repository for it."""
+import datetime
 import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -12,6 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECK = HERE / "code_scan.py"
+LIST = ".github/code-scan.toml"
 # Nothing of this computer comes in: no setting of git, and no pull request that these tests run for.
 ENVIRONMENT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -34,9 +37,10 @@ if step == "create":
     texts = {str(path.relative_to(root)): path.read_text() for path in sorted(root.rglob("*")) if path.is_file()}
     base.mkdir()
     (base / "about.json").write_text(json.dumps({"language": given["language"], "texts": texts}))
+    subprocess.run([sys.executable, "-S", "-c", "import gzip"], cwd=root, check=False)  # the real one does that, too
 about = json.loads((base / "about.json").read_text())
 language, files = about["language"], sorted(about["texts"])
-about |= {"words": sys.argv[1:], "files": files, "LC_ALL": os.environ.get("LC_ALL"), "environment": dict(os.environ)}
+about |= {"words": sys.argv[1:], "files": files, "environment": dict(os.environ)}
 with (outside / "asked").open("a") as asked:
     asked.write(json.dumps(about) + "\n")
 if f"{step} {language}" in plan.get("hangs", []):
@@ -84,6 +88,18 @@ def finding(path="a.py", line=3, rule="py/bad-thing", message="This is bad.", pl
             "partialFingerprints": {"primaryLocationLineHash": place}}
 
 
+def days(number):
+    """The date this many days from today."""
+    return str(datetime.date.today() + datetime.timedelta(days=number))
+
+
+def entry(kind, *words, wait=10, reason="It has to be."):
+    """One entry for the list: for a finding its rule, path and place, and otherwise the language or the path."""
+    names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}.get(kind, ("path",))
+    texts = [f'{name} = "{word}"\n' for name, word in zip((*names, "reason"), (*words, reason), strict=True)]
+    return f"[[{kind}]]\n{''.join(texts)}waits_until = {days(wait)}\n"
+
+
 class Played(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -120,7 +136,10 @@ class Played(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "a change")
 
     def start(self, plan=None, *, event='{"repository": {"private": false}}', ref="refs/heads/main", sha256=None, check=CHECK, repo="repo"):
-        """Starts the check in this folder, and gives back how it ends and the lines that it has said. With event=None there is no event."""
+        """Starts the check in this folder, and gives back all lines that it has said, with 0 for each number of seconds.
+
+        With event=None there is no event. Every time it has to end with a 1 when a line is red, and with a 0 when none is.
+        """
         (self.outside / "asked").unlink(missing_ok=True)
         (self.outside / "plan.json").write_text(json.dumps(plan or {}))
         environment = ENVIRONMENT | {"GITHUB_REF": ref, "TMPDIR": str(self.outside / "tmp")}
@@ -132,9 +151,11 @@ class Played(unittest.TestCase):
         done = subprocess.run(command, cwd=self.outside / repo, env=environment, capture_output=True, text=True, timeout=60, check=False)
         self.assertNotIn("Traceback", done.stderr)
         self.assertEqual(os.listdir(self.outside / "tmp"), [], "something temporary is still there")
-        return done.returncode, done.stdout.split("\n")[:-1]
+        lines = [re.sub(r"\d+ seconds$", "0 seconds", line) for line in done.stdout.split("\n")[:-1]]
+        self.assertEqual(done.returncode, any(line.startswith("RED: ") for line in lines), lines)
+        return lines
 
     def asked(self):
-        """Each start of codeql: its words, the language, and the files that lay in the source folder."""
+        """Each start of codeql: its words, the language, its environment, and the files that lay in the source folder with their texts."""
         path = self.outside / "asked"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
