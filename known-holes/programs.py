@@ -1,8 +1,7 @@
 """Which programs do the files of a commit download from the releases at GitHub, and how is osv-scanner asked about one of them?
 
 It sees only an address that stands in a file, on one line, and not what an action or another program fetches by itself.
-osv-scanner knows the holes that its databases have under the names in the table. It does not know those that OSV has only
-for the commits of a repository, and not those of the libraries that were built into a program.
+And nobody is asked about the libraries that were built into a program.
 """
 
 import re
@@ -35,7 +34,8 @@ FIXED = re.compile(r"(?=.*\d)[\w.+-]+")
 # osv-scanner takes 1.2 for 1.2.0, and in a Cargo.lock it takes 2026-12-31 for a version that is newer than every hole.
 VERSION = re.compile(r"\D*(\d+\.\d+\.\d+([-+].+)?)")
 
-Download = namedtuple("Download", "file name tag")
+# The name is in small letters, and as_written is the same one with the letters of the address.
+Download = namedtuple("Download", "file name tag as_written")
 
 
 def find(commit, stop):
@@ -46,12 +46,12 @@ def find(commit, stop):
     # It ends with 1 when there is nothing, and also when it could not read a file. Only its errors tell that.
     if done.returncode not in (0, 1) or errors:
         stop(f"git could not look for downloads in every file of {commit}: {errors.strip() or done.returncode}")
-    found = set()
+    found = {}
     for place, line in re.findall(r"([^\0]+)\0(.*)\n", said):
         file = place.removeprefix(f"{commit}:")
         if not re.search(r"(?i:\.(md|rst|adoc))\Z|(^|/)MODULE\.bazel\.lock\Z", file):
-            found |= {Download(file, name.lower(), tag) for name, tag in ADDRESS.findall(line)}
-    return sorted(found)
+            found |= {(file, name.lower(), tag): name for name, tag in ADDRESS.findall(line)}
+    return [Download(*key, name) for key, name in sorted(found.items())]
 
 
 def fixed(tag):

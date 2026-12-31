@@ -6,8 +6,8 @@ database for both. It only reads. The exceptions of a repository stand in its .g
 
     [[hole]]
     number = "RUSTSEC-2020-0071"    # any number that the database has for this hole
-    kind = "crates.io"              # or npm, Go, Swift, PyPI
-    name = "time"                   # for Swift the address, like github.com/apple/swift-nio
+    kind = "crates.io"              # or npm, Go, Swift, PyPI, GIT
+    name = "time"                   # for Swift and GIT the address, like github.com/apple/swift-nio
     lock = "calendar/Cargo.lock"    # the same hole in another lock file needs an entry of its own
     versions = ["0.1.40"]           # all that have this hole there now, and maybe the next one
     needed_by = "our calendar"
@@ -21,7 +21,10 @@ A database that was not changed in the last 7 days is red. Only the one for Swif
 Whether a lock file fits its manifest is not looked at here: cargo --locked and npm ci do that.
 
 A file can also download a program from the releases at GitHub. When programs.py knows it, osv-scanner is asked about it like
-about a library, and the file with the address stands in the place of the lock file. Every other program needs an entry:
+about a library, and the file with the address stands in the place of the lock file. OSV itself is asked about every one too,
+by its repository and its tag, because it knows holes that no database of osv-scanner has. Such a hole has the kind GIT, and
+the tag is its version. But OSV says the same when it knows no hole and when it does not know the repository. So it is also
+asked about an old version that has holes for sure, and every program that programs.py does not know needs an entry:
 
     [[program]]
     name = "example/tool"
@@ -37,6 +40,7 @@ tag the entry comes first, in a pull request of its own. No entry excuses an add
 import argparse
 import datetime
 import email.utils
+import functools
 import hashlib
 import http.client
 import io
@@ -61,6 +65,8 @@ SCANNER = "https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-sc
 VERSION = SCANNER.split("/")[-2].removeprefix("v")
 CHECKSUM = "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f"
 DATABASE = "https://osv-vulnerabilities.storage.googleapis.com"
+OSV = "https://api.osv.dev/v1/query"
+SURE = "caddyserver/caddy", "v2.4.6"  # this one has known holes, and they stay
 NEEDED = {"id", "aliases", "withdrawn", "summary", "affected", "package", "ecosystem", "name", "versions", "ranges", "type", "events"}
 NEEDED |= {"introduced", "fixed", "last_affected", "database_specific", "informational"}
 
@@ -181,10 +187,10 @@ def unknown(commit, libraries):
             yield f"{lock} has {package['name']} without a version that the database can be asked for"
 
 
-def fetch(address):
-    """What lies at an address, and when it was changed there."""
+def fetch(address, question=None):
+    """What lies at an address, or what it answers to a question, and when it was changed there."""
     try:
-        with urllib.request.urlopen(address, timeout=60) as answer:
+        with urllib.request.urlopen(address, question, timeout=60) as answer:
             return answer.read(), answer.headers["Last-Modified"]
     except (OSError, http.client.HTTPException) as error:
         stop(f"{address} could not be fetched completely: {error!r}")
@@ -266,11 +272,41 @@ def make_locks(asked, place, number):
     return made
 
 
-def ask(commit, scanner, address):
-    """Every library in the lock files of a commit, with its lock file and what osv-scanner says. And the same list with the downloads."""
+@functools.cache
+def ask_osv(address, name, tag):
+    """The numbers of each hole that OSV has for a tag of a repository at GitHub. Both commits get the same answer."""
+    question = {"package": {"ecosystem": "GIT", "name": f"https://github.com/{name}"}, "version": tag}
+    content, _ = fetch(address, json.dumps(question).encode())
+    try:
+        answer = json.loads(content)
+        holes = [sorted({one["id"], *one.get("aliases", [])}) for one in answer.get("vulns", [])]
+        if answer.keys() - {"vulns"}:  # with next_page_token it is only a part
+            raise ValueError(content[:200])
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        stop(f"The answer of {address} about {name} {tag} is cut off or broken: {error!r}")
+    print(f"OSV has {len(holes)} advisories about {name} {tag}")
+    return holes
+
+
+def osv_holes(download, address, holes):
+    """The holes that OSV has for a download, but not those that osv-scanner has named already."""
+    if not ask_osv(address, *SURE):
+        stop(f"{address} does not know the holes of {' '.join(SURE)} any more")
+    calls = [f"{kind} {name}" for kind, name in programs.TABLE.get(download.name, {}).items()]
+    same = [hole for hole in holes if hole.library in calls and download.tag.endswith(hole.version)]
+    known = {number for hole in same for number in hole.numbers}
+    for name in sorted({download.name, download.as_written}):  # OSV has most names in small letters, and some as they are at GitHub
+        for numbers in ask_osv(address, name, download.tag):
+            if not known & set(numbers):
+                yield Hole(f"GIT github.com/{download.name}", download.tag, PurePosixPath(download.file), numbers)
+            known |= set(numbers)
+
+
+def ask(commit, scanner, database, osv):
+    """The libraries in the lock files of a commit, each with its lock file. Then the holes, also of the downloads, and the unmaintained."""
     asked = [(download, lock) for download in commit.downloads for lock in programs.locks(download)]
     for kind in sorted({*commit.locks.values(), *(LOCKS.get(name, "PyPI") for _, (name, _) in asked)}):
-        get_database(kind, address, scanner.parent)
+        get_database(kind, database, scanner.parent)
     copies = copy_locks(commit, scanner.parent)
     made = make_locks(asked, scanner.parent, len(copies))
     results, looked = run(scanner, copies | made)
@@ -282,7 +318,11 @@ def ask(commit, scanner, address):
     print(f"{commit.name}: {len(libraries)} libraries in {len(copies)} lock files: {', '.join(map(str, copies.values()))}")
     if commit.downloads:
         print(f"{commit.name} downloads {', '.join(f'{one.name} {one.tag} ({one.file})' for one in commit.downloads)}")
-    return libraries, libraries + [(made[copy], library) for copy, library in answers if copy in made]
+    holes, unmaintained = sort_out(libraries + [(made[copy], library) for copy, library in answers if copy in made])
+    for download in commit.downloads:
+        if programs.fixed(download.tag):
+            holes += osv_holes(download, osv, holes)
+    return libraries, holes, unmaintained
 
 
 def sort_out(libraries):
@@ -335,9 +375,9 @@ def look_after(head, base, today):
             yield f"{name} {why}"
         else:
             print(f"{name} is used until {entry['last_day']}. {entry['looked_after_by']} looks after it")
-    now, before = named(head, today), [(name, tag) for _, name, tag in base.downloads] + named(base, today)
+    now, before = named(head, today), [(one.name, one.tag) for one in base.downloads] + named(base, today)
     for download in head.downloads:
-        file, name, tag = download
+        file, name, tag, _ = download
         if not programs.fixed(tag):
             yield f"{file} leaves open which version of {name} it downloads. Write the whole tag into the address"
         elif name in programs.TABLE:
@@ -374,18 +414,18 @@ def main():
     parser.add_argument("--base", default="HEAD^1" if os.environ.get("GITHUB_REF", "").startswith("refs/pull/") else "HEAD", help="where the change goes")
     parser.add_argument("--scanner", default=SCANNER, help="the address of osv-scanner, its checksum is always compared")
     parser.add_argument("--database", default=DATABASE, help="the address with a folder for each kind of library")
+    parser.add_argument("--osv", default=OSV, help="the address that is asked about the tags of repositories at GitHub")
     given = parser.parse_args()
     head, today = Commit("HEAD"), datetime.datetime.now(datetime.UTC).date()
     with tempfile.TemporaryDirectory() as folder:
         scanner = get_scanner(given.scanner, Path(folder))
-        libraries, every = ask(head, scanner, given.database)
+        libraries, holes, unmaintained = ask(head, scanner, given.database, given.osv)
         base = Commit(given.base) if (head.entries or head.program_entries) and given.base != "HEAD" else head
         # Only an entry for a hole needs the holes of the base. Without one, a base that nobody can look at can be repaired.
-        before, _ = sort_out(ask(base, scanner, given.database)[1] if head.entries and base is not head else every)
+        before = ask(base, scanner, given.database, given.osv)[1] if head.entries and base is not head else [*holes]
     for entry in base.entries:
         if not mistake(entry, before, before, today):  # then every version that it names is one that the base has
             before += [hole._replace(version=str(version)) for hole in meant(entry, before) for version in entry["versions"]]
-    holes, unmaintained = sort_out(every)
     red, excused = [*unknown(head, libraries), *look_after(head, base, today)], []
     for entry in head.entries:
         name = f"The entry {entry.get('number')} for {entry.get('kind')} {entry.get('name')} in {entry.get('lock')}"
