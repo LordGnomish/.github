@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Looks at the workflows of a repository, and is red if one of them is not right. It only reads."""
 
-import datetime, functools, hashlib, io, json, os, re, subprocess, sys, tarfile, tempfile, tomllib, urllib.request
+import datetime, functools, hashlib, io, itertools, json, math, os, re, subprocess, sys, tarfile, tempfile, tomllib, urllib.request
 from collections import Counter
 from pathlib import Path
 
 WRITE_LINE = re.compile(r"^\s*[\w-]+:\s*write\s+#\s*\S+(?:\s+\S+)+\s*$")
 MATRIX = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$")
+EXPRESSION = re.compile(r"\$\{\{(?:'[^']*'|[^'])*?\}\}")  # a text in quotes can hold }} too
+ANY = object()  # a piece of a name that can be any text, also an empty one
+MOST_NAMES = 1000
 LOCAL_JOB = re.compile(r"^\$/\.github/workflows/[A-Za-z0-9._-]+\.yml$")
 LOCAL_STEP = re.compile(r"^\$/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 HOSTED = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-22.04", "ubuntu-22.04-arm", "ubuntu-26.04", "ubuntu-slim",
@@ -108,18 +111,24 @@ def is_public():
     return os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("WORKFLOWS_PUBLIC", "public").lower() != "private"
 
 
-def matrix_values(job, text):
-    found = MATRIX.fullmatch(text.strip()) if isinstance(text, str) else None
-    if not found: return None
-    matrix = (job.get("strategy") or {}).get("matrix")
-    if not isinstance(matrix, dict) or "include" in matrix: return None
-    values = matrix.get(found[1])
-    return values if isinstance(values, list) and values and all(isinstance(item, str) for item in values) else None
+def matrix_of(job):
+    strategy = job.get("strategy")
+    return strategy.get("matrix") if isinstance(strategy, dict) else strategy  # it can be an expression, and then nobody knows it
 
+def matrix_values(job, text):
+    """Every value that ${{ matrix.KEY }} can have: those of the list, and those of the entries of include."""
+    found, matrix = MATRIX.fullmatch(text.strip()) if isinstance(text, str) else None, matrix_of(job)
+    if not found or not isinstance(matrix, dict): return None
+    key, include = found[1], matrix.get("include", [])
+    values = matrix.get(key, [])
+    if not isinstance(values, list) or not isinstance(include, list) or not all(isinstance(entry, dict) for entry in include): return None
+    if key not in matrix and not all(key in entry for entry in include): return None  # one of the jobs would have none
+    values = values + [entry[key] for entry in include if key in entry]
+    return values if values and all(isinstance(value, (str, int, float)) for value in values) else None
 
 def labels_of(job, runs):
     if isinstance(runs, str):
-        return matrix_values(job, runs) if MATRIX.fullmatch(runs.strip()) else [runs]
+        runs = matrix_values(job, runs) if MATRIX.fullmatch(runs.strip()) else [runs]
     return runs if isinstance(runs, list) and all(isinstance(item, str) for item in runs) else None
 
 
@@ -272,12 +281,40 @@ def unknown_dollar(root, kind, message):
     return bool(kind == "action" and action and step_ok(root, action[1]))
 
 
-def job_names(job_id, job):
-    name = job.get("name") if isinstance(job.get("name"), str) else job_id
-    values = matrix_values(job, name) if isinstance(name, str) and "${{" in name else [name]
-    if values is None: raise Bad("a check name with an expression that is not a matrix list")
-    return values
+def job_name(job_id, job):
+    """The name of a job as it stands in the file, and its pieces. Each one is ANY, or all the texts that can stand there."""
+    name, pieces, last = job["name"] if isinstance(job.get("name"), str) else str(job_id), [], 0
+    for found in EXPRESSION.finditer(name):
+        values = matrix_values(job, found[0]) or []
+        pieces += [(name[last:found.start()],), tuple(str(value).lower() if isinstance(value, bool) else str(value) for value in values) or ANY]
+        last = found.end()
+    pieces.append((name[last:],))
+    if math.prod(len(piece) for piece in pieces if piece is not ANY) > MOST_NAMES:
+        pieces = [piece if piece is ANY or len(piece) == 1 else ANY for piece in pieces]
+    if matrix_of(job) is not None and not last:
+        pieces += [(" (",), ANY, (")",)]  # GitHub writes the values behind a name without an expression
+    if "uses" in job:
+        pieces += [(" / ",), ANY]  # the name of a job in the workflow that it calls
+    return name, tuple(pieces)
 
+def next_signs(pieces, left):
+    """What can come next in a name: a sign or ANY with the rest behind it. At the end of the name the rest is None."""
+    if left: return [(left[0], (pieces, left[1:]))]
+    if not pieces: return [("", None)]
+    if pieces[0] is ANY: return [(ANY, (pieces, "")), *next_signs(pieces[1:], "")]
+    return [one for text in pieces[0] for one in next_signs(pieces[1:], text)]
+
+def same_name(one, two):
+    """Can both names be the same text? It goes through both at once, one sign after the other."""
+    waiting, seen = [((one, ""), (two, ""))], set()
+    while waiting:
+        if (both := waiting.pop()) in seen: continue
+        seen.add(both)
+        for sign, rest in next_signs(*both[0]):
+            for other, other_rest in next_signs(*both[1]):
+                if rest is None and other_rest is None: return True
+                if rest is not None and other_rest is not None and (sign is ANY or other is ANY or sign == other): waiting.append((rest, other_rest))
+    return False
 
 def collect(root):
     files = workflow_files(root)
@@ -291,7 +328,7 @@ def collect(root):
     if any(isinstance(step, dict) and "uses" in step and not step_ok(root, step.get("uses")) for step in steps):
         raise Bad("a same-repository action that is not allowed")
     check_lock(root)
-    problems, names, public = findings_from_tools(root, files), {}, is_public()
+    problems, names, public = findings_from_tools(root, files), [], is_public()
     for path, data in trees.items():
         if any(not isinstance(uses, str) for uses in walk_uses(data)): raise Bad("uses is not a string")
         rel, text = str(path.relative_to(root)), path.read_text()
@@ -301,12 +338,15 @@ def collect(root):
         if "pull_request_target" in events_of(data): problems.append(("workflows", rel, "pull_request_target", "a workflow with pull_request_target"))
         for job_id, job in (data.get("jobs") or {}).items():
             if not isinstance(job, dict): raise Bad(f"{path} cannot be read")
-            for name in job_names(job_id, job): names.setdefault(name, []).append(rel)
+            if set(events_of(data)) != {"workflow_call"}: names.append((*job_name(job_id, job), rel))  # one that is only called has no names of its own
             if "continue-on-error" in job and job.get("continue-on-error") is not False:
                 problems.append(("workflows", rel, "continue-on-error", "continue-on-error on a job"))
             if "runs-on" in job and not runner_ok(job, public): problems.append(("workflows", rel, "runner", "a runner that is not allowed"))
-    for name, places in names.items():
-        if len(places) > 1: problems.append(("workflows", ",".join(places), "same-name", f"two checks with the same name: {name}"))
+    said = set()
+    for (name, pieces, rel), (other, other_pieces, other_rel) in itertools.combinations(names, 2):
+        if {name, other} not in said and same_name(pieces, other_pieces):
+            said.add(frozenset({name, other}))
+            problems.append(("workflows", ",".join(dict.fromkeys([rel, other_rel])), "same-name", f"two checks with the same name: {name} and {other}"))
     return files, problems
 
 

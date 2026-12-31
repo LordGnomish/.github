@@ -167,6 +167,61 @@ class TheCheck(unittest.TestCase):
         named = GOOD.replace("    name: Tests\n", "    name: ${{ matrix.n }}\n    strategy:\n      matrix:\n        n:\n          - Tests\n")
         self.red("same name", {YML: named, ".github/workflows/other.yml": GOOD.replace("name: Tests\non:", "name: Other\non:")})
 
+    def test_which_names_can_be_the_same(self):
+        arch, numbers = {"arch": ["arm64", "amd64"]}, [str(number) for number in range(40)]
+        build, both = "Build (${{ matrix.arch }})", "${{ matrix.a }} ${{matrix.b}}"
+        calls = {"uses": "$/.github/workflows/called.yml"}
+        for name, matrix, more, other, right in (
+                (build, arch, {}, "Build (amd64)", True), (build, arch, {}, "Build (riscv)", False), (build, arch, {}, "Build (amd64", False),
+                (build, {"include": [{"arch": "arm64"}, {"arch": "amd64"}]}, {}, "Build (amd64)", True),
+                (build, {"include": [{"arch": "arm64"}, {"arch": "amd64"}]}, {}, "Build (x)", False),
+                *((build, {"arch": ["arm64"], "include": [{"arch": "amd64"}, {"more": 1}]}, {}, f"Build ({name})", right) for name, right in (("arm64", True), ("amd64", True), ("x", False))),
+                (build, {"include": [{"arch": "arm64"}, {"more": 1}]}, {}, "Build (x)", True),  # from here on nobody knows the values, so any text is possible
+                (build, {"arch": ["arm64"], "include": "${{ inputs.more }}"}, {}, "Build (x)", True),
+                (build, {"arch": "${{ inputs.list }}"}, {}, "Build (x)", True), (build, "${{ inputs.all }}", {}, "Build (x)", True), (build, None, {}, "Build (x)", True),
+                (both, {"a": ["x"], "b": [1.5, 2, True]}, {}, "x 1.5", True), (both, {"a": ["x"], "b": [1.5, 2, True]}, {}, "x true", True),
+                (both, {"a": ["x"], "b": [1.5, 2, True]}, {}, "x True", False), (both, {"a": ["x", "y"], "b": ["1", "2"]}, {}, "y 1", True),
+                (both, {"a": numbers[:25], "b": numbers}, {}, "0 x", False), (both, {"a": numbers[:26], "b": numbers}, {}, "0 x", True),  # 1000 and 1040
+                (both, {"a": numbers[:26], "b": numbers}, {}, "0x", False),
+                ("part ${{ inputs.part }}", None, {}, "part one", True), ("part ${{ inputs.part }}", None, {}, "part ", True), ("part ${{ inputs.part }}", None, {}, "whole", False),
+                ("${{ inputs.any || '}}' }}", None, {}, "Tests", True), ("${{ 'it''s' }}x", None, {}, "Tests", False),
+                ("${{ inputs.any }}", None, {}, "Tests", True), ("${{ inputs.any }}", None, {}, "", True),
+                ("part ${{ inputs.a }}", None, {}, "${{ inputs.b }} end", True), ("part ${{ inputs.a }}!", None, {}, "${{ inputs.b }}?", False),
+                ("reference", {"version": ["3.10"]}, {}, "reference (3.10)", True), ("reference", {"version": ["3.10"]}, {}, "reference", False),
+                ("reference", "${{ inputs.all }}", {}, "reference (x)", True),
+                ("one", {"version": ["3.10"]}, calls, "one (3.10) / part", True), ("one", {"version": ["3.10"]}, calls, "one / part", False),
+                ("one", None, calls, "one / part", True), ("one", None, calls, "one", False), ("one", None, {}, "one", True)):
+            with self.subTest(name=name, matrix=matrix, other=other):
+                job = {"name": name} | more | ({} if matrix is None else {"strategy": matrix if isinstance(matrix, str) else {"matrix": matrix}})
+                one, two = workflows.job_name("key", job)[1], workflows.job_name("key", {"name": other})[1]
+                self.assertEqual((workflows.same_name(one, two), workflows.same_name(two, one)), (right, right))
+        self.assertEqual(workflows.job_name("key", {}), ("key", (("key",),)))
+
+    def test_two_names_that_can_be_the_same_are_said_once(self):
+        def other(name):
+            return GOOD.replace("name: Tests\non:", "name: Other\non:").replace("    name: Tests\n", f"    name: {name}\n")
+        arch = GOOD.replace("    name: Tests\n", "    name: Build (${{ matrix.arch }})\n    strategy:\n      matrix:\n        arch: [arm64, amd64]\n")
+        self.green({YML: arch})
+        self.assertIn("same name: Build (amd64) and Build (${{ matrix.arch }})", self.red("same name", {".github/workflows/other.yml": other("Build (amd64)")}))
+        said = self.red("same name", {".github/workflows/third.yml": other("Build (amd64)")})
+        self.assertEqual((said.count("same name: "), said.count("same name: Build (amd64) and Build (amd64)")), (2, 1))
+        twice = GOOD + GOOD[GOOD.index("  tests:\n"):].replace("  tests:\n", "  more:\n")
+        self.assertIn("workflows:.github/workflows/tests.yml:same-name:", self.red("same name", {YML: twice, ".github/workflows/other.yml": None, ".github/workflows/third.yml": None}))
+        only_called = other("Tests").replace("on:\n  pull_request:\n", "on:\n  workflow_call:\n")  # its jobs have no name of their own
+        self.green({YML: GOOD, ".github/workflows/other.yml": only_called})
+        self.red("same name", {".github/workflows/other.yml": only_called.replace("  workflow_call:\n", "  workflow_call:\n  pull_request:\n")})
+
+    def test_runner_values_from_include(self):
+        runs = ("    runs-on: ${{ matrix.runner }}\n    strategy:\n      matrix:\n        include:\n"
+                "          - runner: ubuntu-24.04\n          - runner: ubuntu-24.04-arm\n")
+        self.green({YML: GOOD.replace("    runs-on: ubuntu-24.04\n", runs)})
+        self.red("runner", {YML: GOOD.replace("    runs-on: ubuntu-24.04\n", runs.replace("ubuntu-24.04-arm", "self-hosted"))})
+        missing = runs.replace("          - runner: ubuntu-24.04-arm\n", "          - other: x\n")
+        self.red("runner", {YML: GOOD.replace("    runs-on: ubuntu-24.04\n", missing)})
+        expression = "    runs-on: ${{ matrix.runner }}\n    strategy:\n      matrix:\n        include: ${{ github.event }}\n"
+        self.red("runner", {YML: GOOD.replace("    runs-on: ubuntu-24.04\n", expression)})
+        self.red("runner", {YML: GOOD.replace("    runs-on: ubuntu-24.04\n", expression.replace("include:", "runner: [ubuntu-24.04]\n        include:"))})
+
     def test_a_workflow_that_cannot_be_read(self): self.red("cannot be read", self.change("jobs: [\n"))
 
     def test_duplicate_yaml_keys_are_red(self):
