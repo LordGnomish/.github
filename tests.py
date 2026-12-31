@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-ACTIONLINT = "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_{}.tar.gz"
+ACTIONLINT = "1.7.12"
 ARCHIVES = {
     ("Linux", "x86_64"): ("linux_amd64", "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),
     ("Linux", "aarch64"): ("linux_arm64", "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"),
@@ -98,7 +98,7 @@ def layout_problems(listed):
         name = str(path.relative_to(ROOT))
         if path.is_symlink():
             found.append(f"{name} is a link")
-        elif not re.fullmatch(r"\.github/(workflows|actionlint\.yaml|known-holes\.toml|workflows/[a-z][a-z0-9-]*\.yml)", name):
+        elif not re.fullmatch(r"\.github/(workflows|actionlint\.yaml|workflows/[a-z][a-z0-9-]*\.yml)", name):
             found.append(f"{name} is something that nobody has named")
     return found
 
@@ -241,7 +241,7 @@ def actionlint():
     kind, digest = ARCHIVES.get((platform.system(), platform.machine()), ("", ""))
     if not kind:
         raise Bad("it has no checksum here for this machine")
-    with urllib.request.urlopen(ACTIONLINT.format(kind), timeout=60) as response:
+    with urllib.request.urlopen(f"https://github.com/rhysd/actionlint/releases/download/v{ACTIONLINT}/actionlint_{ACTIONLINT}_{kind}.tar.gz", timeout=60) as response:
         archive = response.read()
     if hashlib.sha256(archive).hexdigest() != digest:
         raise Bad("it does not have its checksum")
@@ -311,6 +311,8 @@ def problems(name, spec):
         found.append("a test is expected to fail")
     if result["failures"] or result["errors"]:
         found.append("its tests do not pass")
+    if not found:
+        print(f"{name}: each of these has run:", *result["ran"], sep="\n    ")
     return found
 
 
