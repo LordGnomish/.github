@@ -52,6 +52,9 @@ GATES = ".github/workflows/gates.yml"
 LIST = ".github/protected.toml"
 FIELDS = {"path": str, "sha256": str, "reason": str, "last_day": datetime.date}
 MODES = {"100644", "100755"}
+# The only forms of an if with which a step runs in every good run. A blank may stand between two words and never inside of one.
+OUTCOME = r"\s*&&\s*steps\.(?P<id>[A-Za-z_][\w-]*)\.outcome\s*==\s*'success'"
+ALWAYS = re.compile(rf"\s*(always\(\s*\)|!\s*cancelled\(\s*\)({OUTCOME})?)\s*", re.ASCII)
 Job = collections.namedtuple("Job", "path key text events reasons names")  # the names are what GitHub calls it
 MOST_DAYS = 60
 NO_FILE = "a link or a folder"
@@ -206,14 +209,9 @@ def bad_if(given, earlier):
     """Can this if keep a step away although everything before it was good?"""
     if not isinstance(given, str):
         return True
-    given = given.strip()
-    if given.startswith("${{") and given.endswith("}}"):
-        given = given[3:-2]
-    given = re.sub(r"\s+", "", given)
-    if given in {"always()", "!cancelled()"}:
-        return False
-    found = re.fullmatch(r"!cancelled\(\)&&steps\.([^.]+)\.outcome=='success'", given)
-    return found is None or found[1] not in earlier
+    inside = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", given, re.DOTALL)
+    found = ALWAYS.fullmatch(inside[1] if inside else given)
+    return found is None or found["id"] is not None and found["id"] not in earlier
 
 
 def reasons(workflow, events, key, look_at_steps=True):
