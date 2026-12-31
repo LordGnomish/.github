@@ -6,7 +6,7 @@ description: Red if a workflow of this repository is not right. workflows.py say
 runs:
   using: composite
   steps:
-    - name: The merge of the pull request into the newest base
+    - name: The merge of the pull request into its base
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
