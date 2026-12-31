@@ -282,9 +282,33 @@ class TheJobs(Case):
             for value in "true", "false", '"${{ always() }}"':
                 changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(value))
                 self.expect([f"step 2 of the job '{job}' has continue-on-error"], {TESTS: changed})
-        steps = "    steps:\n      - if: false\n        run: exit 1\n      - run: echo ok\n"
-        self.expect([], {TESTS: WORKFLOW.replace("  tests:\n", "  tests:\n" + steps)})
         extra = "  last:\n    runs-on: MACHINE\n    steps:\n      - run: exit 1\n        continue-on-error: true\n"
+        self.expect([], {TESTS: WORKFLOW + extra})
+
+    def test_a_step_if_that_cannot_keep_it_away(self):
+        steps = "    steps:\n      - id: earlier\n        run: echo first\n      - if: {}\n        run: echo second\n"
+        conditions = ["always()", "!cancelled()", "!cancelled() && steps.earlier.outcome == 'success'"]
+        for job in "tests", "second":
+            for condition in conditions:
+                for text in condition, "${{  " + condition + "  }}":
+                    changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(repr(text)))
+                    self.expect([], {TESTS: changed})
+
+    def test_a_step_if_that_can_keep_it_away(self):
+        steps = ("    steps:\n      - id: earlier\n        run: echo first\n      - if: {}\n        run: echo second\n"
+                 "      - id: later\n        run: echo third\n")
+        conditions = [repr(text) for text in ("false", "true", "", "success()", "failure()", "cancelled()", "always() && false",
+                                              "!cancelled() && steps.unknown.outcome == 'success'",
+                                              "!cancelled() && steps.later.outcome == 'success'")]
+        conditions += ["false", "true", "null", "[]"]
+        for job in "tests", "second":
+            for condition in conditions:
+                changed = WORKFLOW.replace(f"  {job}:\n", f"  {job}:\n" + steps.format(condition))
+                reason = f"step 2 of the job '{job}' has an if that can keep it away"
+                self.expect([reason], {TESTS: changed})
+
+    def test_a_step_if_in_a_job_that_nobody_asks_for(self):
+        extra = "  last:\n    runs-on: MACHINE\n    steps:\n      - if: false\n        run: exit 1\n"
         self.expect([], {TESTS: WORKFLOW + extra})
 
     def test_a_job_that_waits_for_a_job_with_an_if(self):
@@ -487,6 +511,16 @@ class TwoSteps(Case):
             if text is None:
                 reasons.append("there is no .github/protected.toml")
             self.expect(reasons, {"tests.py": "new\n", gates.LIST: text})
+
+    def test_an_empty_list_protects_nothing(self):
+        good, empty, itself = 'files = ["tests.py"]\n', "files = []\n", f'files = ["{gates.LIST}"]\n'
+        nothing = ".github/protected.toml protects nothing"
+        self.expect([nothing], main={gates.LIST: empty})
+        self.expect([nothing], main={gates.LIST: itself})
+        self.expect([], {gates.LIST: good}, main={gates.LIST: empty})
+        reasons = [self.CHANGED, "'tests.py' has left", "'scanner.toml' has left", nothing]
+        self.expect(reasons, {"tests.py": "new\n", gates.LIST: empty})
+        self.expect([nothing], {gates.LIST: empty}, main={gates.LIST: None})
 
     def test_a_path_leaves_the_list_only_with_free_in_the_base(self):
         without = 'files = ["scanner.toml"]\n'
