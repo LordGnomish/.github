@@ -327,7 +327,7 @@ def exceptions(findings):
 TWO = "        v:\n          - x\n          - x\n"
 BAD = "      matrix: ${{ inputs.m }}\n"
 ONE = "two checks with the same name: Same ("
-CANT = "the names of the checks of this matrix cannot be known: Same ("
+CANT = f"the names of the checks of this matrix cannot be known, and {workflows.NEVER}: Same ("
 SAME = "Same ${{ matrix.a }}"  # each value of another list is one more check with the same name
 
 
@@ -435,6 +435,11 @@ class Findings(unittest.TestCase):
         said = self.case.red(word, {YML: workflow(with_matrix("m", "Same", BAD), named("n", "Same"))})
         self.assertEqual(said.count(CANT), 1)
         self.assertNotIn(ONE, said)
+
+    def test_a_matrix_that_nobody_knows_has_no_exception(self):
+        """The words would be the same for every other matrix that somebody puts in its place."""
+        said = about_names(self.case.red(CANT, {YML: workflow(with_matrix("m", "Same", BAD))}))
+        self.assertEqual(about_names(self.case.red("that were used: 0", exceptions(said))), said)
 
     def test_called_workflow_two_jobs(self):
         word = ONE + ".github/workflows/called.yml, job p) and Same (.github/workflows/called.yml, job q)"

@@ -93,6 +93,7 @@ tests = [
     "test_names.Findings.test_an_exception_for_two_jobs_covers_no_other_pair_of_them",
     "test_names.Findings.test_a_skipped_job_has_the_name_of_another", "test_names.Findings.test_a_job_and_the_same_job_skipped_are_no_pair",
     "test_names.Findings.test_an_exception_for_two_jobs_covers_no_skipped_one",
+    "test_names.Findings.test_a_matrix_that_nobody_knows_has_no_exception",
 ]
 
 [checks.known-holes]

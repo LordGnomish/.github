@@ -13,7 +13,8 @@ ANY = "\x1f"  # stands in a name for any text, also an empty one. No name has th
 Check = namedtuple("Check", "file key which name")  # one job as GitHub shows it: which says its combination, the name is in pieces
 SKIPPED = "skipped"  # stands there for a job that does not run: one check for all of its combinations, and it counts as passed
 PAIRS = 20  # so many pairs of two jobs, or of one matrix, are said one by one
-MORE = "more pairs with the same name, and no exception can be for them"
+NEVER = "no exception can be for them"
+MORE = f"more pairs with the same name, and {NEVER}"
 LOCAL_JOB = re.compile(r"^\$/\.github/workflows/[A-Za-z0-9._-]+\.yml$")
 LOCAL_STEP = re.compile(r"^\$/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 HOSTED = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-22.04", "ubuntu-22.04-arm", "ubuntu-26.04", "ubuntu-slim",
@@ -516,7 +517,7 @@ def collect(root):
             if not isinstance(job, dict): raise Bad(f"{path} cannot be read")
             if combinations_of(job) is None:
                 where = f"{name_of(job_id, job)} ({rel}, job {job_id})"
-                problems.append(("workflows", rel, "same-name", f"the names of the checks of this matrix cannot be known: {where}"))
+                problems.append(("workflows", rel, "same-name", f"the names of the checks of this matrix cannot be known, and {NEVER}: {where}"))
             own += checks_of(rel, job_id, job)
             if "continue-on-error" in job and job.get("continue-on-error") is not False:
                 problems.append(("workflows", rel, "continue-on-error", "continue-on-error on a job"))
@@ -540,7 +541,7 @@ def look(base, head):
     remain, base_count, used = Counter(head_ids), Counter(base_ids), []
     for item in exceptions(today):
         if remain[item] == 0: raise Bad(f"an exception is for a finding that is gone: {item}")
-        if base_count[item] > 0 and MORE not in item:
+        if base_count[item] > 0 and NEVER not in item:
             remain[item] -= 1; base_count[item] -= 1; used.append(item)
     rest = [item for item, count in remain.items() for _ in range(count)]
     print(f"Looked at {len(files)} workflow files\nactionlint {tool('actionlint')[1]}, zizmor {tool('zizmor')[1]}, yq {tool('yq')[1]}, actions-lock {tool('actions-lock')[1]}")
