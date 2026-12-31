@@ -88,20 +88,6 @@ tests = [
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
 
-[checks.licences]
-files = ["action.yml", "licences.py", "lock_files.py", "played.py", "test_licences.py"]
-tests = [
-    "test_licences.TheLockFiles.test_each_kind_of_lock_file", "test_licences.TheLockFiles.test_one_library_and_none", "test_licences.TheLockFiles.test_no_lock_file",
-    "test_licences.TheLockFiles.test_every_other_file", "test_licences.TheLockFiles.test_a_lock_file_that_cannot_be_read",
-    "test_licences.TheLockFiles.test_requirements_that_leave_something_open", "test_licences.TheAnswer.test_what_does_not_fit",
-    "test_licences.TheAnswer.test_an_end_that_is_not_right", "test_licences.TheAnswer.test_an_answer_that_is_not_right",
-    "test_licences.TheAnswer.test_something_that_nobody_knows", "test_licences.TheAnswer.test_a_licence_that_is_not_good",
-    "test_licences.TheAnswer.test_a_name_that_brings_something_into_the_log", "test_licences.TheAnswer.test_another_program",
-    "test_licences.TheAnswer.test_a_program_that_does_not_come", "test_licences.TheExceptions.test_first_the_entry_and_then_the_library",
-    "test_licences.TheExceptions.test_an_entry_is_for_one_thing", "test_licences.TheExceptions.test_an_entry_that_nothing_needs",
-    "test_licences.TheExceptions.test_a_list_that_is_not_right",
-]
-
 [checks.gates]
 files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
 tests = [
@@ -148,4 +134,20 @@ tests = [
     "test_gates.TheRun.test_main_itself_has_a_push_and_the_run_of_every_day", "test_gates.TheRun.test_only_the_newest_main_counts", "test_gates.TheRun.test_github_names_no_newest_main",
     "test_gates.TheRun.test_what_lies_here_is_put_together_out_of_main_and_the_head", "test_gates.TheRun.test_a_pull_request_that_was_turned_to_main",
     "test_gates.TheRun.test_what_git_replace_has_put_there_does_not_count", "test_gates.TheAnswers.test_main_has_to_ask_for_its_newest_commit",
+]
+
+[checks.planted]
+files = ["action.yml", "planted.py", "test_planted.py", "test_planted_copies.py"]
+tests = [
+    "test_planted.TheAnswer.test_noticed_and_not_noticed", "test_planted.TheAnswer.test_cannot_be_planted", "test_planted.TheAnswer.test_red_without_a_mistake",
+    "test_planted.TheAnswer.test_each_entry_runs_once_without_its_mistake", "test_planted.TheAnswer.test_too_long", "test_planted.TheAnswer.test_refused",
+    "test_planted.TheAnswer.test_root_on_another_machine", "test_planted.NoList.test_a_first_commit", "test_planted.NoList.test_neither_here_nor_before",
+    "test_planted.NoList.test_here_before_and_gone", "test_planted.NoList.test_a_history_that_was_cut_off",
+    "test_planted.OddEntries.test_a_name_with_a_line_break", "test_planted.OddEntries.test_a_test_that_cannot_start",
+    "test_planted.OddEntries.test_too_long_without_a_mistake", "test_planted_copies.TheRuns.test_folder",
+    "test_planted_copies.TheRuns.test_another_folder_is_another_test", "test_planted_copies.TheRuns.test_root", "test_planted_copies.TheRuns.test_sudo_kill",
+    "test_planted_copies.TheRuns.test_only_head_counts", "test_planted_copies.TheRuns.test_repository_stays", "test_planted_copies.TheRuns.test_four_at_a_time",
+    "test_planted_copies.TheRuns.test_the_same_port", "test_planted_copies.TheCopy.test_it_has_everything_and_only_one_place_changes",
+    "test_planted_copies.TheCopy.test_a_link_that_leads_out", "test_planted_copies.TheCopy.test_what_a_test_leaves",
+    "test_planted_copies.TheCopy.test_the_real_sudo",
 ]
