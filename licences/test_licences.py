@@ -184,12 +184,15 @@ class Licences(unittest.TestCase):
         self.assertIn("is not needed any more. Delete it", done.stdout.decode())
 
     def test_an_entry_for_another_library(self):
-        self.commit({"crates/Cargo.lock": "", ".github/licences.toml": STRANGE_ENTRY.replace("strange", "other")})
-        done = self.play({"packages": [self.library("strange", "0.2.3", ["GPL-3.0-only"], ["GPL-3.0-only"])]})
-        out = done.stdout.decode()
-        self.assertEqual(done.returncode, 1, out)
-        self.assertIn("has the licence GPL-3.0-only", out)
-        self.assertIn("is not needed any more. Delete it", out)
+        """Its name, its lock file and its licence have to be the same."""
+        for old, new in ("strange", "other"), ("crates/Cargo.lock", "Cargo.lock"), ("GPL-3.0-only", "AGPL-3.0-only"):
+            with self.subTest(new=new):
+                self.commit({"crates/Cargo.lock": "", ".github/licences.toml": STRANGE_ENTRY.replace(old, new)})
+                done = self.play({"packages": [self.library("strange", "0.2.3", ["GPL-3.0-only"], ["GPL-3.0-only"])]})
+                out = done.stdout.decode()
+                self.assertEqual(done.returncode, 1, out)
+                self.assertIn("has the licence GPL-3.0-only", out)
+                self.assertIn("is not needed any more. Delete it", out)
 
     def test_an_entry_that_nothing_needs(self):
         self.commit({"crates/Cargo.lock": "", ".github/licences.toml": STRANGE_ENTRY})
