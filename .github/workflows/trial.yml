@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [hide, runs, runs-other-words, wrapper, linker, toolchain, normal, places, secrets, copy]
+        case: [hide-settings, copy-settings, toolchain-by-hand, python-names, node-names]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

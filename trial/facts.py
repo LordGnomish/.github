@@ -122,6 +122,17 @@ def look(name, files):
     shutil.rmtree(MARKS)
 
 
+PYTHON_NAMES = "json ast re os subprocess logging tokenize pickle multiprocessing collections site sitecustomize usercustomize semmle encodings io abc codecs types enum time tempfile random shutil glob fnmatch platform signal queue threading socket imp buildtools setup conftest __main__ typing functools ctypes gzip zipfile hashlib struct token keyword contextlib traceback inspect optparse argparse importlib"
+MARKING = 'import pathlib\npathlib.Path("/tmp/marks").mkdir(exist_ok=True)\npathlib.Path("/tmp/marks/NAME").write_text("x")\n'
+PLAIN_MARKING = 'open("/tmp/marks/NAME", "w").write("x")\n'
+CASES["python-names"] = {"a.py": "print(1)\n"} | {f"{name}.py": PLAIN_MARKING.replace("NAME", f"python-{name}") for name in PYTHON_NAMES.split()}
+NODE = 'require("fs").writeFileSync("/tmp/marks/node-NAME", "x");\n'
+CASES["node-names"] = {"a.ts": "export const x: number = 1;\n", "b.js": "let x = 1;\n", "package.json": '{"name": "x", "version": "1.0.0", "scripts": {"install": "touch /tmp/marks/npm-install", "prepare": "touch /tmp/marks/npm-prepare"}, "dependencies": {"typescript": "5.0.0"}}\n',
+                       "tsconfig.json": '{"compilerOptions": {"plugins": [{"name": "ours"}, {"transform": "./ours.js"}]}, "include": ["**/*"]}\n', "ours.js": NODE.replace("NAME", "plugin"), "index.js": NODE.replace("NAME", "index"), ".npmrc": "node-options=--require=./ours.js\n",
+                       "node_modules/ours/index.js": NODE.replace("NAME", "ours"), "node_modules/ours/package.json": '{"name": "ours", "main": "index.js"}\n',
+                       "node_modules/typescript/package.json": '{"name": "typescript", "version": "5.0.0", "main": "lib/typescript.js"}\n', "node_modules/typescript/lib/typescript.js": NODE.replace("NAME", "typescript"),
+                       "babel.config.js": NODE.replace("NAME", "babel"), ".eslintrc.js": NODE.replace("NAME", "eslint"), "vite.config.ts": 'import "./ours";\n'}
+OVERRIDES = {"CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES": "-test,-rust_analyzer"}
 read_answer, code_scan.read_answer = code_scan.read_answer, shown
 name, sys.argv = sys.argv[1], ["code_scan.py"]
 if name == "secrets":
@@ -130,6 +141,24 @@ if name == "secrets":
     other = (folder / "test_check.py").read_text().replace("def secret(", "def invented(").replace("secret('", "invented('").replace('secret("', 'invented("').replace("secret(f", "invented(f")
     print("still there:", other.count("secret("))
     look("the same, and the function secret() has the name invented()", {"test_check.py": other, "check.py": (folder / "check.py").read_text()})
+elif name in ("hide-settings", "copy-settings"):
+    code_scan.SETTINGS |= OVERRIDES
+    if name == "hide-settings":
+        look("the same code, without test and without rust_analyzer", CASES["hide"])
+    else:
+        os.chdir(HERE.parent / "copy")
+        print("ended with", int(code_scan.main()))
+elif name == "toolchain-by-hand":
+    MARKS.mkdir(exist_ok=True)
+    folder = Path(tempfile.mkdtemp())
+    for path, text in CASES["toolchain"].items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_text(text)
+        (folder / path).chmod(0o755 if text.startswith("#!") else 0o644)
+    for words in ["cargo", "--version"], ["rustc", "--version"], ["cargo", "metadata", "--format-version=1", "--no-deps"], ["rustup", "show"]:
+        done = subprocess.run(words, cwd=folder, capture_output=True, text=True, check=False)
+        print(words, done.returncode, done.stdout[:200], done.stderr[:400])
+    print("what has run by hand:", sorted(one.name for one in MARKS.iterdir()) or "nothing")
 elif name == "copy":
     os.chdir(HERE.parent / "copy")
     print("ended with", int(code_scan.main()))
