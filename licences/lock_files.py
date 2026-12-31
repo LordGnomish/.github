@@ -1,6 +1,7 @@
 """What stands in the lock files of a repository, and what osv-scanner says about it. What does not fit is a sentence for licences.py.
 
-Requirements need their checksums (--hash). Without them osv-scanner works out what else pip would bring, and names that too.
+A library is its kind, its name, its version and its place. Requirements need their checksums (--hash), because without them
+osv-scanner works out what else pip would bring, and names that too.
 """
 
 import hashlib
@@ -22,31 +23,36 @@ Library = namedtuple("Library", "name version licences violations where")  # whe
 CRATES = "registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/"
 OTHERS = """Package.resolved go.mod uv.lock poetry.lock Pipfile.lock pdm.lock pnpm-lock.yaml yarn.lock bun.lock bun.lockb
 composer.lock Gemfile.lock gradle.lockfile packages.lock.json pubspec.lock mix.lock package.lock flake.lock MODULE.bazel.lock""".split()
-FIXED = re.compile(r"([a-z0-9][\w.-]*)\s*(?:\[[^]]*\])?\s*==\s*(\d[\w.!+-]*)\s*(?:;.*)?", re.ASCII | re.IGNORECASE)
+FIXED = re.compile(r"([a-z0-9][\w.-]*)\s*(?:\[[^]]*\])?\s*==\s*(\d[\w.!+-]*)\s*(?:;.*?)?(\s+--hash=\S+)+", re.ASCII | re.IGNORECASE)
+# Only behind one of these does osv-scanner see the commit of a library.
+GIT = r"(?:git|git\+ssh|git\+https|ssh)://.+#|(?:github|gitlab|bitbucket):.+#|https://.+\.git#|https://codeload\.github\.com/.+/tar\.gz/"
 ANOTHER_FORM = (ValueError, KeyError, TypeError, AttributeError, RecursionError)  # the last one is for brackets that never end
 
 
 def requirement_lines(text):
-    """The lines of a requirements file as pip sees them, without comments and checksums."""
+    """The lines of a requirements file as pip sees them, without comments."""
+    if re.search(r"coding[:=](?!\s*(?i:utf-?8))", text):  # in a comment this tells pip how to read the file
+        raise ValueError("pip reads it in another encoding than utf-8")
     text = "\n".join(text.splitlines())  # there are more line ends than one
     text = re.sub(r"(?m)^\s*#.*", "", text)  # such a comment ends with its line, even after a backslash
     lines = text.replace("\\\n", " ").split("\n")
-    return [line for one in lines if (line := re.sub(r"\s#.*|\s--hash=\S+", "", one).strip())]
+    return [line for one in lines if (line := re.sub(r"\s#.*", "", one).strip())]
 
 
-def requirement_pairs(text):
-    """The pairs, and every line that is none. [more] behind a name and a condition behind ; do not matter."""
-    found = {line: FIXED.fullmatch(line) for line in requirement_lines(text)}
-    pairs = [((re.sub(r"[-_.]+", "-", one[1].lower()), one[2]), None) for one in found.values() if one]
-    return pairs, [line for line, one in found.items() if not one]
+def requirement_libraries(text):
+    """The libraries, and every line that is none. [more] behind a name and a condition behind ; do not matter."""
+    found = [(line, FIXED.fullmatch(line)) for line in requirement_lines(text)]
+    return [(re.sub(r"[-_.]+", "-", one[1].lower()), one[2], None) for _, one in found if one], [line for line, one in found if not one]
 
 
 def doubt(path, line, locks):
-    """What is wrong with a line of requirements that is no pair. Options are harmless, when they bring nothing from elsewhere."""
+    """What is wrong with a line of requirements that is no library. Options are harmless, when they bring nothing from elsewhere."""
     if not line.startswith("-"):
-        return "leaves the version open"
-    words = re.sub(r"[\"'\\]", "", line)  # pip takes an option in quotes too, behind another one, and by its beginning
-    for option, what in re.findall(r"(?:^|\s)(-[rceif]|--(?:requirem|c|ed|i|py|ex|f)[\w-]*[\s=])\s*(\S*)", words):
+        return "is not one version with its checksum (NAME==VERSION --hash=...)"
+    # pip takes an option in quotes too, behind another one, and by its beginning. A $ can bring any other one,
+    # and with --no-require-hashes a library can bring something that does not stand here.
+    words = re.sub(r"[\"'\\]", "", line)
+    for option, what in re.findall(r"(?:^|\s)(-[rceif]\s*|--(?:requirem|c|ed|i|py|ex|f)[\w-]*(?:=|\s+)|--no-r|\S*\$)(\S*)", words):
         place = posixpath.normpath(posixpath.join(posixpath.dirname(path), what))
         if option.startswith(("-r", "-c", "--r", "--c")):
             fine = place in locks
@@ -59,15 +65,15 @@ def doubt(path, line, locks):
     return None
 
 
-def cargo_pairs(text):
+def cargo_libraries(text):
     found = [one for one in tomllib.loads(text).get("package", []) if one.get("source") is not None]
-    return [((one.get("name"), one.get("version")), None if one["source"] in CRATES else str(one["source"])) for one in found], []
+    return [(one.get("name"), one.get("version"), None if one["source"] in CRATES else str(one["source"])) for one in found], []
 
 
-def npm_pairs(text):
+def npm_libraries(text):
     packages = json.loads(text)["packages"]
     keys = [key for key, one in packages.items() if key and one.get("link") is not True]
-    return [(npm_pair(key, packages[key]), npm_place(key, packages)) for key in keys], []
+    return [(*npm_pair(key, packages[key]), npm_place(key, packages)) for key in keys], []
 
 
 def npm_pair(key, one):
@@ -92,35 +98,49 @@ def listed(value, kind):
     return value
 
 
-def reader(path):
-    """What reads such a lock file, or None when it is no lock file."""
+READERS = {"crates.io": cargo_libraries, "npm": npm_libraries, "PyPI": requirement_libraries}
+
+
+def kind_of(path):
+    """What osv-scanner calls the libraries in such a lock file, or None when it is no lock file."""
     *folders, name = path.split("/")
     if name.endswith(".txt") and ("requirements" in name or "constraints" in name or folders[-1:] == ["requirements"]):
-        return requirement_pairs
-    return {"Cargo.lock": cargo_pairs, "package-lock.json": npm_pairs, "npm-shrinkwrap.json": npm_pairs}.get(name)
+        return "PyPI"
+    return {"Cargo.lock": "crates.io", "package-lock.json": "npm", "npm-shrinkwrap.json": "npm"}.get(name)
 
 
 def sort_files(paths):
     """Two sorted lists out of these paths: the lock files, and the other files at which nobody looks yet."""
-    return sorted(filter(reader, paths)), sorted(path for path in paths if path.split("/")[-1] in OTHERS)
+    return sorted(filter(kind_of, paths)), sorted(path for path in paths if path.split("/")[-1] in OTHERS)
+
+
+def called(kind, library):
+    """What osv-scanner knows a library by: kind, name, version, commit. What npm has out of git is GIT for it, and has another name."""
+    name, version, where = library
+    commit = re.fullmatch(f"(?:{GIT})([0-9a-f]{{40}})", where or "")
+    return ("GIT", "", version, commit[1]) if kind == "npm" and commit else (kind, name, version, commit[1] if commit else "")
 
 
 def read_locks(locks, problems):
-    """The pairs of each lock file with which all is well, and where each one comes from: None, or the place when it is somewhere else."""
+    """For each lock file with which all is well the number that osv-scanner has to count, and the libraries under what it calls them."""
     read = {}
     for path, content in locks.items():
+        kind = kind_of(path)
         try:
-            places, others = reader(path)(content.decode())
-            pairs = dict(sorted(places, key=lambda one: one[1] is not None))  # of a library that stands there twice the worse place counts
-            if wrong := [pair for pair in pairs if not all(isinstance(text, str) and text for text in pair)]:
+            libraries, others = READERS[kind](content.decode())
+            if wrong := [one[:2] for one in libraries if not all(isinstance(text, str) and text for text in one[:2])]:
                 raise ValueError(f"no name or no version: {wrong}")
         except ANOTHER_FORM as error:
             problems.append(f"{path} cannot be read: {type(error).__name__}: {error}")
             continue
-        doubts = [f"{path}: the line {line!r} {why}" for line in others if (why := doubt(path, line, locks))]
+        doubts = [f"{path}: the line {line!r} {why}" for line in dict.fromkeys(others) if (why := doubt(path, line, locks))]
         problems += doubts
         if not doubts:
-            read[path] = pairs
+            stands = {}
+            for library in dict.fromkeys(libraries):
+                stands.setdefault(called(kind, library), []).append(library)
+            # for npm it counts each one once, and in the other files as often as it stands there
+            read[path] = len(stands) if kind == "npm" else len(libraries), stands
     return read
 
 
@@ -138,7 +158,8 @@ def fetch(address, checksum):
 
 def ask(program, contents, allowed):
     """The path of each copy, and what osv-scanner says about them. Nothing of it stays behind."""
-    words = f"scan source --all-packages --allow-no-lockfiles --licenses={','.join(allowed)} --format=json --verbosity=info".split()
+    plain = ",".join(licence for licence in allowed if " " not in licence)  # it takes no licence WITH an exception
+    words = f"scan source --all-packages --allow-no-lockfiles --licenses={plain} --format=json --verbosity=info".split()
     copies = []
     with tempfile.TemporaryDirectory() as folder:
         scanner = Path(folder, "osv-scanner")
@@ -152,7 +173,8 @@ def ask(program, contents, allowed):
             copy.parent.mkdir()  # one for each copy, so that nothing beside it counts
             copy.write_bytes(content)
             copies.append(str(copy))
-        return copies, subprocess.run([scanner, *words, *(f"--lockfile={copy}" for copy in copies)], capture_output=True, timeout=300)
+        words += [f"--lockfile={copy}" for copy in copies]
+        return copies, subprocess.run([scanner, *words], cwd=folder, capture_output=True, timeout=300)  # a file called scan makes it warn
 
 
 def read_log(done, copies, problems):
@@ -168,7 +190,7 @@ def read_log(done, copies, problems):
 
 
 def read_answer(done, copies, problems):
-    """For each copy the libraries that osv-scanner names."""
+    """For each copy the libraries that osv-scanner names, with what it calls them."""
     if done.returncode not in (0, 1):  # its answer can still be JSON with half of the libraries in it
         raise RuntimeError(f"osv-scanner ended with {done.returncode}, and only 0 or 1 is right")
     found = {copy: [] for copy in copies}
@@ -176,35 +198,37 @@ def read_answer(done, copies, problems):
         for result in listed(json.loads(done.stdout)["results"], dict):
             libraries = found.setdefault(result["source"]["path"], [])
             for item in listed(result["packages"], dict):
-                name, version = listed([item["package"]["name"], item["package"]["version"]], str)
+                package = {"commit": ""} | item["package"]
+                kind, name, version, commit = listed([package[field] for field in ("ecosystem", "name", "version", "commit")], str)
                 licences, violations = (listed(item.get(field, []), str) for field in ("licenses", "license_violations"))
-                libraries.append(Library(name, version, licences, violations, None))
+                what = kind, "" if kind == "GIT" else name, version, commit
+                libraries.append((what, Library(name, version, licences, violations, None)))
     except ANOTHER_FORM as error:
         raise RuntimeError(f"osv-scanner did not answer in its form: {type(error).__name__}: {error}") from error
     problems += [f"osv-scanner names a file that nobody has asked about: {path}" for path in found if path not in copies]
     return found
 
 
-def placed(one, pairs):
-    """The library. When it comes from somewhere else, nobody knows its licence, because osv-scanner speaks about its namesake."""
-    for (name, version), where in pairs.items():
-        if where is not None and version == one.version:
-            # what npm has out of git comes under the address of the repository, in small letters
-            if one.name == name or one.name.startswith("https://") and one.name[8:].lower() in where.replace(":", "/").lower():
-                return Library(name, version, ["UNKNOWN"], [], where)
-    return one
+def placed(library, one):
+    """A library with its licences. When it comes from somewhere else, nobody knows them, because osv-scanner speaks about its namesake."""
+    name, version, where = library
+    return one._replace(name=name) if where is None else Library(name, version, ["UNKNOWN"], [], where)
 
 
-def misfits(pairs, numbers, libraries):
+def misfits(number, stands, numbers, said):
     """Whatever osv-scanner says about a lock file and does not fit to what stands in it."""
-    named = Counter((one.name, one.version) for one in libraries)
     if len(numbers) != 1:
         yield f"osv-scanner has to look at it once, and it says so {len(numbers)} times"
-    elif numbers != [str(len(pairs))]:
-        yield f"{len(pairs)} libraries stand in it, and osv-scanner has found {numbers[0]}"
-    yield from (f"{' '.join(one)} stands in it, and osv-scanner says nothing about it" for one in sorted(pairs.keys() - named.keys()))
-    yield from (f"osv-scanner names {' '.join(one)}, and it does not stand in it" for one in sorted(named.keys() - pairs.keys()))
-    yield from (f"osv-scanner names {' '.join(one)} {times} times" for one, times in sorted(named.items()) if times > 1)
+    elif numbers != [str(number)]:
+        yield f"{number} libraries stand in it, and osv-scanner has found {numbers[0]}"
+    named = Counter(what for what, _ in said)
+    for name, version, _ in [library for what in stands if what not in named for library in stands[what]]:
+        yield f"{name} {version} stands in it, and osv-scanner says nothing about it"
+    for what, one in dict(said).items():
+        if what not in stands:
+            yield f"osv-scanner names {one.name} {one.version} of {what[0]}, and it does not stand in it"
+        if named[what] > 1:
+            yield f"osv-scanner names {one.name} {one.version} {named[what]} times"
 
 
 def look_at(locks, allowed, address, checksum):
@@ -224,10 +248,10 @@ def look_at(locks, allowed, address, checksum):
         return known, [*problems, "osv-scanner has not ended after 300 seconds"]
     except (RuntimeError, OSError) as why:  # so nothing of the answer counts
         return known, [*problems, str(why)]
-    for copy, (path, pairs) in zip(copies, read.items(), strict=True):
-        libraries = [placed(one, pairs) for one in found[copy]]
-        wrong = [f"{path}: {why}" for why in misfits(pairs, numbers[copy], libraries)]
+    for copy, (path, (number, stands)) in zip(copies, read.items(), strict=True):
+        wrong = [f"{path}: {why}" for why in misfits(number, stands, numbers[copy], found[copy])]
         problems += wrong
         if not wrong:
-            known[path] = libraries
+            said = dict(found[copy])
+            known[path] = [placed(library, said[what]) for what, libraries in stands.items() for library in libraries]
     return known, problems

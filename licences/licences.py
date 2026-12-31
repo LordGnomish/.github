@@ -3,9 +3,9 @@
 
 lock_files.py reads the lock files that git has in HEAD, and asks osv-scanner about them. Nobody knows the licence of a
 library that comes from somewhere else than crates.io, npm or PyPI, because osv-scanner speaks about its namesake there.
-There are other files with libraries at which nobody looks yet, so each of them is red.
-
-The exceptions stand in .github/licences.toml:
+There are other files with libraries at which nobody looks yet, so each of them is red. So is a manifest that names
+libraries when no lock file says which ones come. Whether a lock file fits its manifest is not looked at here: cargo
+--locked and npm ci do that. The exceptions stand in .github/licences.toml:
 
     [[library]]
     lock = "crates/Cargo.lock"
@@ -40,11 +40,13 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # nothing may lie beside the files that checks.toml names
 sys.path.append(str(Path(__file__).resolve().parent))  # python3 -I leaves this folder out
 import lock_files
+import manifests
 
 LIST = ".github/licences.toml"
 THINGS = {"library": ["lock", "name", "version", "licence"], "file": ["path", "sha256"]}  # what an entry is for
+SPDX = r"(?!AND|OR|WITH|NONE|NOASSERTION|LicenseRef-)[a-zA-Z0-9.-]+"  # one name in an expression, and no name begins like these
 # MPL-2.0 is on the list because it asks only that changed files of the library itself
-# stay open, and we change none.
+# stay open, and we change none. A licence WITH an exception counts only when exactly this pair stands here.
 LICENCES = [
     "Apache-2.0",
     "MIT",
@@ -100,16 +102,54 @@ def read_list(commit):
     return entries, None
 
 
-def is_strange(licence):
-    """Does none of the licences on the list stand in this one as a whole word? Then it is not good, whatever osv-scanner says."""
-    return not set(re.split(r"[\s()]+", licence)) & set(LICENCES)
+def is_good(licence):
+    """Is this an SPDX expression with which the list is content? AND needs every side, and OR needs one. Anything else is not good."""
+    words = re.findall(r"[()]|[^ ()]+", licence)
+    try:
+        return read(words, ["OR", "AND"]) and not words
+    except (ValueError, IndexError, RecursionError):
+        return False
 
 
-def needs(others, known):
+def read(words, signs):
+    """Takes one expression out of these words. AND binds closer than OR, so it is read inside of it."""
+    if not signs:
+        return read_one(words)
+    sides = [read(words, signs[1:])]
+    while words[:1] == signs[:1]:
+        words.pop(0)
+        sides.append(read(words, signs[1:]))
+    return any(sides) if signs[0] == "OR" else all(sides)
+
+
+def read_one(words):
+    """One licence, perhaps WITH an exception, or an expression in brackets."""
+    word = words.pop(0)
+    if word == "(":
+        good = read(words, ["OR", "AND"])
+        if words.pop(0) != ")":
+            raise ValueError("a bracket stays open")
+        return good
+    if words[:1] == ["WITH"]:
+        word = " ".join([word, *words[:2]])
+        del words[:2]
+    if not re.fullmatch(rf"{SPDX}\+?( WITH {SPDX})?", word):
+        raise ValueError(f"no licence: {word}")
+    return word in LICENCES
+
+
+def unread(paths, others, locks):
+    """The files that need an entry, each with its content and the reason: nobody reads them yet, or no lock file is there for them."""
+    files = {path: (content(path), "nobody looks at the licences in such a file yet") for path in others}
+    named = {path: content(path) for path in paths if manifests.rule(path)}
+    return files | {path: (named[path], why) for path, why in manifests.without_lock(named, [*locks, *others])}
+
+
+def needs(files, known):
     """Everything that is red without an exception: what the entry has to be for, and the sentence."""
-    for path, inside in others.items():
+    for path, (inside, why) in files.items():
         checksum = hashlib.sha256(inside).hexdigest()
-        yield ("file", path, checksum), f"{path}: nobody looks at the licences in such a file yet. Its SHA-256 is {checksum}"
+        yield ("file", path, checksum), f"{path}: {why}. Its SHA-256 is {checksum}"
     for lock, libraries in known.items():
         for one in libraries:
             what, name = ("library", lock, one.name, one.version), f"{one.name} {one.version}"
@@ -118,8 +158,10 @@ def needs(others, known):
                 yield (*what, f"UNKNOWN, from {one.where}"), sentence  # another place is another library
             elif not one.licences or "UNKNOWN" in one.licences + one.violations:
                 yield (*what, "UNKNOWN"), f"{lock}: nobody knows the licence of {name}"
-            for licence in [*one.violations, *filter(is_strange, one.licences)]:
-                if licence != "UNKNOWN":
+            for licence in [*one.violations, *one.licences]:
+                # osv-scanner takes no pair with WITH on its list, so for those only ours counts
+                believed = " WITH " in licence or licence not in one.violations
+                if licence != "UNKNOWN" and not (believed and is_good(licence)):
                     yield (*what, licence), f"{lock}: {name} has the licence {licence}, and that is not on the list"
 
 
@@ -145,9 +187,13 @@ def waiting(entries):
             yield False, f"{name} waits until {until}"
 
 
-def summary(lock, libraries):
-    count = Counter(licence for one in libraries for licence in set(one.licences) or {"UNKNOWN"})
-    return ", ".join([f"{lock}: {len(libraries)} libraries", *(f"{licence} {number}" for licence, number in sorted(count.items()))])
+def summary(known, checksum):
+    """One line for each lock file, and one for the program that has looked at them."""
+    for lock, libraries in known.items():
+        count = Counter(licence for one in libraries for licence in set(one.licences) or {"UNKNOWN"})
+        yield ", ".join([f"{lock}: {len(libraries)} libraries", *(f"{licence} {number}" for licence, number in sorted(count.items()))])
+    if known:
+        yield f"osv-scanner {lock_files.VERSION}, SHA-256 {checksum}"
 
 
 def show(line):
@@ -162,23 +208,21 @@ def main():
     parser.add_argument("--sha256", default=lock_files.CHECKSUM, help="only for the tests")
     given = parser.parse_args()
     paths = git("ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD").split("\0")
-    locks, others = ({path: content(path) for path in some} for some in lock_files.sort_files(paths))
-    known, red = lock_files.look_at(locks, LICENCES, given.scanner, given.sha256)
-    lines = [] if locks or others else ["no lock file, so no library"]
+    locks, others = lock_files.sort_files(paths)
+    known, red = lock_files.look_at({path: content(path) for path in locks}, LICENCES, given.scanner, given.sha256)
+    files = unread(paths, others, [path for path in locks if known.get(path) != []])  # a lock file without a library fixes nothing
+    lines = [] if locks or files else ["no lock file, and no manifest that names a library"]
     entries, why = read_list("HEAD")
     if why is not None:
         red.append(f"{LIST} is not right: {why}")
     # GitHub shows a pull request as if it were merged, so there the base is the first parent. The base of main is main itself.
     base, _ = read_list("HEAD^1" if os.environ.get("GITHUB_REF", "").startswith("refs/pull/") else "HEAD")
-    needed = dict(needs(others, known))
+    needed = dict(needs(files, known))
     red += judge(needed, entries, base)
     nobody_knows = {("library", lock) for lock in locks if lock not in known}
     for is_red, sentence in waiting({what: one for what, one in entries.items() if what not in needed and what[:2] not in nobody_knows}):
         (red if is_red else lines).append(sentence)
-    lines += [summary(lock, libraries) for lock, libraries in known.items()]
-    if known:
-        lines.append(f"osv-scanner {lock_files.VERSION}, SHA-256 {given.sha256}")
-    for line in [*(f"RED: {one}" for one in red), *lines]:
+    for line in [*(f"RED: {one}" for one in red), *lines, *summary(known, given.sha256)]:
         show(line)
     return bool(red)
 

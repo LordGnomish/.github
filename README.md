@@ -12,7 +12,7 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **One file calls them all:** `gates/caller.yml` is what a repository has as `.github/workflows/gates.yml`, with the commit and the machine filled in and nothing else changed. The job `gates` in it is red when that file is different, when the rules of `main` do not ask for one of the checks, and when a protected file changes in one step. The first lines of `gates/gates.py` say how all of this works.
 
-**One check is about licences:** `licences/` is red when a library has a licence that is not on its list, when nobody knows its licence, and when osv-scanner does not name exactly what stands in the lock file. An exception stands in `.github/licences.toml`, for one library in one version, and it comes in before the library does.
+**One check is about licences:** `licences/` is red when a library has a licence that is not on its list, when nobody knows its licence, when osv-scanner does not name exactly what stands in the lock file, and when a manifest names a library that no lock file fixes. An exception stands in `.github/licences.toml`, for one library in one version or for one file as it is, and it comes in before the library or the file does.
 
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.
