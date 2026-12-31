@@ -14,7 +14,7 @@ COMMIT, OTHER = "0123456789" * 4, "9876543210" * 4
 EXAMPLE = "/repos/LordGnomish/example"
 RULES, COMPARE = f"{EXAMPLE}/rules/branches/main", f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
 NEWEST = "git/ref/heads/main"
-OURS, TESTS = ["size", "secrets", "workflows", "known-holes", "gates"], ".github/workflows/tests.yml"
+OURS, TESTS = ["size", "secrets", "workflows", "known-holes", "licences", "gates"], ".github/workflows/tests.yml"
 UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
 WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {runs-on: MACHINE}\n"
 WORKFLOW += "  second:\n    needs: first\n    runs-on: MACHINE\n  tests:\n    needs: [second]\n    runs-on: MACHINE\n"
@@ -590,8 +590,7 @@ class TheRun(Case):
         self.assertEqual(re.findall(r"uses: (?!LordGnomish/\.github/[a-z-]+@COMMIT\n|[\w/-]+@[0-9a-f]{40} # v).*", (HERE / "caller.yml").read_text()), [])
         self.assertEqual(found["on"], {"pull_request": {"branches": ["main"], "types": ["opened", "synchronize", "reopened", "edited"]}, "push": {"branches": ["main"]}, "schedule": [{"cron": "41 3 * * *"}]})
         self.assertEqual((found["permissions"], list(found["jobs"])), ({"contents": "read"}, OURS))
-        named = set(tomllib.loads((HERE.parent / "checks.toml").read_text())["checks"]) - {"publish-build", "rattle"}  # not for everybody
-        self.assertEqual(sorted(OURS), sorted(named))  # a new check comes in here, too
+        self.assertEqual(sorted(OURS), sorted(tomllib.loads((HERE.parent / "checks.toml").read_text())["checks"]))  # a new check comes in here, too
         for name, job in found["jobs"].items():
             self.assertEqual((job["runs-on"], job["steps"][-1]["uses"], job.keys() - {"runs-on", "env", "steps"}), ("MACHINE", f"LordGnomish/.github/{name}@COMMIT", set()))
         steps = {name: [step.get("if") or step.get("with") for step in job["steps"]] for name, job in found["jobs"].items()}
