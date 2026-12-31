@@ -109,51 +109,6 @@ tests = [
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
 
-[checks.tests-stay]
-files = ["action.yml", "read_tests.py", "test_read_tests.py", "test_tests_stay.py", "tests_stay.py"]
-tests = [
-    "test_read_tests.Languages.test_language_of", "test_read_tests.Languages.test_a_long_file", "test_read_tests.Python.test_finds_the_tests",
-    "test_read_tests.Python.test_none_of_these_is_a_test", "test_read_tests.Python.test_functions_of_pytest", "test_read_tests.Python.test_skipped_by_decorator",
-    "test_read_tests.Python.test_skipped_by_skip_test", "test_read_tests.Python.test_skipped_by_pytest", "test_read_tests.Python.test_broken_file",
-    "test_read_tests.Rust.test_finds_the_tests", "test_read_tests.Rust.test_cfg_test_is_not_a_skip", "test_read_tests.Rust.test_skipped_tests",
-    "test_read_tests.Rust.test_cfg_makes_skipped", "test_read_tests.Rust.test_not_in_comments_or_texts", "test_read_tests.JavaScript.test_the_three_texts",
-    "test_read_tests.JavaScript.test_none_of_these_is_a_test", "test_read_tests.JavaScript.test_skipped_tests", "test_read_tests.JavaScript.test_only_skips_the_others",
-    "test_read_tests.JavaScript.test_regex_and_plus", "test_read_tests.Swift.test_xctest", "test_read_tests.Swift.test_testing", "test_read_tests.Swift.test_skipped",
-    "test_read_tests.Swift.test_a_condition", "test_read_tests.Swift.test_not_in_comments_or_texts", "test_tests_stay.TheTests.test_gone",
-    "test_tests_stay.TheTests.test_nothing_is_lost", "test_tests_stay.TheTests.test_moved", "test_tests_stay.TheTests.test_skipped",
-    "test_tests_stay.TheTests.test_two_tests_with_one_name", "test_tests_stay.TheTests.test_entry_fits",
-    "test_tests_stay.TheTests.test_the_example_in_the_text_at_the_top", "test_tests_stay.TheTests.test_entry_does_not_fit", "test_tests_stay.TheTests.test_earlier_entry",
-    "test_tests_stay.TheTests.test_list_is_not_right", "test_tests_stay.TheTests.test_one_line_each", "test_tests_stay.TheTests.test_unreadable_file",
-    "test_tests_stay.TheTests.test_only_ordinary_files", "test_tests_stay.TheTests.test_git_replace_does_not_count",
-    "test_tests_stay.TheTests.test_nothing_is_left_beside_the_program", "test_tests_stay.TheTests.test_what_lies_here",
-]
-
-[checks.code-scan]
-files = ["action.yml", "code_scan.py", "played.py", "rust.py", "test_code_scan.py", "test_exceptions.py", "test_rust.py"]
-tests = [
-    "test_code_scan.TheRun.test_each_language", "test_code_scan.TheRun.test_every_ending_counts", "test_code_scan.TheRun.test_a_language_that_is_not_scanned",
-    "test_code_scan.TheRun.test_names_that_are_almost_code", "test_code_scan.TheRun.test_the_words_of_both_commands",
-    "test_code_scan.TheRun.test_only_what_is_committed", "test_code_scan.TheRun.test_a_link_is_no_code_and_nobody_follows_it",
-    "test_code_scan.TheRun.test_attributes_and_git_replace_change_nothing", "test_code_scan.TheRun.test_a_file_with_the_name_of_a_module_of_python_does_not_run",
-    "test_code_scan.TheRun.test_nobody_knows_whether_it_is_public", "test_code_scan.TheRun.test_a_codeql_that_does_not_start",
-    "test_code_scan.TheRun.test_a_command_that_fails", "test_code_scan.TheRun.test_a_command_that_takes_too_long",
-    "test_code_scan.TheRun.test_the_last_20_lines_and_no_sign_that_hides_one", "test_code_scan.TheRun.test_the_action_in_github",
-    "test_code_scan.TheAnswer.test_a_file_that_was_not_read", "test_code_scan.TheAnswer.test_a_file_that_could_not_be_analyzed",
-    "test_code_scan.TheAnswer.test_an_answer_that_is_not_whole", "test_code_scan.TheAnswer.test_findings",
-    "test_code_scan.TheAnswer.test_a_finding_with_only_what_it_has_to_have_or_with_more", "test_code_scan.TheAnswer.test_no_sign_that_begins_a_line_or_hides_one",
-    "test_exceptions.TheExceptions.test_an_exception_counts_only_when_the_base_has_it", "test_exceptions.TheExceptions.test_the_action_in_github_brings_the_base_along",
-    "test_exceptions.TheExceptions.test_the_list_that_counts_is_the_committed_one", "test_exceptions.TheExceptions.test_one_entry_is_for_one_finding",
-    "test_exceptions.TheExceptions.test_an_entry_for_something_else", "test_exceptions.TheExceptions.test_an_entry_that_nothing_needs",
-    "test_exceptions.TheExceptions.test_no_whole_answer_no_word_about_entries", "test_exceptions.TheExceptions.test_elsewhere",
-    "test_exceptions.TheExceptions.test_a_private_repository", "test_exceptions.TheExceptions.test_what_stands_first",
-    "test_exceptions.TheExceptions.test_a_list_that_is_not_right", "test_rust.WhatIsLeftOut.test_every_condition",
-    "test_rust.WhatIsLeftOut.test_where_a_condition_can_stand", "test_rust.WhatIsLeftOut.test_a_condition_that_is_too_long_or_that_ends_too_early",
-    "test_rust.WhatIsLeftOut.test_the_sentence_and_its_entry", "test_rust.WhatIsLeftOut.test_a_file_that_was_not_read_or_only_by_half",
-    "test_rust.WhatIsLeftOut.test_the_words_for_codeql", "test_rust.WhatRuns.test_a_build_script", "test_rust.WhatRuns.test_a_macro",
-    "test_rust.WhatRuns.test_what_nobody_can_read_and_settings_that_can_name_a_program", "test_rust.WhatRuns.test_the_sentence_and_its_entry",
-    "test_rust.WhatRuns.test_without_rust_nobody_starts_cargo", "test_rust.WhatRuns.test_a_private_repository",
-]
-
 [checks.gates]
 files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
 tests = [
@@ -200,42 +155,29 @@ tests = [
     "test_gates.TheRun.test_main_itself_has_a_push_and_the_run_of_every_day", "test_gates.TheRun.test_only_the_newest_main_counts", "test_gates.TheRun.test_github_names_no_newest_main",
     "test_gates.TheRun.test_what_lies_here_is_put_together_out_of_main_and_the_head", "test_gates.TheRun.test_a_pull_request_that_was_turned_to_main",
     "test_gates.TheRun.test_what_git_replace_has_put_there_does_not_count", "test_gates.TheAnswers.test_main_has_to_ask_for_its_newest_commit",
-    "test_gates.TheChain.test_one_level", "test_gates.TheChain.test_two_levels",
-    "test_gates.TheChain.test_everything_is_asked_for", "test_gates.TheChain.test_a_matrix_with_names_that_are_missing",
-    "test_gates.TheChain.test_another_name_than_its_key", "test_gates.TheChain.test_names_that_nobody_can_know",
-    "test_gates.TheChain.test_once_for_each_pair", "test_gates.TheChain.test_a_chain_that_nobody_asks_for",
 ]
 
-[checks.publish-build]
-files = ["action.yml", "played.py", "publish.py", "test_inputs.py", "test_last_look.py", "test_others.py", "test_publish.py"]
+[checks.planted]
+files = ["action.yml", "planted.py", "room.sh", "runner.py", "test_planted.py", "test_planted_copies.py"]
 tests = [
-    "test_inputs.Inputs.test_good_input_goes_on", "test_inputs.Inputs.test_a_name_that_is_not_right", "test_inputs.Inputs.test_a_folder_that_is_not_right",
-    "test_inputs.Inputs.test_how_many_files", "test_inputs.Inputs.test_a_list_of_packages_that_is_none",
-    "test_publish.PublishTests.test_right_run", "test_publish.PublishTests.test_stops_before_and_after_each_call", "test_publish.PublishTests.test_tag_at_other_commit",
-    "test_publish.PublishTests.test_another_release_public_already", "test_publish.PublishTests.test_public_release_at_another_commit",
-    "test_publish.PublishTests.test_tag_at_right_commit_without_release", "test_publish.PublishTests.test_draft_wrong_before_public",
-    "test_publish.PublishTests.test_draft_deleted_after_last_upload", "test_publish.PublishTests.test_final_look_wrong_digest",
-    "test_publish.PublishTests.test_lost_answer", "test_publish.PublishTests.test_input_too_big",
-    "test_publish.PublishTests.test_two_old_drafts_stay", "test_publish.PublishTests.test_somebody_else_makes_tag", "test_publish.PublishTests.test_no_signature",
-    "test_publish.PublishTests.test_other_predicate_kind_only", "test_publish.PublishTests.test_predicate_differs_in_one_value",
-    "test_publish.PublishTests.test_predicate_key_order_is_right", "test_publish.PublishTests.test_asset_comes_back_with_other_bytes",
-    "test_publish.PublishTests.test_asset_missing_at_last_look", "test_publish.PublishTests.test_longer_tag_is_not_ours",
-    "test_publish.PublishTests.test_public_release_on_second_page", "test_publish.PublishTests.test_signature_calls_have_all_words",
-    "test_publish.PublishTests.test_signature_exit1_with_good_list", "test_publish.PublishTests.test_signature_empty_list",
-    "test_publish.PublishTests.test_final_look_wrong", "test_publish.PublishTests.test_patch_body_is_exact",
-    "test_publish.PublishTests.test_upload_answer_wrong_name_or_size", "test_publish.PublishTests.test_id_not_a_number",
-    "test_publish.PublishTests.test_no_input_calls_have_empty_stdin",
-    "test_others.Others.test_signed_subject_wrong", "test_others.Others.test_bom_subject_wrong",
-    "test_others.Others.test_right_entry_comes_second", "test_others.Others.test_two_halves_are_not_one_whole",
-    "test_others.Others.test_public_already_and_not_signed", "test_others.Others.test_swap_goes_back_to_draft",
-    "test_others.Others.test_swap_and_way_back_fails", "test_others.Others.test_each_word_of_the_answer_counts",
-    "test_others.Others.test_draft_words_changed_before_patch", "test_others.Others.test_answer_after_change_lost",
-    "test_others.Others.test_other_run_was_quicker", "test_others.Others.test_uploads_send_bytes",
-    "test_last_look.LastLook.test_each_word_of_the_last_answer_counts", "test_last_look.LastLook.test_release_public_before_the_run",
-    "test_last_look.LastLook.test_release_public_before_the_run_other_file_id_is_fine",
-    "test_last_look.LastLook.test_release_public_before_the_run_without_a_number",
-    "test_last_look.LastLook.test_tag_at_the_beginning", "test_last_look.LastLook.test_tag_ref_at_the_beginning_does_not_count",
-    "test_last_look.LastLook.test_tag_at_its_making", "test_last_look.LastLook.test_tag_at_the_end",
-    "test_last_look.LastLook.test_way_back_is_believed_only_when_it_was_seen", "test_last_look.LastLook.test_bad_input_asks_nothing",
-    "test_last_look.LastLook.test_size_between_look_and_read", "test_last_look.LastLook.test_a_file_is_opened_once",
+    "test_planted.TheAnswer.test_a_name_with_a_line_break", "test_planted.TheAnswer.test_another_end_that_the_entry_names",
+    "test_planted.TheAnswer.test_cannot_be_planted", "test_planted.TheAnswer.test_how_a_test_can_end",
+    "test_planted.TheAnswer.test_noticed_and_not_noticed", "test_planted.TheAnswer.test_too_long",
+    "test_planted.TheAnswer.test_without_a_mistake_it_has_to_pass", "test_planted.TheLists.test_a_list_that_is_a_link_or_another_repository",
+    "test_planted.TheLists.test_a_list_that_is_not_right", "test_planted.TheLists.test_a_list_that_nobody_protects",
+    "test_planted.TheLists.test_an_entry_that_is_not_right", "test_planted.TheLists.test_no_list",
+    "test_planted.TheLists.test_root_on_another_machine", "test_planted.TheLists.test_two_lists",
+    "test_planted_copies.Elsewhere.test_nobody_waits_for_a_process_that_leaves", "test_planted_copies.Elsewhere.test_one_after_the_other",
+    "test_planted_copies.TheCopy.test_it_has_everything_and_only_one_place_changes",
+    "test_planted_copies.TheCopy.test_links_that_lead_out_or_to_a_test", "test_planted_copies.TheCopy.test_only_head_counts",
+    "test_planted_copies.TheCopy.test_the_environment", "test_planted_copies.TheCopy.test_the_folder",
+    "test_planted_copies.TheCopy.test_the_repository_stays", "test_planted_copies.TheCopy.test_what_a_test_leaves",
+    "test_planted_copies.TheRooms.test_a_process_that_leaves_its_group", "test_planted_copies.TheRooms.test_a_room_that_cannot_be_built",
+    "test_planted_copies.TheRooms.test_four_at_a_time_that_never_meet",
+    "test_planted_copies.TheRooms.test_it_has_everything_and_only_one_place_changes",
+    "test_planted_copies.TheRooms.test_links_that_lead_out_or_to_a_test", "test_planted_copies.TheRooms.test_only_head_counts",
+    "test_planted_copies.TheRooms.test_rights", "test_planted_copies.TheRooms.test_root_comes_last_and_alone",
+    "test_planted_copies.TheRooms.test_the_environment", "test_planted_copies.TheRooms.test_the_folder",
+    "test_planted_copies.TheRooms.test_the_repository_stays", "test_planted_copies.TheRooms.test_the_walls",
+    "test_planted_copies.TheRooms.test_what_a_test_leaves", "test_planted_copies.TheRooms.test_what_it_writes_does_not_get_out",
 ]
