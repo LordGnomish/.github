@@ -99,6 +99,15 @@ tests = [
 [checks.known-holes]
 files = ["action.yml", "known_holes.py", "programs.py", "test_known_holes.py"]
 tests = [
+    "test_known_holes.Programs.test_every_file", "test_known_holes.Programs.test_not_looked_at",
+    "test_known_holes.Programs.test_two_kinds_in_one_file", "test_known_holes.Programs.test_every_program_of_the_table",
+    "test_known_holes.Programs.test_where_a_tag_ends", "test_known_holes.Programs.test_the_order",
+    "test_known_holes.Programs.test_a_made_lock_file_is_not_one", "test_known_holes.Programs.test_a_hole_entry_for_a_download",
+    "test_known_holes.Programs.test_a_program_not_in_the_table", "test_known_holes.Programs.test_an_entry_and_its_base",
+    "test_known_holes.Programs.test_an_entry_that_nothing_needs", "test_known_holes.Programs.test_an_entry_that_is_not_right",
+    "test_known_holes.Programs.test_a_version_left_open", "test_known_holes.Programs.test_a_name_left_open",
+    "test_known_holes.Programs.test_a_version_osv_scanner_does_not_take", "test_known_holes.Programs.test_a_base_that_nobody_can_look_at",
+    "test_known_holes.Programs.test_a_file_that_git_cannot_read", "test_known_holes.Programs.test_what_it_says",
     "test_known_holes.Holes.test_a_known_hole", "test_known_holes.Holes.test_a_hole_that_comes_with_its_entry", "test_known_holes.Holes.test_an_entry_without_a_hole_in_the_base",
     "test_known_holes.Holes.test_an_entry_for_another_version_or_library", "test_known_holes.Holes.test_an_entry_for_another_lock_file",
     "test_known_holes.Holes.test_an_entry_that_lacks_something_or_is_over", "test_known_holes.Holes.test_an_entry_for_a_hole_that_is_gone",
