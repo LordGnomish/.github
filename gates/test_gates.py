@@ -443,7 +443,7 @@ class TheRun(Case):
     def test_caller_yml_calls_every_check_and_filters_nothing(self):
         found = json.loads(subprocess.run([gates.yq(), "-o=json"], input=(HERE / "caller.yml").read_bytes(), capture_output=True, check=True).stdout)
         self.assertEqual(re.findall(r"uses: (?!LordGnomish/\.github/[a-z-]+@COMMIT\n|[\w/-]+@[0-9a-f]{40} # v).*", (HERE / "caller.yml").read_text()), [])
-        self.assertEqual(found["on"], {"pull_request": {"types": ["opened", "synchronize", "reopened", "edited"]}, "push": {"branches": ["main"]}, "schedule": [{"cron": "41 3 * * *"}]})
+        self.assertEqual(found["on"], {"pull_request": {"branches": ["main"], "types": ["opened", "synchronize", "reopened", "edited"]}, "push": {"branches": ["main"]}, "schedule": [{"cron": "41 3 * * *"}]})
         self.assertEqual((found["permissions"], list(found["jobs"])), ({"contents": "read"}, OURS))
         self.assertEqual(sorted(OURS), sorted(tomllib.loads((HERE.parent / "checks.toml").read_text())["checks"]))  # a new check comes in here, too
         for name, job in found["jobs"].items():

@@ -37,8 +37,9 @@
    checks.toml in the shared repository. Two entries with the same path and sha256 are red. A list missing from the base
    protects nothing, so the first pull request can bring it.
 
-A pull request into another branch is red, because its result would still count when somebody turns it to main. Then
-GitHub starts the workflow again, because caller.yml has the type edited.
+caller.yml is only for pull requests into main. A part that goes into another branch first has no result of these jobs
+there, so none can count too early. When somebody turns it to main, GitHub starts the workflow, because caller.yml has the
+type edited. Where it runs for another branch all the same, it is red.
 """
 
 import collections, datetime, functools, hashlib, http.client, itertools, json, os, re, subprocess, sys, tempfile, tomllib, urllib.request

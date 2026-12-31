@@ -4,6 +4,7 @@ name: Gates
 
 on:
   pull_request:
+    branches: [main] # A part that goes into another branch first gets these checks when it is turned to main.
     types: [opened, synchronize, reopened, edited] # edited, because the base of a pull request can change
   push:
     branches:
