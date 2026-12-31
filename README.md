@@ -12,5 +12,7 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **One file calls them all:** `gates/caller.yml` is what a repository has as `.github/workflows/gates.yml`, with the commit and the machine filled in and nothing else changed. The job `gates` in it is red when that file is different, when the rules of `main` do not ask for one of the checks, and when a protected file changes in one step. The first lines of `gates/gates.py` say how all of this works.
 
+**Planted mistakes:** `planted/` plants each mistake that a repository lists in its `.github/planted.json` in a copy of its own, and is red when the test that is named for it does not notice it. A repository without a list is green, but a change is red when it takes the list away, or a mistake whose file is still there.
+
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.

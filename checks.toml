@@ -156,3 +156,17 @@ tests = [
     "test_gates.TheRun.test_what_lies_here_is_put_together_out_of_main_and_the_head", "test_gates.TheRun.test_a_pull_request_that_was_turned_to_main",
     "test_gates.TheRun.test_what_git_replace_has_put_there_does_not_count", "test_gates.TheAnswers.test_main_has_to_ask_for_its_newest_commit",
 ]
+
+[checks.planted]
+files = ["action.yml", "planted.py", "test_planted.py"]
+tests = [
+    "test_planted.TheAnswer.test_noticed_and_not_noticed", "test_planted.TheAnswer.test_cannot_be_planted", "test_planted.TheAnswer.test_red_without_a_mistake",
+    "test_planted.TheAnswer.test_each_entry_runs_once_without_its_mistake", "test_planted.TheAnswer.test_too_long", "test_planted.TheAnswer.test_refused",
+    "test_planted.TheAnswer.test_root_on_another_machine", "test_planted.NoList.test_a_first_commit", "test_planted.NoList.test_neither_here_nor_before",
+    "test_planted.NoList.test_here_before_and_gone", "test_planted.NoList.test_a_history_that_was_cut_off",
+    "test_planted.NotAnyMore.test_an_entry_is_taken_away", "test_planted.NotAnyMore.test_two_are_taken_away", "test_planted.NotAnyMore.test_another_name",
+    "test_planted.NotAnyMore.test_another_mistake_under_the_same_name", "test_planted.NotAnyMore.test_its_file_is_gone_too",
+    "test_planted.NotAnyMore.test_no_list_before_or_a_broken_one", "test_planted.NotAnyMore.test_the_list_of_today_is_wrong",
+    "test_planted.NotAnyMore.test_an_entry_with_root_before", "test_planted.OddEntries.test_a_name_with_a_line_break",
+    "test_planted.OddEntries.test_a_test_that_cannot_start", "test_planted.OddEntries.test_too_long_without_a_mistake",
+]
