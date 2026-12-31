@@ -25,7 +25,6 @@ jobs:
       matrix:
         a: [1, 2, true, "1"]
         exclude:
-          - {a: 2, b: x}
           - {a: true}
           - {a: "1"}
     steps: [{run: "true"}]
