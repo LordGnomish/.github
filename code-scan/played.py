@@ -1,5 +1,4 @@
 """A codeql that is played: it reads every file, finds nothing by itself, and writes down its words. And a small repository for it."""
-import datetime
 import hashlib
 import io
 import json
@@ -14,7 +13,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECK = HERE / "code_scan.py"
-LIST = ".github/code-scan.toml"
 # Nothing of this computer comes in: no setting of git, and no pull request that these tests run for.
 ENVIRONMENT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
@@ -49,21 +47,18 @@ if f"{step} {language}" in plan.get("hangs", []):
     time.sleep(60)
 
 
-def note(name, path=None, level="none"):
+def note(name, path=None, said="", level="none"):
     where = {"locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(path)}}}]} if path else {}
-    return where | {"descriptor": {"id": name}, "level": level, "message": {"text": ""}}
-
-
-def is_read(path):
-    endings = {"rust": ".rs", "python": ".py", "actions": ".yml .yaml", "javascript": ".js .mjs .cjs .jsx .ts .mts .cts .tsx"}
-    return path.endswith(tuple(endings[language].split())) and path not in plan.get("unread", [])
+    return where | {"descriptor": {"id": name}, "level": level, "message": {"text": said}}
 
 
 if step == "analyze":
-    notes = [note(f"{language}/diagnostics/successfully-extracted-files", path) for path in files if is_read(path)]
+    endings = {"rust": ".rs", "python": ".py", "actions": ".yml .yaml", "javascript": ".js .mjs .cjs .jsx .ts .mts .cts .tsx"}
+    read = [path for path in files if path.endswith(tuple(endings[language].split())) and path not in plan.get("unread", [])]
+    notes = [note(f"{language}/diagnostics/successfully-extracted-files", path) for path in read]
     notes += [note(f"{language}/baseline/expected-extracted-files", path) for path in files]
     notes += [note("cli/platform"), note(f"{language}/extractor/summary", level="note")]
-    notes += [note(name, path, "warning") for name, path in plan.get("notes", [])]
+    notes += [note(*one, level="warning") for one in plan.get("notes", [])]
     invocation = {"toolExecutionNotifications": notes, "executionSuccessful": True}
     run = {"tool": {"driver": {"name": "CodeQL"}}, "invocations": [invocation], "results": plan.get("findings", {}).get(language, [])}
     answer = {"version": "2.1.0", "runs": [run]}
@@ -86,18 +81,6 @@ def finding(path="a.py", line=3, rule="py/bad-thing", message="This is bad.", pl
     where = {"artifactLocation": {"uri": path.replace(" ", "%20")}, "region": {"startLine": line, "startColumn": 1}}
     return {"ruleId": rule, "message": {"text": message}, "locations": [{"physicalLocation": where}],
             "partialFingerprints": {"primaryLocationLineHash": place}}
-
-
-def days(number):
-    """The date this many days from today."""
-    return str(datetime.date.today() + datetime.timedelta(days=number))
-
-
-def entry(kind, *words, wait=10, reason="It has to be."):
-    """One entry for the list: for a finding its rule, path and place, and otherwise the language or the path."""
-    names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}.get(kind, ("path",))
-    texts = [f'{name} = "{word}"\n' for name, word in zip((*names, "reason"), (*words, reason), strict=True)]
-    return f"[[{kind}]]\n{''.join(texts)}waits_until = {days(wait)}\n"
 
 
 class Played(unittest.TestCase):
@@ -136,10 +119,8 @@ class Played(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "a change")
 
     def start(self, plan=None, *, event='{"repository": {"private": false}}', ref="refs/heads/main", sha256=None, check=CHECK, repo="repo"):
-        """Starts the check in this folder, and gives back all lines that it has said, with 0 for each number of seconds.
-
-        With event=None there is no event. Every time it has to end with a 1 when a line is red, and with a 0 when none is.
-        """
+        """Starts the check in this folder. It gives back all lines that it has said, with 0 for each number of seconds, and it has to end
+        with a 1 when one of them is red, and otherwise with a 0. With event=None there is no event."""
         (self.outside / "asked").unlink(missing_ok=True)
         (self.outside / "plan.json").write_text(json.dumps(plan or {}))
         environment = ENVIRONMENT | {"GITHUB_REF": ref, "TMPDIR": str(self.outside / "tmp")}
