@@ -87,6 +87,20 @@ tests = [
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
 
+[checks.licences]
+files = ["action.yml", "licences.py", "test_licences.py"]
+tests = [
+    "test_licences.Licences.test_no_lock_file_is_green", "test_licences.Licences.test_a_licence_that_is_not_on_the_list",
+    "test_licences.Licences.test_nobody_knows_the_licence", "test_licences.Licences.test_a_lock_file_that_was_not_looked_at",
+    "test_licences.Licences.test_swift_is_red_unless_an_entry_names_it", "test_licences.Licences.test_an_entry_that_excuses",
+    "test_licences.Licences.test_a_list_that_anybody_could_change", "test_licences.Licences.test_a_list_with_another_form",
+    "test_licences.Licences.test_an_entry_without_any_lock_file", "test_licences.Licences.test_an_entry_for_another_library",
+    "test_licences.Licences.test_an_entry_that_nothing_needs", "test_licences.Licences.test_a_wrong_checksum_never_starts",
+    "test_licences.Licences.test_an_answer_that_is_no_json", "test_licences.Licences.test_an_end_that_is_neither_0_nor_1",
+    "test_licences.Licences.test_the_words_and_the_copies", "test_licences.Licences.test_a_lock_file_with_nothing_else",
+    "test_licences.Licences.test_which_files_are_lock_files",
+]
+
 [checks.gates]
 files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
 tests = [
