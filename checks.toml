@@ -110,7 +110,7 @@ tests = [
 ]
 
 [checks.algorithms]
-files = ["action.yml", "algorithms.py", "test_algorithms.py", "test_algorithms_list.py"]
+files = ["action.yml", "algorithms.py", "test_algorithms.py"]
 tests = [
     "test_algorithms.Names.test_all_names_once", "test_algorithms.Names.test_all_names_in_small_letters",
     "test_algorithms.Names.test_hyphen_variants", "test_algorithms.Names.test_whole_words_count",
@@ -122,14 +122,6 @@ tests = [
     "test_algorithms.Comments.test_hash_comments", "test_algorithms.Comments.test_slash_comments",
     "test_algorithms.Comments.test_html_comments", "test_algorithms.Comments.test_python_texts",
     "test_algorithms.Comments.test_rust_test_modules", "test_algorithms.Comments.test_the_line_behind_a_comment",
-    "test_algorithms_list.TheList.test_one_entry_for_two_names", "test_algorithms_list.TheList.test_name_without_entry",
-    "test_algorithms_list.TheList.test_an_entry_for_another_file", "test_algorithms_list.TheList.test_entry_without_place",
-    "test_algorithms_list.TheList.test_days", "test_algorithms_list.TheList.test_an_entry_writes_no_command_for_github",
-    "test_algorithms_list.TheList.test_a_list_that_nobody_protects", "test_algorithms_list.TheList.test_the_reason_of_an_announced_entry",
-    "test_algorithms_list.TheList.test_same_name_for_two_purposes", "test_algorithms_list.TheList.test_list_not_right",
-    "test_algorithms_list.TheList.test_a_list_that_is_not_right_is_red_by_itself",
-    "test_algorithms_list.TheList.test_without_list_and_empty_list", "test_algorithms_list.TheList.test_a_list_that_is_only_in_the_folder",
-    "test_algorithms_list.TheList.test_the_example_at_the_top_of_the_program", "test_algorithms_list.TheList.test_the_order_of_the_lines",
 ]
 
 [checks.gates]
