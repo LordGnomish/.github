@@ -1,6 +1,7 @@
 name: Known holes
-description: Red if a library has a known hole that .github/known-holes.toml does not excuse. For pull_request, and every day with schedule. See known_holes.py
+description: Red if a library or a downloaded program has a known hole that .github/known-holes.toml does not excuse. See known_holes.py
 
+# For pull_request, and every day with schedule.
 runs:
   using: composite
   steps:
