@@ -126,5 +126,7 @@ tests = [
     "test_gates.TheSharedRepository.test_an_entry_for_checks_toml_need_not_be_in_files", "test_gates.TwoSteps.test_a_first_pull_request_can_bring_the_list",
     "test_gates.TwoSteps.test_a_path_twice_in_files_is_red", "test_gates.TwoSteps.test_an_entry_for_a_path_that_is_not_in_files",
     "test_gates.TwoSteps.test_the_list_has_to_be_there", "test_gates.TwoSteps.test_the_list_itself_has_to_be_an_ordinary_file",
-    "test_gates.TwoSteps.test_the_same_entry_twice_is_red",
+    "test_gates.TwoSteps.test_the_same_entry_twice_is_red", "test_gates.TwoSteps.test_an_empty_list_protects_nothing",
+    "test_gates.TheJobs.test_a_step_if_that_cannot_keep_it_away", "test_gates.TheJobs.test_a_step_if_that_can_keep_it_away",
+    "test_gates.TheJobs.test_a_step_if_in_a_job_that_nobody_asks_for",
 ]
