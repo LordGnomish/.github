@@ -134,7 +134,8 @@ with tempfile.TemporaryDirectory() as folder:
         copy = HERE.parent / "copy"
     os.chdir(copy)
     code_scan.copy_head(place / "source")
-    queries = [pack(place) / f"{one}.ql" for one in QUERIES]
+    ours = pack(place)
+    queries = [ours / f"{one}.ql" for one in QUERIES]
     settings = {"first": "-rust_analyzer", "second": "-rust_analyzer,-test,debug_assertions"}
     if name == "looks-together":
         begin = time.monotonic()
