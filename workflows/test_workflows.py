@@ -173,41 +173,37 @@ class TheCheck(unittest.TestCase):
         self.red("same name", {YML: named, ".github/workflows/other.yml": GOOD.replace("name: Tests\non:", "name: Other\non:")})
 
     def test_which_names_can_be_the_same(self):
-        arch, numbers = {"arch": ["arm64", "amd64"]}, [str(number) for number in range(40)]
-        build, both = "Build (${{ matrix.arch }})", "${{ matrix.a }} ${{matrix.b}}"
+        arch, numbers = {"arch": ["arm64", "amd64"]}, [str(number) for number in range(16)]
+        build, both, part = "Build (${{ matrix.arch }})", "${{ matrix.a }} ${{matrix.b}}", "part ${{ inputs.a }}"
         calls = {"uses": "$/.github/workflows/called.yml"}
         for name, matrix, more, second, right in (
                 (build, arch, {}, "Build (amd64)", True), (build, arch, {}, "Build (riscv)", False), (build, arch, {}, "Build (amd64", False),
-                (build, {"include": [{"arch": "arm64"}, {"arch": "amd64"}]}, {}, "Build (amd64)", True),
-                (build, {"include": [{"arch": "arm64"}, {"arch": "amd64"}]}, {}, "Build (x)", False),
-                *((build, {"arch": ["arm64"], "include": [{"arch": "amd64"}, {"more": 1}]}, {}, f"Build ({name})", right) for name, right in (("arm64", True), ("amd64", True), ("x", False))),
-                (build, {"include": [{"arch": "arm64"}, {"more": 1}]}, {}, "Build (x)", True),  # from here on nobody knows the values, so any text is possible
-                (build, {"arch": ["arm64"], "include": "${{ inputs.more }}"}, {}, "Build (x)", True),
-                (build, {"arch": "${{ inputs.list }}"}, {}, "Build (x)", True), (build, "${{ inputs.all }}", {}, "Build (x)", True), (build, None, {}, "Build (x)", True),
+                (build, {"include": [{"arch": "arm64"}, {"more": 1}]}, {}, "Build ()", True), (build, {"include": [{"arch": "arm64"}, {"more": 1}]}, {}, "Build (x)", False),
+                (build, {"arch": ["${{ inputs.one }}"]}, {}, "Build (x)", True), (build, {"arch": ["${{ inputs.one }}"]}, {}, "Build x", False),
+                (build, {"arch": "${{ inputs.list }}"}, {}, "Build (x)", None), (build, "${{ inputs.all }}", {}, "Build (x)", None), (build, None, {}, "Build ()", True),
                 (both, {"a": ["x"], "b": [1.5, 2, True]}, {}, "x 1.5", True), (both, {"a": ["x"], "b": [1.5, 2, True]}, {}, "x true", True),
                 (both, {"a": ["x"], "b": [1.5, 2, True]}, {}, "x True", False), (both, {"a": ["x", "y"], "b": ["1", "2"]}, {}, "y 1", True),
-                (both, {"a": numbers[:25], "b": numbers}, {}, "0 x", False), (both, {"a": numbers[:26], "b": numbers}, {}, "0 x", True),  # 1000 and 1040
-                (both, {"a": numbers[:26], "b": numbers}, {}, "0x", False),
-                ("part ${{ inputs.part }}", None, {}, "part one", True), ("part ${{ inputs.part }}", None, {}, "part ", True), ("part ${{ inputs.part }}", None, {}, "whole", False),
+                (both, {"a": numbers, "b": numbers}, {}, "15 15", True), (both, {"a": numbers, "b": [*numbers, "16"]}, {}, "15 15", None),  # 256 and 272
+                (part, None, {}, "part one", True), (part, None, {}, "part ", True), (part, None, {}, "whole", False),
                 ("${{ inputs.any || '}}' }}", None, {}, "Tests", True), ("${{ 'it''s' }}x", None, {}, "Tests", False),
                 ("${{ inputs.any }}", None, {}, "Tests", True), ("${{ inputs.any }}", None, {}, "", True),
-                ("part ${{ inputs.a }}", None, {}, "${{ inputs.b }} end", True), ("part ${{ inputs.a }}!", None, {}, "${{ inputs.b }}?", False),
+                (part, None, {}, "${{ inputs.b }} end", True), (part + "!", None, {}, "${{ inputs.b }}?", False),
                 ("reference", {"version": ["3.10"]}, {}, "reference (3.10)", True), ("reference", {"version": ["3.10"]}, {}, "reference", False),
-                ("reference", "${{ inputs.all }}", {}, "reference (x)", True),
                 ("one", {"version": ["3.10"]}, calls, "one (3.10) / part", True), ("one", {"version": ["3.10"]}, calls, "one / part", False),
                 ("one", None, calls, "one / part", True), ("one", None, calls, "one", False), ("one", None, {}, "one", True)):
             with self.subTest(name=name, matrix=matrix, second=second):
                 job = {"name": name} | more | ({} if matrix is None else {"strategy": matrix if isinstance(matrix, str) else {"matrix": matrix}})
-                one, two = workflows.job_name("key", job)[1], workflows.job_name("key", {"name": second})[1]
-                self.assertEqual((workflows.same_name(one, two), workflows.same_name(two, one)), (right, right))
-        self.assertEqual(workflows.job_name("key", {}), ("key", (("key",),)))
+                names, (other,) = workflows.names_of("key", job), workflows.names_of("key", {"name": second})
+                can = None if names is None else [any(workflows.names_match(*pair) for pair in pairs) for pairs in ([(one, other) for one in names], [(other, one) for one in names])]
+                self.assertEqual(can, None if right is None else [right, right])
 
     def test_every_pair_of_names_that_can_be_the_same_is_one_finding(self):
         arch = GOOD.replace("    name: Tests\n", "    name: Build (${{ matrix.arch }})\n    strategy:\n      matrix:\n        arch: [arm64, amd64]\n")
         self.green({YML: arch})
-        self.assertIn("same name: Build (amd64) and Build (${{ matrix.arch }})", self.red("same name", {".github/workflows/other.yml": other("Build (amd64)")}))
+        said = self.red("same name", {".github/workflows/other.yml": other("Build (amd64)")})
+        self.assertIn("same name: Build (amd64) (.github/workflows/other.yml, job tests) and Build (${{ matrix.arch }}) (.github/workflows/tests.yml, job tests)", said)
         said = self.red("same name", {".github/workflows/third.yml": other("Build (amd64)")})
-        self.assertEqual((said.count("same name: "), said.count("same name: Build (amd64) and Build (amd64)")), (3, 1))
+        self.assertEqual((said.count("same name: "), said.count("(.github/workflows/third.yml, job tests)")), (3, 2))
         twice = GOOD + GOOD[GOOD.index("  tests:\n"):].replace("  tests:\n", "  more:\n")
         self.assertIn("workflows:.github/workflows/tests.yml:same-name:", self.red("same name", {YML: twice, ".github/workflows/other.yml": None, ".github/workflows/third.yml": None}))
         only_called = other("Tests").replace("on:\n  pull_request:\n", "on:\n  workflow_call:\n")  # its jobs have no name of their own

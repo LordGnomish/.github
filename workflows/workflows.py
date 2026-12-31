@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Looks at the workflows of a repository, and is red if one of them is not right. It only reads."""
 
-import datetime, functools, hashlib, io, itertools, json, math, os, re, subprocess, sys, tarfile, tempfile, tomllib, urllib.request
+import datetime, functools, hashlib, io, itertools, json, os, re, subprocess, sys, tarfile, tempfile, tomllib, urllib.request
 from collections import Counter
 from pathlib import Path
 
 WRITE_LINE = re.compile(r"^\s*[\w-]+:\s*write\s+#\s*\S+(?:\s+\S+)+\s*$")
-MATRIX = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$")
+MATRIX = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}$")
 EXPRESSION = re.compile(r"\$\{\{(?:'[^']*'|[^'])*?\}\}")  # a text in quotes can hold }} too
 ANY = object()  # a piece of a name that can be any text, also an empty one
-MOST_NAMES = 1000
 LOCAL_JOB = re.compile(r"^\$/\.github/workflows/[A-Za-z0-9._-]+\.yml$")
 LOCAL_STEP = re.compile(r"^\$/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 HOSTED = {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-22.04", "ubuntu-22.04-arm", "ubuntu-26.04", "ubuntu-slim",
@@ -115,16 +114,111 @@ def matrix_of(job):
     strategy = job.get("strategy")
     return strategy.get("matrix") if isinstance(strategy, dict) else strategy  # it can be an expression, and then nobody knows it
 
+
+def has_expression(value):
+    if isinstance(value, str):
+        return EXPRESSION.search(value) is not None
+    if isinstance(value, list):
+        return any(has_expression(item) for item in value)
+    if isinstance(value, dict):
+        return any(has_expression(item) for item in value.values())
+    return False
+
+
+def value_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return format(value, ".15G")
+    if isinstance(value, (dict, list)):
+        items = value.values() if isinstance(value, dict) else value
+        return ", ".join(filter(None, (value_text(item) for item in items)))
+    return str(value)
+
+
+def value_of(combo, key):
+    """The value of ${{ matrix.KEY }}: GitHub does not look at small and capital letters. An empty text when it is not there."""
+    return next((value for name, value in combo.items() if str(name).lower() == key.lower()), "")
+
+
+def comparable(value, others):
+    """Is it plain which of the others are the same as this value? Not for two kinds: GitHub says that "1", 1 and true are the same."""
+    kinds = {"text" if isinstance(one, str) else "truth" if isinstance(one, bool) else "number" if isinstance(one, (int, float)) else None
+             for one in (value, *others)}
+    return len(kinds) == 1 and None not in kinds and not has_expression([value, *others])
+
+
+def fits(combo, entry, keys):
+    """Has this combination the same value for each key of the lists that the entry names? Small and capital letters are the same."""
+    return all(value_text(combo[key]).lower() == value_text(value).lower() for key, value in entry.items() if key in keys)
+
+
+def combinations_of(job):
+    """Combinations and the keys whose values are shown, or None when they cannot be known."""
+    if "strategy" not in job:
+        return [({}, [])]
+    strategy = job["strategy"]
+    if not isinstance(strategy, dict):
+        return None
+    if "matrix" not in strategy:
+        return [({}, [])]
+    matrix = matrix_of(job)
+    if not isinstance(matrix, dict):
+        return None
+    include, exclude = matrix.get("include", []), matrix.get("exclude", [])
+    if not isinstance(include, list):
+        return None
+    if not isinstance(exclude, list):
+        return None
+    if any(not isinstance(entry, dict) for entry in include + exclude):
+        return None
+    if any(not entry for entry in include + exclude):
+        return None
+    keys = [key for key in matrix if key not in ("include", "exclude")]
+    if any(not set(entry) <= set(keys) for entry in exclude):
+        return None  # GitHub does not take such a workflow
+    if any(not isinstance(matrix[key], list) for key in keys):
+        return None
+    if any(key in keys and not comparable(value, matrix[key]) for entry in include + exclude for key, value in entry.items()):
+        return None  # nobody knows to which combinations such an entry belongs
+    combos = []
+    for values in itertools.product(*(matrix[key] for key in keys)):
+        combo = dict(zip(keys, values))
+        if any(fits(combo, entry, keys) for entry in exclude):
+            continue
+        combos.append(combo)
+        if len(combos) > 256:
+            return None
+    if not keys and include:
+        combos = []
+    alone = []
+    for entry in include:
+        if not keys:
+            alone.append(dict(entry))
+        else:
+            matches = [combo for combo in combos if fits(combo, entry, keys)]
+            if not matches:
+                alone.append(dict(entry))
+            else:
+                for combo in matches:
+                    combo.update({key: value for key, value in entry.items() if key not in keys})
+        if len(combos) + len(alone) > 256:
+            return None
+    return [(combo, keys) for combo in combos] + [(combo, list(combo)) for combo in alone]
+
+
 def matrix_values(job, text):
-    """Every value that ${{ matrix.KEY }} can have: those of the list, and those of the entries of include."""
-    found, matrix = MATRIX.fullmatch(text.strip()) if isinstance(text, str) else None, matrix_of(job)
-    if not found or not isinstance(matrix, dict): return None
-    key, include = found[1], matrix.get("include", [])
-    values = matrix.get(key, [])
-    if not isinstance(values, list) or not isinstance(include, list) or not all(isinstance(entry, dict) for entry in include): return None
-    if key not in matrix and not all(key in entry for entry in include): return None  # one of the jobs would have none
-    values = values + [entry[key] for entry in include if key in entry]
-    return values if values and all(isinstance(value, (str, int, float)) for value in values) else None
+    """The values of one matrix expression, in the order of the combinations."""
+    found = MATRIX.fullmatch(text.strip()) if isinstance(text, str) else None
+    if not found:
+        return None
+    combos = combinations_of(job)
+    if combos is None:
+        return None
+    values = [value_of(combo, found[1]) for combo, _ in combos]
+    return values if all(type(value) in (str, int, float) and value != "" for value in values) else None
 
 def labels_of(job, runs):
     if isinstance(runs, str):
@@ -281,28 +375,80 @@ def unknown_dollar(root, kind, message):
     return bool(kind == "action" and action and step_ok(root, action[1]))
 
 
-def job_name(job_id, job):
-    """The name of a job as it stands in the file, and its pieces. Each one is ANY, or all the texts that can stand there."""
-    name, pieces, last = job["name"] if isinstance(job.get("name"), str) else str(job_id), [], 0
+def pieces_of(parts):
+    pieces = []
+    for part in parts:
+        if part is ANY:
+            pieces.append(ANY)
+        elif part:
+            if pieces and isinstance(pieces[-1], str):
+                pieces[-1] += part
+            else:
+                pieces.append(part)
+    return tuple(pieces) if pieces else ("",)
+
+
+def plain_name(name, combo, keys):
+    shown = []
+    for key in keys:
+        value = combo.get(key)
+        if has_expression(value):
+            start = name + " (" + ", ".join(shown)
+            if shown:
+                start += ", "
+            return pieces_of([start, ANY])
+        text = value_text(value)
+        if text:
+            shown.append(text)
+    full = name + (" (" + ", ".join(shown) + ")" if shown else "")
+    if len(full) > 100:
+        full = full[:97] + "..."
+    return (full,)
+
+
+def expression_name(name, combo):
+    parts, last = [], 0
     for found in EXPRESSION.finditer(name):
-        values = matrix_values(job, found[0]) or []
-        pieces += [(name[last:found.start()],), tuple(str(value).lower() if isinstance(value, bool) else str(value) for value in values) or ANY]
+        parts.append(name[last:found.start()])
+        matrix_value = MATRIX.fullmatch(found[0])
+        if matrix_value is None:
+            parts.append(ANY)
+        else:
+            value = value_of(combo, matrix_value[1])
+            parts.append(ANY if has_expression(value) else value_text(value))
         last = found.end()
-    pieces.append((name[last:],))
-    if math.prod(len(piece) for piece in pieces if piece is not ANY) > MOST_NAMES:
-        pieces = [piece if piece is ANY or len(piece) == 1 else ANY for piece in pieces]
-    if matrix_of(job) is not None and not last:
-        pieces += [(" (",), ANY, (")",)]  # GitHub writes the values behind a name without an expression
-    if "uses" in job:
-        pieces += [(" / ",), ANY]  # the name of a job in the workflow that it calls
-    return name, tuple(pieces)
+    parts.append(name[last:])
+    if all(part is not ANY for part in parts):
+        return ("".join(parts).strip(),)
+    parts[0] = parts[0].lstrip()
+    parts[-1] = parts[-1].rstrip()
+    return pieces_of(parts)
+
+
+def names_of(job_id, job):
+    """One tuple of name pieces for every combination, or None for an unknown matrix."""
+    combos = combinations_of(job)
+    if combos is None:
+        return None
+    name = job["name"] if isinstance(job.get("name"), str) else str(job_id)
+    with_expression = EXPRESSION.search(name) is not None
+    names = []
+    for combo, keys in combos:
+        pieces = expression_name(name, combo) if with_expression else plain_name(name, combo, keys)
+        if "uses" in job:
+            pieces = pieces_of([*pieces, " / ", ANY])
+        names.append(pieces)
+    return names
 
 def next_signs(pieces, left):
     """What can come next in a name: a sign or ANY with the rest behind it. At the end of the name the rest is None."""
-    if left: return [(left[0], (pieces, left[1:]))]
-    if not pieces: return [("", None)]
-    if pieces[0] is ANY: return [(ANY, (pieces, "")), *next_signs(pieces[1:], "")]
-    return [one for text in pieces[0] for one in next_signs(pieces[1:], text)]
+    if left:
+        return [(left[0], (pieces, left[1:]))]
+    if not pieces:
+        return [("", None)]
+    if pieces[0] is ANY:
+        return [(ANY, (pieces, "")), *next_signs(pieces[1:], "")]
+    return next_signs(pieces[1:], pieces[0])
 
 def same_name(one, two):
     """Can both names be the same text? It goes through both at once, one sign after the other."""
@@ -315,6 +461,25 @@ def same_name(one, two):
                 if rest is None and other_rest is None: return True
                 if rest is not None and other_rest is not None and (sign is ANY or other is ANY or sign == other): waiting.append((rest, other_rest))
     return False
+
+def names_match(one, two):
+    if ANY in one or ANY in two:
+        return same_name(one, two)
+    return one == two
+
+
+def pairs_with_same_name(jobs):
+    problems = []
+    ordered = sorted(jobs, key=lambda job: job[:2])
+    for one, two in itertools.combinations(ordered, 2):
+        if not any(names_match(name, other) for name in one[3] for other in two[3]):
+            continue
+        paths = ",".join(dict.fromkeys([one[0], two[0]]))
+        first = f"{one[2]} ({one[0]}, job {one[1]})"
+        second = f"{two[2]} ({two[0]}, job {two[1]})"
+        problems.append(("workflows", paths, "same-name", f"two checks with the same name: {first} and {second}"))
+    return problems
+
 
 def collect(root):
     files = workflow_files(root)
@@ -336,15 +501,30 @@ def collect(root):
         writes, reasons, write_all = write_counts(data, text)
         if write_all or writes != reasons: problems.append(("workflows", rel, "permissions", "may write without a word why"))
         if "pull_request_target" in events_of(data): problems.append(("workflows", rel, "pull_request_target", "a workflow with pull_request_target"))
+        called_only = set(events_of(data)) == {"workflow_call"}
+        own_names = []
         for job_id, job in (data.get("jobs") or {}).items():
             if not isinstance(job, dict): raise Bad(f"{path} cannot be read")
-            if set(events_of(data)) != {"workflow_call"}: names.append((*job_name(job_id, job), rel))  # one that is only called has no names of its own
+            name = job["name"] if isinstance(job.get("name"), str) else str(job_id)
+            key = str(job_id)
+            job_names = names_of(job_id, job)
+            where = f"{name} ({rel}, job {key})"
+            if job_names is None:
+                message = f"the names of the checks of this matrix cannot be known: {where}"
+                problems.append(("workflows", rel, "same-name", message))
+            else:
+                if any(names_match(one, two) for one, two in itertools.combinations(job_names, 2)):
+                    message = f"two checks with the same name in one matrix: {where}"
+                    problems.append(("workflows", rel, "same-name", message))
+                own_names.append((rel, key, name, job_names))
             if "continue-on-error" in job and job.get("continue-on-error") is not False:
                 problems.append(("workflows", rel, "continue-on-error", "continue-on-error on a job"))
             if "runs-on" in job and not runner_ok(job, public): problems.append(("workflows", rel, "runner", "a runner that is not allowed"))
-    for (name, pieces, rel), (other, other_pieces, other_rel) in itertools.combinations(names, 2):
-        if same_name(pieces, other_pieces):  # each pair is one finding, so one more job with this name is not covered by an old exception
-            problems.append(("workflows", ",".join(dict.fromkeys([rel, other_rel])), "same-name", f"two checks with the same name: {name} and {other}"))
+        if called_only:
+            problems += pairs_with_same_name(own_names)
+        else:
+            names += own_names
+    problems += pairs_with_same_name(names)
     return files, problems
 
 
