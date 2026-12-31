@@ -101,7 +101,7 @@ def over_ans(ans, over):
     elif want == "fewer":
         rows = rows[:-1]
     elif want:
-        rows = [dict(r, **o) if o else r for r, o in zip(rows, want)]
+        rows = [dict(r, **o) for r, o in zip(rows, want)] + rows[len(want):]
     ans.update(over)
     ans["assets"] = rows
     return ans
@@ -667,6 +667,8 @@ class PublishTests(unittest.TestCase):
         four = three + ["final_ref"]
         cases = [
             ("digest", {"final_over": {"assets": [{"digest": "sha256:" + "0" * 64}]}}, {}, three),
+            ("size", {"final_over": {"assets": [{"size": 999}]}}, {}, three),
+            ("name", {"final_over": {"assets": [{"name": "other.txt"}]}}, {}, three),
             ("too_much", {"final_over": {"assets": "more"}}, {}, three),
             ("too_few", {"final_over": {"assets": "fewer"}}, {}, three),
             ("no_prerelease", {"final_over": {"prerelease": False}}, {}, three),
