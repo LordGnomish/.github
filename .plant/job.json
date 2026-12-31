@@ -1,1 +1,1 @@
-{"folder": "known-holes", "program": "programs.py", "tests": ["-f", "test_known_holes"], "cases": [["a variable is asked about", "not fixed(download.tag) or ", ""]], "cwd": ".", "parallel": 3, "seconds": 900}
+{"folder": "known-holes", "program": "known_holes.py", "tests": ["-f", "test_known_holes"], "cases": [["a made lock file takes the number of a real one", "{number + len(made):04}-", "{len(made):04}-"], ["the made lock files come in the other order", "{number + len(made):04}-", "{number + 5000 - len(made):04}-"]], "cwd": ".", "parallel": 3, "seconds": 900}
