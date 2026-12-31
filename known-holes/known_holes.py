@@ -267,7 +267,7 @@ def make_locks(asked, place, number):
 
 
 def ask(commit, scanner, address):
-    """Every library in the lock files of a commit, with its lock file and what osv-scanner says about it. Then these and the downloads."""
+    """Every library in the lock files of a commit, with its lock file and what osv-scanner says. And the same list with the downloads."""
     asked = [(download, lock) for download in commit.downloads for lock in programs.locks(download)]
     for kind in sorted({*commit.locks.values(), *(LOCKS.get(name, "PyPI") for _, (name, _) in asked)}):
         get_database(kind, address, scanner.parent)
