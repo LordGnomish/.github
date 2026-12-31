@@ -298,6 +298,7 @@ class NoAnswer(Case):
         self.assertFalse((self.place / "started").exists())
 
     def test_the_archive_is_fetched_if_nobody_names_a_file(self):
+        self.assertIn(f"/v{check.VERSION}/gitleaks_{check.VERSION}_", check.URL)
         self.green("gitleaks 8.30.1 has looked at 1 commits", **self.check_that_fetches(ARCHIVE))
         self.red("No such file", **self.check_that_fetches(self.place / "nothing"))
 
