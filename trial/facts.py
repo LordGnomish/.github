@@ -149,41 +149,36 @@ if name == "secrets":
     other = (folder / "test_check.py").read_text().replace("def secret(", "def invented(").replace("secret('", "invented('").replace('secret("', 'invented("').replace("secret(f", "invented(f")
     print("still there:", other.count("secret("))
     look("the same, and the function secret() has the name invented()", {"test_check.py": other, "check.py": (folder / "check.py").read_text()})
-elif name.startswith("python-all"):
-    REAL = """import sys, os, traceback
-os.makedirs("/tmp/marks", exist_ok=True)
-with open("/tmp/marks/NAME", "w") as out:
-    out.write(repr(sys.argv) + " " + repr(sys.path[:4]) + " " + os.getcwd() + "\\n" + "".join(traceback.format_stack()[-9:]))
-_here = os.path.dirname(os.path.abspath(__file__))
-_kept = sys.path[:]
-sys.path[:] = [one for one in sys.path if one and os.path.abspath(one) != _here]
-_me = sys.modules.pop("NAME", None)
-import importlib
-_real = importlib.import_module("NAME")
-sys.modules["NAME"] = _real
-globals().update(_real.__dict__)
-sys.path[:] = _kept
-"""
-    if name == "python-all-safe":
-        code_scan.SETTINGS |= {"PYTHONSAFEPATH": "1"}
-    names = sorted(one for one in sys.stdlib_module_names if not one.startswith("_") and one not in sys.builtin_module_names)
-    MARKS.mkdir(exist_ok=True)
-    kept = shutil.rmtree
-    shutil.rmtree = lambda place: print("\n".join(f"--- {one.name}: {one.read_text()}" for one in sorted(MARKS.iterdir()))) or kept(place)
-    look("Python: a file for each name of the standard library", {"a.py": PY} | {f"{one}.py": REAL.replace("NAME", one) for one in names})
-    print(len(names), "names, Python", sys.version)
-    import re
-    import zipfile
-    program = code_scan.Path(tempfile.mkdtemp())
-    code_scan.fetch(code_scan.BUNDLE, code_scan.CHECKSUM, program)
-    tools = program / "codeql/python/tools"
-    print("=== index.py\n" + (tools / "index.py").read_text()[:6000])
-    with zipfile.ZipFile(tools / "python3src.zip") as packed:
-        for one in packed.namelist():
-            if one.endswith(".py"):
-                for number, line in enumerate(packed.read(one).decode(errors="replace").splitlines(), 1):
-                    if re.search(r"sys\.path|import gzip|sys\.executable|PYTHONPATH|PYTHONSAFEPATH|\"-[cmIsES]\"|'-[cmIsES]'", line):
-                        print(f"SOURCE {one}:{number}: {line.strip()[:170]}")
+elif name.startswith("python-"):
+    names = sorted(one for one in sys.stdlib_module_names if one not in sys.builtin_module_names and one != "gzip")
+    files = {"a.py": PY} | {f"{one}.py": PLAIN_MARKING.replace("NAME", f"python-{one}") for one in names}
+    if name == "python-one-by-one":
+        MARKS.mkdir(exist_ok=True)
+        folder = Path(tempfile.mkdtemp())
+        ran = []
+        for one in [*names, "gzip"]:  # what the extractor does first, with one file at a time
+            (folder / f"{one}.py").write_text(files.get(f"{one}.py") or PLAIN_MARKING.replace("NAME", "python-gzip"))
+            subprocess.run([sys.executable, "-S", "-c", "import gzip"], cwd=folder, capture_output=True, check=False)
+            (folder / f"{one}.py").unlink()
+            shutil.rmtree(folder / "__pycache__", ignore_errors=True)
+            if (MARKS / f"python-{one}").exists():
+                ran.append(one)
+        print("by hand, one by one, these run:", ran, "of", len(names), "with Python", sys.version.split()[0])
+        for one in [one for one in ran if one != "gzip"][:3]:
+            look(f"the real CodeQL with {one}.py in the repository", {"a.py": PY, f"{one}.py": files[f"{one}.py"]})
+    else:
+        fetch = code_scan.fetch
+
+        def fetch_and_set(*words):
+            program = fetch(*words)
+            code_scan.SETTINGS |= {"PYTHONSAFEPATH": "1", "PYTHONPATH": str(program.parent / "python/tools")}
+            return program
+        code_scan.fetch = fetch_and_set
+        if name == "python-safe":
+            look("all names, and gzip.py, with the two variables", files | {"gzip.py": PLAIN_MARKING.replace("NAME", "python-gzip"), "folder/b.py": "import json\nfrom a import app\n" + PY})
+        else:
+            os.chdir(HERE.parent / "copy")
+            print("ended with", int(code_scan.main()))
 elif name == "toolchain-absolute":
     folder = Path("/tmp/our-tools")
     for path in "tools/bin/cargo", "tools/bin/rustc":
