@@ -44,10 +44,10 @@ jobs:
     steps:
       - uses: LordGnomish/.github/known-holes@COMMIT
 
-  code-scan:
+  tests-stay:
     runs-on: MACHINE
     steps:
-      - uses: LordGnomish/.github/code-scan@COMMIT
+      - uses: LordGnomish/.github/tests-stay@COMMIT
 
   gates:
     runs-on: MACHINE

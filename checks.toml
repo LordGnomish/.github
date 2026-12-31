@@ -88,28 +88,20 @@ tests = [
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
 ]
 
-[checks.code-scan]
-files = ["action.yml", "code_scan.py", "played.py", "test_code_scan.py", "test_code_scan_answers.py"]
+[checks.tests-stay]
+files = ["action.yml", "read_tests.py", "test_read_tests.py", "test_tests_stay.py", "tests_stay.py"]
 tests = [
-    "test_code_scan.TheRun.test_each_language", "test_code_scan.TheRun.test_every_ending_counts", "test_code_scan.TheRun.test_the_words_of_both_commands",
-    "test_code_scan.TheRun.test_only_what_is_committed", "test_code_scan.TheRun.test_a_language_that_is_not_scanned", "test_code_scan.TheRun.test_nothing_to_scan",
-    "test_code_scan.TheRun.test_not_public", "test_code_scan.TheRun.test_another_checksum", "test_code_scan.TheRun.test_a_command_that_fails",
-    "test_code_scan.TheRun.test_every_ending_that_is_not_scanned", "test_code_scan.TheRun.test_names_that_are_almost_code",
-    "test_code_scan.TheRun.test_a_link_is_no_code_and_leads_nowhere", "test_code_scan.TheRun.test_attributes_in_the_repository_change_nothing",
-    "test_code_scan.TheRun.test_nothing_is_fetched_without_need", "test_code_scan.TheRun.test_an_address_with_nothing_there",
-    "test_code_scan.TheRun.test_an_archive_that_leads_out_of_its_folder", "test_code_scan.TheRun.test_an_archive_without_the_program",
-    "test_code_scan.TheRun.test_a_command_that_takes_too_long", "test_code_scan.TheRun.test_the_last_20_lines_and_no_sign_that_hides_one",
-    "test_code_scan.TheRun.test_the_action_in_github", "test_code_scan_answers.TheAnswer.test_a_file_that_was_not_read",
-    "test_code_scan_answers.TheAnswer.test_a_file_that_could_not_be_analyzed", "test_code_scan_answers.TheAnswer.test_an_answer_that_is_not_whole",
-    "test_code_scan_answers.TheAnswer.test_findings", "test_code_scan_answers.TheAnswer.test_a_workflow_with_the_name_of_an_action",
-    "test_code_scan_answers.TheAnswer.test_a_finding_with_only_what_it_has_to_have",
-    "test_code_scan_answers.TheAnswer.test_a_comment_in_the_code_switches_no_finding_off",
-    "test_code_scan_answers.TheAnswer.test_no_sign_that_begins_a_line_or_hides_one",
-    "test_code_scan_answers.TheExceptions.test_an_exception_counts_only_when_the_base_has_it",
-    "test_code_scan_answers.TheExceptions.test_the_list_that_counts_is_the_committed_one", "test_code_scan_answers.TheExceptions.test_one_entry_is_for_one_finding",
-    "test_code_scan_answers.TheExceptions.test_an_entry_for_something_else", "test_code_scan_answers.TheExceptions.test_an_entry_that_nothing_needs",
-    "test_code_scan_answers.TheExceptions.test_no_whole_answer_no_word_about_entries", "test_code_scan_answers.TheExceptions.test_elsewhere",
-    "test_code_scan_answers.TheExceptions.test_what_stands_first", "test_code_scan_answers.TheExceptions.test_a_list_that_is_not_right",
+    "test_read_tests.Languages.test_language_of", "test_read_tests.Languages.test_a_long_file", "test_read_tests.Python.test_finds_the_tests",
+    "test_read_tests.Python.test_none_of_these_is_a_test", "test_read_tests.Python.test_skipped_by_decorator", "test_read_tests.Python.test_skipped_by_skip_test",
+    "test_read_tests.Python.test_broken_file", "test_read_tests.Rust.test_finds_the_tests", "test_read_tests.Rust.test_cfg_test_is_not_a_skip",
+    "test_read_tests.Rust.test_skipped_tests", "test_read_tests.Rust.test_cfg_makes_skipped", "test_read_tests.Rust.test_not_in_comments_or_texts",
+    "test_read_tests.JavaScript.test_the_three_texts", "test_read_tests.JavaScript.test_none_of_these_is_a_test", "test_read_tests.JavaScript.test_skipped_tests",
+    "test_read_tests.JavaScript.test_only_skips_the_others", "test_read_tests.JavaScript.test_regex_and_plus", "test_read_tests.Swift.test_xctest",
+    "test_read_tests.Swift.test_testing", "test_read_tests.Swift.test_skipped", "test_read_tests.Swift.test_not_in_comments_or_texts",
+    "test_tests_stay.TheTests.test_gone", "test_tests_stay.TheTests.test_nothing_is_lost", "test_tests_stay.TheTests.test_moved", "test_tests_stay.TheTests.test_skipped",
+    "test_tests_stay.TheTests.test_two_tests_with_one_name", "test_tests_stay.TheTests.test_entry_fits", "test_tests_stay.TheTests.test_entry_does_not_fit",
+    "test_tests_stay.TheTests.test_earlier_entry", "test_tests_stay.TheTests.test_list_is_not_right", "test_tests_stay.TheTests.test_unreadable_file",
+    "test_tests_stay.TheTests.test_only_ordinary_files", "test_tests_stay.TheTests.test_git_replace_does_not_count", "test_tests_stay.TheTests.test_what_lies_here",
 ]
 
 [checks.gates]
