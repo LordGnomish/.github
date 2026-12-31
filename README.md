@@ -16,7 +16,7 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **No test goes away in silence:** `tests-stay/` is red when a pull request loses a test, or when a test gets a new reason to be skipped. Whoever does that on purpose says why in `.github/tests-gone.toml`, in the same pull request.
 
-**`code-scan/` lets CodeQL read all code of a repository.** It is red for every finding that `.github/code-scan.toml` does not excuse, and also when CodeQL has not read everything.
+**Old kinds of keys:** `algorithms/` is red when the code names a kind of key that a large quantum computer could break, RSA or an elliptic curve, and `.github/algorithms.toml` does not say why, who answers for it, and until when. That list has to be a protected file, so a new entry needs two pull requests. It reads names and nothing else; the first lines of `algorithms/algorithms.py` say what it does not see.
 
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.
