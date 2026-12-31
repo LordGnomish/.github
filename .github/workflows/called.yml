@@ -1,0 +1,16 @@
+# A trial that never goes into main: a workflow that names.yml calls.
+name: Called
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  inner:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        n: [1, 2]
+    steps: [{run: "true"}]
+  other:
+    name: another one
+    runs-on: ubuntu-24.04
+    steps: [{run: "true"}]

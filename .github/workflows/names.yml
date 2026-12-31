@@ -1,85 +1,52 @@
-# A trial that never goes into main: which names does GitHub give to the jobs of a matrix?
+# A trial that never goes into main: which names does GitHub give to the jobs of a matrix? The second part.
 name: Names of jobs
 on:
   pull_request:
 permissions: {}
 jobs:
-  values:
+  empties:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        v: [1, 1.5, 3.10, 1e3, 0x1F, 0o17, 1.0, -0.5, 12345678901234567890, true, false, null, ~, "", " ", "a, b", "3.10", yes, 2026-12-31, "ü", "a/b", "(x)"]
+        v: ["", x]
+        w: [null, y]
     steps: [{run: "true"}]
-  two-keys:
+  long-values:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        b: [x, y]
-        a: [1, 2]
-        exclude: [{a: 2, b: y}]
+        v: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac]
     steps: [{run: "true"}]
-  includes:
+  long-expression:
+    name: ${{ matrix.v }}
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        arch: [arm64, amd64]
-        include:
-          - {arch: arm64, extra: one}
-          - {arch: riscv64}
-          - {all: everywhere}
-          - {arch: s390x, other: "2", extra: three}
+        v: [nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn1, nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn2]
     steps: [{run: "true"}]
-  only-include:
+  long-plain:
+    name: pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+    runs-on: ubuntu-24.04
+    steps: [{run: "true"}]
+  spaces:
+    name: "  two  spaces ${{ matrix.v }}  "
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        include:
-          - {arch: arm64, runner: r1}
-          - {arch: amd64}
-          - {runner: r1, arch: arm64}
+        v: [x, null, " y "]
     steps: [{run: "true"}]
-  things:
-    runs-on: ubuntu-24.04
+  calls:
+    uses: ./.github/workflows/called.yml
     strategy:
       matrix:
-        thing: [{one: 1, two: {three: 3}}, [a, b], {}, []]
-    steps: [{run: "true"}]
-  named:
-    name: named ${{ matrix.arch }}
-    runs-on: ubuntu-24.04
+        v: [x, null]
+  calls-named:
+    name: called for ${{ matrix.v }}
+    uses: ./.github/workflows/called.yml
     strategy:
       matrix:
-        arch: [arm64]
-        more: [1, 2]
-    steps: [{run: "true"}]
-  missing:
-    name: missing (${{ matrix.other }})
+        v: [x]
+  quoted:
+    name: only 'text' ${{ 'and a text' }}
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        include: [{arch: arm64, other: here}, {arch: amd64}]
-    steps: [{run: "true"}]
-  expression:
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["${{ github.event_name }}", "${{ github.event_name }}", plain]
-    steps: [{run: "true"}]
-  whole:
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix: ${{ fromJSON('{"a":["x","x"],"b":[1.50]}') }}
-    steps: [{run: "true"}]
-  same:
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [x, x]
-    steps: [{run: "true"}]
-  written:
-    name: "written ${{ matrix.v }} ${{ matrix.V }} ${{ matrix['v'] }} ${{ format('{0}', matrix.v) }}"
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [1.0, true, null]
     steps: [{run: "true"}]
