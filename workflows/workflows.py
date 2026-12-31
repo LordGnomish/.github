@@ -342,10 +342,8 @@ def collect(root):
             if "continue-on-error" in job and job.get("continue-on-error") is not False:
                 problems.append(("workflows", rel, "continue-on-error", "continue-on-error on a job"))
             if "runs-on" in job and not runner_ok(job, public): problems.append(("workflows", rel, "runner", "a runner that is not allowed"))
-    said = set()
     for (name, pieces, rel), (other, other_pieces, other_rel) in itertools.combinations(names, 2):
-        if {name, other} not in said and same_name(pieces, other_pieces):
-            said.add(frozenset({name, other}))
+        if same_name(pieces, other_pieces):  # each pair is one finding, so one more job with this name is not covered by an old exception
             problems.append(("workflows", ",".join(dict.fromkeys([rel, other_rel])), "same-name", f"two checks with the same name: {name} and {other}"))
     return files, problems
 
