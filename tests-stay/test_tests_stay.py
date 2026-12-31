@@ -114,6 +114,7 @@ class TheTests(Repository):
             "one of two with one name": ({"a.rs": rust("one", "one")}, {"a.rs": rust("one")}, [gone]),
             "it stands in b.rs too": ({"a.rs": rust("one"), "b.rs": rust("one")}, {"a.rs": None}, [gone]),
             "b.rs gets another one": ({"a.rs": rust("one"), "b.rs": rust("one")}, {"a.rs": None, "b.rs": rust("one", "two")}, [gone]),
+            "another language": ({"a.rs": rust("one")}, {"a.rs": None, "b.ts": 'test("one", () => {});'}, [gone]),
         })
 
     def test_nothing_is_lost(self):
@@ -134,6 +135,8 @@ class TheTests(Repository):
             "the first path counts, and not the nearest marks": (
                 {"test_c.rs": one}, {"test_c.rs": None, "b.rs": one, "a.rs": rust("one", mark="#[ignore]")},
                 ["a.rs: the test 'one' has a new mark that skips it: '#[ignore]'"], [moved("'one'", "test_c.rs", "a.rs")]),
+            "a name with a point in another language": (
+                {"test_a.ts": "test('a.b', f)"}, {"test_a.ts": None, "b.ts": "test('a.b', f)"}, [], [moved("'a.b'", "test_a.ts", "b.ts")]),
             "a method where unittest does not look": (
                 {"x/test_a.py": method}, {"x/test_a.py": None, "tests/a.py": method}, ["x/test_a.py: the test 'Case.test_one' is gone"]),
             "a method where only pytest looks": (

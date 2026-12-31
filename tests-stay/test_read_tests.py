@@ -15,8 +15,9 @@ class Case(unittest.TestCase):
 
 class Languages(Case):
     def test_language_of(self):
-        cases = {"a.py": "Python", "a.rs": "Rust", "dir/a.py": "Python",
-                 "a.txt": None, "a": None, "a.pyc": None, "py": None, "a.py/b": None}
+        cases = {"a.py": "Python", "a.rs": "Rust", "a.swift": "Swift", "a.js": "JavaScript", "a.mjs": "JavaScript",
+                 "a.cjs": "JavaScript", "a.jsx": "JavaScript", "a.ts": "JavaScript", "a.mts": "JavaScript", "a.cts": "JavaScript",
+                 "a.tsx": "JavaScript", "dir/a.py": "Python", "a.txt": None, "a": None, "a.pyc": None, "py": None, "a.py/b": None}
         for path, language in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(read_tests.language_of(path), language)
@@ -26,6 +27,8 @@ class Languages(Case):
         files = {
             "t.py": "x = 1" + " + 1" * 3000 + "\nclass C(T):\n    def one(self): pass\n    def test_a(self): pass\n",
             "t.rs": f"{words}#[a]\n{words}#[b]\n{words}#[c]\n{words}pub const D: u8 = 1;\n#[test] fn a() {{}}\n",
+            "t.ts": "const x = y / (2 + z);\n" * 10000 + "test('a', () => {" + f"{words}" + "});\n",
+            "t.swift": "import Testing\n" + "@State private var aVeryLongNameForSomethingSmall = false\n" * 10000 + "@Test func a() {}\n",
         }
         began = time.process_time()
         for path, text in files.items():
@@ -205,3 +208,148 @@ fn f() { let s = r#"a " #[test] fn c() {}"#; let c = '"'; let t: &'a str = "x"; 
 const T: &str = "a \\" #[test] fn e() {}";
 """
         self.finds("t.rs", text, "d")
+
+
+class JavaScript(Case):
+    def test_the_three_texts(self):
+        text = """\
+test('a', () => {});
+it("b", () => {});
+test(`c`, () => {});
+/* /* */ test('it\\'s ${d}', () => {});
+"""
+        for path in ("t.js", "t.ts", "t.mjs"):
+            with self.subTest(path=path):
+                self.finds(path, text, "a", "b", "c", "it\\'s ${d}")
+
+    def test_none_of_these_is_a_test(self):
+        text = """\
+test(name, () => {});
+test(`ten calls of ${name}`, () => {});
+x.test('a', () => {});
+/x/.test('b', () => {});
+mytest('c', () => {});
+$test('g', () => {});
+// test('d', () => {});
+/* test('e', () => {}); */
+const s = "test('f', () => {})";
+const u = `
+test('h', () => {})`;
+"""
+        self.finds("t.js", text)
+
+    def test_skipped_tests(self):
+        text = """\
+test('i', { timeout: 5 }, () => {});
+test.skip('a', () => {});
+it.todo('b');
+test('c', { env: { x: 1 }, skip: f(1, 2) || 'why', timeout: 5 }, () => {});
+it('d', { todo: true }, () => {});
+test('e', (t) => { t.skip('why'); f().skip(1); });
+test('g', (t) => { t.todo(); });
+describe.skip('grp', () => { const s = "})"; it.skip('f', () => {}); });
+suite.todo('s', () => { f(<p>:) :)</p>); test('h', () => {}); });
+describe('l', { skip: 'why' }, () => { it('m', () => {}); });
+describe('plain', () => { it('j', () => {}); });
+it('k', () => { const skip = list.skip; });
+"""
+        marks = {"a": ["test.skip"], "b": ["it.todo"], "c": ["skip: f(1, 2) || 'why'"], "d": ["todo: true"], "g": ["t.todo()"]}
+        marks |= {"e": ["t.skip('why')", ".skip(1)"], "f": ["describe.skip", "it.skip"], "h": ["suite.todo"], "m": ["skip: 'why'"]}
+        self.finds("t.js", text, "i", "j", "k", **marks)
+
+    def test_only_skips_the_others(self):
+        text = "test.only('a', () => {});\ntest('b', () => {});\nit.skip('c', () => {});\n"
+        self.finds("t.js", text, "a", b=["test.only"], c=["test.only", "it.skip"])
+        self.finds("t.js", "describe.only('group', () => { it('a', () => {}); });\n", a=["describe.only"])
+
+    def test_regex_and_plus(self):
+        text = """\
+const re = /["']/;
+test('a', () => {});
+test('b' + name, () => {});
+const c = d / 2; test('e', () => {}); const f = g / 2;
+  /'/.exec(h); test('i', () => {});
+const j = () => { return /'/; }; test('k', () => {});
+f(/[/']/); test('g', () => {});
+const l = <p>Don't</p>;
+test('m', () => {});
+"""
+        self.finds("t.tsx", text, "a", "b", "e", "i", "k", "g", "m")
+
+
+class Swift(Case):
+    def test_xctest(self):
+        text = """\
+import XCTest
+func testA() {}
+func testB() async throws {}
+func help() {}
+"""
+        self.finds("t.swift", text, "testA", "testB")
+        self.finds("t.swift", "func testA() {}\n@Test func b() {}\n")
+
+    def test_testing(self):
+        text = """\
+import Testing
+@Test func a() {}
+@Test("A name") func b() {}
+@Test @MainActor func c() {}
+@MainActor func help() {}
+@Test func `my d`() {}
+@Test(arguments: zip([1, 2], f(g(3)))) class func e(x: Int) {}
+func testD() {}
+"""
+        self.finds("t.swift", text, "a", "b", "c", "my d", "e")
+        text = "import XCTest\nimport Testing\n@Test(.disabled()) func testA() {}\nfunc testB() {}\n"
+        self.finds("t.swift", text, "testB", testA=[".disabled()"])
+
+    def test_skipped(self):
+        text = """\
+import Testing
+@Test func f() {}
+@Test("A name", .disabled("why"), .tags(.x)) func a() {}
+@Suite(.disabled)
+final class S: Base {
+    @Test func b() { let s = "}}" }
+    @Test(.enabled(if: f(g()))) func c() {}
+}
+@Test func e(x: () -> Void = {}) { throw XCTSkip("why") }
+@Test func h() { try XCTSkipIf(x, "why") }
+@Test func g() {}
+"""
+        marks = {"a": ['.disabled("why")'], "b": [".disabled"], "c": [".disabled", ".enabled(if: f(g()))"]}
+        self.finds("t.swift", text, "f", "g", e=['XCTSkip("why")'], h=['XCTSkipIf(x, "why")'], **marks)
+
+    def test_a_condition(self):
+        text = """\
+import XCTest
+#endif // it closes nothing
+#if os(macOS) // why
+func testA() {}
+    #if DEBUG
+    func testB() {}
+    #endif
+func testC() {}
+#elseif os(Linux)
+func testD() {}
+#else
+func testE() {}
+#endif
+func testF() {}
+"""
+        mac, linux = "#if os(macOS)", "#if os(macOS) #elseif os(Linux)"
+        self.finds("t.swift", text, "testF", testA=[mac], testB=[mac, "#if DEBUG"], testC=[mac], testD=[linux], testE=[f"{linux} #else"])
+
+    def test_not_in_comments_or_texts(self):
+        text = '''\
+import XCTest
+// func testA() {}
+/* /* */ func testB() {} */
+let s = """
+a " func testC() {}
+"""
+let t = #"a " func testF() {} "#
+func testD() {}
+let u = "a \\" func testE() {}"
+'''
+        self.finds("t.swift", text, "testD")
