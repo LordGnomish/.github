@@ -17,7 +17,7 @@ RULES = {  # the lock files that count beside a manifest and above it, those tha
     "project.pbxproj": ("Package.resolved", "", "XCRemoteSwiftPackageReference"),
     "pubspec.yaml": ("pubspec.lock", "", "^(dev_)?dependencies:"),
     "MODULE.bazel": ("", "MODULE.bazel.lock", r"^\s*bazel_dep\s*\("),
-    "Pipfile": ("", "Pipfile.lock", r"^\[(dev-)?packages\]\s*(#.*\s*)*[\w\"']"),
+    "Pipfile": ("", "Pipfile.lock", r"^\[(dev-)?packages\]\s*(#.*\n\s*)*[\w\"']"),
     "Gemfile": ("", "Gemfile.lock", r"^\s*gem(spec)?\b"),
     "composer.json": ("", "composer.lock", r'"require(-dev)?"\s*:\s*\{[^}]*"[^"/]+/[^"]+"\s*:'),
 }
@@ -36,7 +36,7 @@ def homes(path):
     """Under which names and for which folders a lock file counts. Xcode has it deep in the project, and requirements can have a folder."""
     folder, _, name = path.rpartition("/")
     yield name.replace(".lock.txt", ".txt"), folder
-    folder, _, name = re.sub(r"[^/]*\.(xcodeproj|xcworkspace)/.*/|(?<![^/])requirements/(?=[^/]*$)", "", path).rpartition("/")
+    folder, _, name = re.sub(r"[^/]*\.(xcodeproj|xcworkspace)/(.*/)?|(?<![^/])requirements/(?=[^/]*$)", "", path).rpartition("/")
     yield "requirements*.txt" if name.endswith(".txt") and "constraints" not in name else name, folder
 
 

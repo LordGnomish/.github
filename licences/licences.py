@@ -44,7 +44,7 @@ import manifests
 
 LIST = ".github/licences.toml"
 THINGS = {"library": ["lock", "name", "version", "licence"], "file": ["path", "sha256"]}  # what an entry is for
-SPDX = r"(?!(?:AND|OR|WITH|NONE|NOASSERTION)(?: |$)|LicenseRef-)[a-zA-Z0-9.-]+"  # the form of one name in an expression
+SPDX = r"(?!AND|OR|WITH|NONE|NOASSERTION|LicenseRef-)[a-zA-Z0-9.-]+"  # one name in an expression, and no name begins like these
 # MPL-2.0 is on the list because it asks only that changed files of the library itself
 # stay open, and we change none. A licence WITH an exception counts only when exactly this pair stands here.
 LICENCES = [

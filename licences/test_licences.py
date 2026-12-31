@@ -141,7 +141,8 @@ class TheLockFiles(Played):
 
     def test_a_lock_file_that_cannot_be_read(self):
         source = '[[package]]\nsource = "any"\n'
-        crates = [b"\xff", "[[package", "package = 5", "[package]\nname = 'a'", f"{source}name = 'a'", f"{source}name = ''\nversion = '1'"]
+        crates = [b"\xff", "[[package", "package = 5", "[package]\nname = 'a'", f"{source}name = 'a'"]
+        crates += [f"{source}name = ''\nversion = '1'", f"{source}name = 5\nversion = '1'"]
         webs = ["{", "[]", '{"dependencies": {}}', '{"packages": []}', '{"packages": {"a": "1"}}', '{"packages": {"a": {}}}']
         webs += ['{"packages": {"a": {"version": "1", "name": 5}}}', "[" * 99999]
         files = {f"{number}/Cargo.lock": text for number, text in enumerate([*crates, "a = " + "[" * 5000])}
@@ -173,7 +174,7 @@ class TheManifests(Played):
         files |= {"pyproject.toml": "[tool.any]\nall = ['any']", "setup.cfg": "[metadata]\nname = any", "project.pbxproj": "any"}
         files["pubspec.yaml"] = "name: any\n# dependencies:\n"
         files |= {"Package.swift": '  // .package(url: "any")\n.package(path: "any"), url: Any', "Gemfile": "source 'any'\n# gem 'any'"}
-        files |= {"MODULE.bazel": "module(name = 'any')\n# bazel_dep(name = 'any')", "Pipfile": "[packages]\n\n[requires]\nany = '3'"}
+        files |= {"MODULE.bazel": "module(name = 'any')\n# bazel_dep(name = 'any')", "Pipfile": "[packages]\n# any\n\n[any]\na = '3'"}
         files |= {"composer.json": '{"require": {"php": "8", "ext-any": "*"}, "a/b": "1"}', "requirements.in": "# why\n\n"}
         self.expect([], files, said=["no lock file, and no manifest that names a library"], address=NOWHERE)
 
@@ -206,11 +207,11 @@ class TheManifests(Played):
         self.expect([*reasons, "bad/Cargo.lock cannot be read: …"], files, said=said)
 
     def test_a_manifest_that_nobody_can_read(self):
-        """With a lock file for it nobody has to."""
+        """With a lock file for it nobody has to, and that can lie at the top."""
         texts = {"Cargo.toml": ["[[", "a = " + "[" * 5000], "package.json": ["{", "[]", "[" * 99999], "Gemfile": [b"\xff"]}
         files = {f"{number}/{name}": text for name, some in texts.items() for number, text in enumerate(some)}
         self.expect([f"{path}: nobody can read which libraries it names (…" for path in files], files, said=[], address=NOWHERE)
-        self.expect([], FINE | {"Cargo.toml": "[["}, said=[ONE, LAST])
+        self.expect([], FINE | {"Cargo.toml": "[[", "deep/er/Cargo.toml": "[["}, said=[ONE, LAST])
 
 
 class TheAnswer(Played):
@@ -254,21 +255,23 @@ class TheAnswer(Played):
     def test_a_licence_that_is_not_good(self):
         reasons = [f"Cargo.lock: nobody knows the licence of {name} 1.0.0" for name in ("unknown", "empty", "without")]
         reasons += [unlisted("strange"), unlisted("half-good"), "a/Cargo.lock: nobody knows the licence of unknown 1.0.0"]
-        reasons += [unlisted("mixed", "MIT AND GPL-3.0-only")]
-        files = {"Cargo.lock": cargo("unknown", "empty", "without", "fine", "mixed", "half-good", "strange")}
-        said = ["Cargo.lock: 7 libraries, GPL-3.0-only 2, MIT 2, MIT AND GPL-3.0-only 1, UNKNOWN 3", "a/Cargo.lock: 1 libraries, UNKNOWN 1"]
+        reasons += [unlisted("mixed", "MIT AND GPL-3.0-only"), unlisted("disputed", "ISC")]  # we would take ISC, but osv-scanner would not
+        files = {"Cargo.lock": cargo("unknown", "empty", "without", "fine", "mixed", "half-good", "strange", "disputed")}
+        said = ["Cargo.lock: 8 libraries, GPL-3.0-only 2, ISC 1, MIT 2, MIT AND GPL-3.0-only 1, UNKNOWN 3"]
+        said += ["a/Cargo.lock: 1 libraries, UNKNOWN 1"]
         self.expect(reasons, files | {"a/Cargo.lock": cargo("unknown")}, said=[*said, LAST])
 
     def test_an_expression_about_which_osv_scanner_is_quiet(self):
         """AND needs every side, OR needs one, and AND binds closer. What is no expression, or says nothing, is never good."""
-        good = ["(MIT)", "GPL-3.0-only OR MIT", "MIT OR Something-Strange", "((ISC) AND (GPL-3.0-only OR MIT))"]
-        good += ["GPL-3.0-only AND ISC OR MIT", "MIT OR ISC AND GPL-3.0-only"]
+        good = ["(MIT)", "GPL-3.0-only OR GPL-2.0+ OR MIT", "MIT OR Something-Strange", "((ISC) AND (GPL-3.0-only OR MIT))"]
+        good += ["GPL-3.0-only AND ISC OR MIT", "(GPL-3.0-only AND ISC OR MIT)", "MIT OR ISC AND GPL-3.0-only"]
         wrong = ["GPL-3.0-only", "MIT AND Something-Strange", "Something-Strange AND ISC AND MIT", "GPL-2.0-only OR GPL-3.0-only"]
         wrong += ["(MIT OR ISC) AND GPL-3.0-only", "GPL-3.0-only AND (ISC OR MIT)", "MIT-Modern-Variant", "MIT+", "mit", "MIT or ISC"]
-        wrong += ["", " ", "()", "(MIT", "MIT)", "MIT OR (ISC", "(MIT OR) ISC", "MIT ISC", "MIT/ISC", "MIT,", "MIT OR", "OR MIT"]
-        wrong += ["MIT OR OR ISC", "MIT OR AND", "MIT\tOR ISC", "(" * 9999 + "MIT" + ")" * 9999, "non-standard", "MIT OR NOASSERTION"]
-        wrong += ["NONE OR MIT", "LicenseRef-Own OR MIT", "MIT OR DocumentRef-a:LicenseRef-b", "Apache-2.0 WITH LLVM-exception"]
-        wrong += ["WITH OR MIT", "MIT OR ISC WITH", "MIT OR ISC WITH AND", "MIT OR ISC WITH LicenseRef-Own", "(MIT) WITH LLVM-exception"]
+        wrong += ["", " ", "()", "(MIT", "MIT)", "MIT OR (ISC", "(MIT OR) ISC", "(MIT ISC", "MIT ISC", "MIT/ISC", "MIT,", "MIT OR"]
+        wrong += ["OR MIT", "MIT OR OR ISC", "MIT OR OR", "MIT OR AND", "MIT\tOR ISC", "(" * 9999 + "MIT" + ")" * 9999, "non-standard"]
+        wrong += ["MIT OR NOASSERTION", "NONE OR MIT", "LicenseRef-Own OR MIT", "MIT OR DocumentRef-a:LicenseRef-b", "WITH OR MIT"]
+        wrong += ["Apache-2.0 WITH LLVM-exception", "(MIT) WITH LLVM-exception", "MIT OR ISC WITH", "MIT OR ISC WITH AND"]
+        wrong += ["MIT OR ISC WITH LicenseRef-Own"]
         quiet = {f"good-{number}": [licence] for number, licence in enumerate(good)} | {"both": ["MIT", "GPL-3.0-only"]}
         quiet |= {f"wrong-{number}": [licence] for number, licence in enumerate(wrong)}
         reasons = [unlisted(f"wrong-{number}", licence.replace("\t", r"\t")) for number, licence in enumerate(wrong)]

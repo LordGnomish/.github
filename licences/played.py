@@ -31,7 +31,7 @@ import tomllib
 from pathlib import Path
 
 LICENCES = {"strange": ["GPL-3.0-only"], "half-good": ["MIT", "GPL-3.0-only"], "unknown": ["UNKNOWN"], "empty": [], "without": None}
-LICENCES |= {"mixed": ["MIT AND GPL-3.0-only"], "with-an-exception": ["Apache-2.0 WITH LLVM-exception"]}
+LICENCES |= {"mixed": ["MIT AND GPL-3.0-only"], "with-an-exception": ["Apache-2.0 WITH LLVM-exception"], "disputed": ["ISC"]}
 QUIET = json.loads(os.environ.get("QUIET", "{}"))
 
 
