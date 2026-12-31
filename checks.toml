@@ -47,7 +47,7 @@ tests = [
 ]
 
 [checks.workflows]
-files = ["action.yml", "test_workflows.py", "workflows.py"]
+files = ["action.yml", "test_names.py", "test_workflows.py", "workflows.py"]
 tests = [
     "test_workflows.TheCheck.test_github_is_asked_and_a_lock_that_fits_is_green", "test_workflows.TheCheck.test_github_is_asked_and_the_commit_of_another_version_is_red",
     "test_workflows.TheCheck.test_when_github_does_not_answer_it_says_so", "test_workflows.TheCheck.test_only_a_plain_yes_is_a_yes",
@@ -73,11 +73,41 @@ tests = [
     "test_workflows.TheCheck.test_an_expired_exception_is_red", "test_workflows.TheCheck.test_a_stale_exception_is_red",
     "test_workflows.TheCheck.test_a_first_exception_can_be_added_for_a_finding_of_the_base",
     "test_workflows.TheCheck.test_an_exception_that_the_base_does_not_have_excuses_nothing", "test_workflows.TheCheck.test_one_exception_cannot_excuse_a_second_occurrence",
+    "test_workflows.TheCheck.test_runner_values_from_include", "test_workflows.TheCheck.test_every_pair_of_names_that_can_be_the_same_is_one_finding",
+    "test_workflows.TheCheck.test_which_names_can_be_the_same", "test_workflows.TheCheck.test_an_old_exception_does_not_cover_a_third_check_with_the_same_name",
+    "test_names.Names.test_github_table", "test_names.Names.test_value_table", "test_names.Names.test_include_exclude", "test_names.Names.test_none",
+    "test_names.Names.test_no_matrix", "test_names.Names.test_any", "test_names.Names.test_matrix_values", "test_names.Names.test_same_name",
+    "test_names.Names.test_what_nobody_knows_can_be_everything", "test_names.Names.test_blanks_beside_an_empty_value",
+    "test_names.Names.test_a_name_that_is_empty_or_no_text", "test_names.Names.test_too_many_combinations",
+    "test_names.Names.test_a_partly_known_name_is_compared_with_every_other", "test_names.Names.test_large_matrices_are_compared_fast",
+    "test_names.Names.test_skipped_table", "test_names.Names.test_a_skipped_name_that_nobody_has_seen",
+    "test_names.Names.test_letters_table", "test_names.Names.test_letters_of_other_keys",
+    "test_names.Findings.test_two_jobs_one_file", "test_names.Findings.test_two_jobs_two_files", "test_names.Findings.test_three_jobs",
+    "test_names.Findings.test_moved_jobs", "test_names.Findings.test_one_matrix", "test_names.Findings.test_matrix_cannot_be_known",
+    "test_names.Findings.test_called_workflow_two_jobs", "test_names.Findings.test_called_workflow_green_with_others",
+    "test_names.Findings.test_an_old_exception_covers_nothing_new", "test_names.Findings.test_both_exact_jobs",
+    "test_names.Findings.test_the_order_in_the_file_changes_nothing",
+    "test_names.Findings.test_what_is_more_than_20_pairs_has_no_exception",
+    "test_names.Findings.test_an_exception_for_one_pair_of_a_matrix_covers_no_other",
+    "test_names.Findings.test_an_exception_for_one_pair_covers_no_other_with_the_same_words",
+    "test_names.Findings.test_an_exception_for_two_jobs_covers_no_other_pair_of_them",
+    "test_names.Findings.test_a_skipped_job_has_the_name_of_another", "test_names.Findings.test_a_job_and_the_same_job_skipped_are_no_pair",
+    "test_names.Findings.test_an_exception_for_two_jobs_covers_no_skipped_one",
+    "test_names.Findings.test_a_matrix_that_nobody_knows_has_no_exception",
 ]
 
 [checks.known-holes]
-files = ["action.yml", "known_holes.py", "test_known_holes.py"]
+files = ["action.yml", "known_holes.py", "programs.py", "test_known_holes.py"]
 tests = [
+    "test_known_holes.Programs.test_every_file", "test_known_holes.Programs.test_not_looked_at",
+    "test_known_holes.Programs.test_two_kinds_in_one_file", "test_known_holes.Programs.test_every_program_of_the_table",
+    "test_known_holes.Programs.test_where_a_tag_ends", "test_known_holes.Programs.test_the_order",
+    "test_known_holes.Programs.test_a_made_lock_file_is_not_one", "test_known_holes.Programs.test_a_hole_entry_for_a_download",
+    "test_known_holes.Programs.test_a_program_not_in_the_table", "test_known_holes.Programs.test_an_entry_and_its_base",
+    "test_known_holes.Programs.test_an_entry_that_nothing_needs", "test_known_holes.Programs.test_an_entry_that_is_not_right",
+    "test_known_holes.Programs.test_a_version_left_open", "test_known_holes.Programs.test_a_name_left_open",
+    "test_known_holes.Programs.test_a_version_osv_scanner_does_not_take", "test_known_holes.Programs.test_a_base_that_nobody_can_look_at",
+    "test_known_holes.Programs.test_a_file_that_git_cannot_read", "test_known_holes.Programs.test_what_it_says",
     "test_known_holes.Holes.test_a_known_hole", "test_known_holes.Holes.test_a_hole_that_comes_with_its_entry", "test_known_holes.Holes.test_an_entry_without_a_hole_in_the_base",
     "test_known_holes.Holes.test_an_entry_for_another_version_or_library", "test_known_holes.Holes.test_an_entry_for_another_lock_file",
     "test_known_holes.Holes.test_an_entry_that_lacks_something_or_is_over", "test_known_holes.Holes.test_an_entry_for_a_hole_that_is_gone",
@@ -86,26 +116,6 @@ tests = [
     "test_known_holes.Holes.test_a_manifest_and_its_lock_file", "test_known_holes.Holes.test_open_requirements", "test_known_holes.Holes.test_what_nobody_can_look_at",
     "test_known_holes.Holes.test_a_log_that_is_not_as_it_should_be", "test_known_holes.Holes.test_a_database_that_is_not_whole", "test_known_holes.Holes.test_an_old_database",
     "test_known_holes.Holes.test_another_checksum", "test_known_holes.Holes.test_an_osv_scanner_toml", "test_known_holes.Holes.test_what_it_says",
-]
-
-[checks.algorithms]
-files = ["action.yml", "algorithms.py", "test_algorithms.py", "test_algorithms_list.py"]
-tests = [
-    "test_algorithms.Names.test_all_names_once", "test_algorithms.Names.test_all_names_in_small_letters",
-    "test_algorithms.Names.test_hyphen_variants", "test_algorithms.Names.test_whole_words_count",
-    "test_algorithms.Names.test_whole_words_do_not_count", "test_algorithms.Names.test_safe_names_do_not_count",
-    "test_algorithms.Files.test_which_files", "test_algorithms.Files.test_only_committed_files_count",
-    "test_algorithms.Files.test_it_says_what_it_has_not_looked_at", "test_algorithms.Files.test_nothing_to_look_at_is_red",
-    "test_algorithms.Files.test_a_content_that_is_no_utf_8", "test_algorithms.Files.test_paths_that_are_not_plain",
-    "test_algorithms.Comments.test_hash_comments", "test_algorithms.Comments.test_slash_comments",
-    "test_algorithms.Comments.test_html_comments", "test_algorithms.Comments.test_python_texts",
-    "test_algorithms.Comments.test_rust_test_modules", "test_algorithms.Comments.test_the_line_behind_a_comment",
-    "test_algorithms_list.TheList.test_one_entry_for_two_names", "test_algorithms_list.TheList.test_name_without_entry",
-    "test_algorithms_list.TheList.test_an_entry_for_another_file", "test_algorithms_list.TheList.test_entry_without_place",
-    "test_algorithms_list.TheList.test_days", "test_algorithms_list.TheList.test_same_name_for_two_purposes",
-    "test_algorithms_list.TheList.test_list_not_right", "test_algorithms_list.TheList.test_a_list_that_is_not_right_is_red_by_itself",
-    "test_algorithms_list.TheList.test_without_list_and_empty_list", "test_algorithms_list.TheList.test_a_list_that_is_only_in_the_folder",
-    "test_algorithms_list.TheList.test_the_example_at_the_top_of_the_program", "test_algorithms_list.TheList.test_the_order_of_the_lines",
 ]
 
 [checks.gates]
