@@ -152,7 +152,8 @@ def entries(*changes):
 
 class Repository(unittest.TestCase):
     def expect(
-        self, reasons, main, change=None, scanner=f"file://{PLACE}/osv-scanner", database=f"file://{PLACE}/database", osv=OSV, action=HERE
+        self, reasons, main, change=None, scanner=f"file://{PLACE}/osv-scanner", database=f"file://{PLACE}/database", osv=OSV,
+        action=HERE, us="Ours"
     ):
         """Main with these files, or a pull request that changes some or takes them away, is red for exactly these reasons, in this order."""
         with tempfile.TemporaryDirectory(dir=PLACE) as place:
@@ -178,6 +179,7 @@ class Repository(unittest.TestCase):
             Path(place, ACTION["path"], "any-folder").mkdir(exist_ok=True)
             ref = "refs/heads/main" if change is None else "refs/pull/1/merge"
             env = {"PATH": f"{PLACE}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(action), "GITHUB_REF": ref}
+            env["GITHUB_REPOSITORY_OWNER"] = us
             line = f"{ACTION['run']} --scanner={scanner} --database={database} --osv={osv}"
             cwd = f"{place}/{ACTION['working-directory']}/any-folder"
             done = subprocess.run(["bash", "-c", line], cwd=cwd, env=env, capture_output=True, text=True, check=False)
@@ -381,6 +383,16 @@ class AskedOsv(Repository):
         ASKED.clear()
         self.expect(["has a known hole"], HOLE, osv="http://127.0.0.1:1/")
         self.expect(["leaves open"] * 2, {"a.sh": fetches("example/tool", "$TAG") + fetches("example/tool", "")})
+        self.assertEqual(ASKED, [])
+
+    def test_the_name_of_our_own_repository(self):
+        ASKED.clear()
+        names = ["ours/tool", "OURS/other", "$OWNER/tool", "${{ github.repository }}", "/ours/tool", "ours/tool/"]
+        files = {"a.sh": "".join(fetches(name, "v1.0.0") for name in names)}
+        entry = [{"name": name, "tags": ["v1.0.0"]} for name in names]
+        self.expect(GREEN, files | keepers(*entry))
+        self.expect(["nobody looks after it"] * len(names), files)
+        self.expect(["GITHUB_REPOSITORY_OWNER does not say which repositories are our own"], TOOL | keepers(), us="")
         self.assertEqual(ASKED, [])
 
     def test_an_osv_that_does_not_answer(self):

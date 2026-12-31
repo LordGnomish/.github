@@ -23,8 +23,9 @@ Whether a lock file fits its manifest is not looked at here: cargo --locked and 
 A file can also download a program from the releases at GitHub. When programs.py knows it, osv-scanner is asked about it like
 about a library, and the file with the address stands in the place of the lock file. OSV itself is asked about every one too,
 by its repository and its tag, because it knows holes that no database of osv-scanner has. Such a hole has the kind GIT, and
-the tag is its version. But OSV says the same when it knows no hole and when it does not know the repository. So it is also
-asked about an old version that has holes for sure, and every program that programs.py does not know needs an entry:
+the tag is its version. The name of one of our own repositories never goes there, because it may be a private one, and
+GITHUB_REPOSITORY_OWNER says who we are. OSV says the same when it knows no hole and when it does not know the repository. So it
+is also asked about an old version that has holes for sure, and every program that programs.py does not know needs an entry:
 
     [[program]]
     name = "example/tool"
@@ -278,6 +279,13 @@ def make_locks(asked, place, number):
     return made
 
 
+def foreign(name):
+    """Does this name, in small letters, belong to somebody else? Behind a variable one of our own can stand, and OSV knows no such name."""
+    ours = os.environ.get("GITHUB_REPOSITORY_OWNER") or stop("GITHUB_REPOSITORY_OWNER does not say which repositories are our own")
+    plain = re.fullmatch(r"([\w.-]+)/[\w.-]+", name)
+    return plain and plain[1] != ours.lower()
+
+
 @functools.cache
 def ask_osv(address, name, tag):
     """The numbers of each hole that OSV has for a tag of a repository at GitHub. Both commits get the same answer."""
@@ -326,7 +334,7 @@ def ask(commit, scanner, database, osv):
         print(f"{commit.name} downloads {', '.join(f'{one.name} {one.tag} ({one.file})' for one in commit.downloads)}")
     holes, unmaintained = sort_out(libraries + [(made[copy], library) for copy, library in answers if copy in made])
     for download in commit.downloads:
-        if programs.fixed(download.tag):
+        if programs.fixed(download.tag) and foreign(download.name):
             holes += osv_holes(download, osv, holes)
     return libraries, holes, unmaintained
 

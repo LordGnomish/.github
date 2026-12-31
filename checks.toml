@@ -110,7 +110,7 @@ tests = [
     "test_known_holes.Programs.test_a_file_that_git_cannot_read", "test_known_holes.Programs.test_what_it_says",
     "test_known_holes.AskedOsv.test_a_hole_that_no_database_has", "test_known_holes.AskedOsv.test_a_hole_has_one_sentence",
     "test_known_holes.AskedOsv.test_a_name_with_capital_letters", "test_known_holes.AskedOsv.test_when_nothing_is_asked",
-    "test_known_holes.AskedOsv.test_an_osv_that_does_not_answer",
+    "test_known_holes.AskedOsv.test_the_name_of_our_own_repository", "test_known_holes.AskedOsv.test_an_osv_that_does_not_answer",
     "test_known_holes.Holes.test_a_known_hole", "test_known_holes.Holes.test_a_hole_that_comes_with_its_entry", "test_known_holes.Holes.test_an_entry_without_a_hole_in_the_base",
     "test_known_holes.Holes.test_an_entry_for_another_version_or_library", "test_known_holes.Holes.test_an_entry_for_another_lock_file",
     "test_known_holes.Holes.test_an_entry_that_lacks_something_or_is_over", "test_known_holes.Holes.test_an_entry_for_a_hole_that_is_gone",
