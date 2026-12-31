@@ -44,6 +44,11 @@ jobs:
     steps:
       - uses: LordGnomish/.github/known-holes@COMMIT
 
+  planted:
+    runs-on: MACHINE
+    steps:
+      - uses: LordGnomish/.github/planted@COMMIT
+
   gates:
     runs-on: MACHINE
     env:
