@@ -15,7 +15,30 @@ import code_scan  # noqa: E402
 
 OVERRIDES = "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES"
 QLPACK = 'name: ours/looks\nversion: 0.0.1\ndependencies:\n  codeql/rust-all: "*"\n'
+RAW = """/**
+ * @id ours/raw
+ * @kind diagnostic
+ */
+class Parsed extends @file {
+  Parsed() {
+    exists(@location_default place |
+      diagnostics(_, _, "semantics", _, _, place) and locations_default(place, this, _, _, _, _)
+    )
+  }
+
+  string toString() { files(this, result) }
+
+  predicate hasLocationInfo(string path, int line, int column, int last, int end) {
+    files(this, path) and line = 0 and column = 0 and last = 0 and end = 0
+  }
+}
+
+from Parsed file
+select file, "no crate has it"
+"""
+SHORT = '/** @id ours/extraction-warnings\n * @kind diagnostic */\nimport codeql.files.FileSystem\nfrom ExtractedFile file where not file.hasSemantics() select file, "no crate has it"\n'
 QUERIES = {
+    "raw": RAW, "short": SHORT,
     "parsed": '/**\n * @id ours/parsed\n * @name Parsed\n * @kind diagnostic\n */\nimport codeql.files.FileSystem\nfrom ExtractedFile f\nwhere not f.hasSemantics()\nselect f, "only parsed"\n',
     "parsed_rust": '/**\n * @id ours/parsed-rust\n * @name Parsed\n * @kind diagnostic\n */\nimport rust\nfrom ExtractedFile f\nwhere not f.hasSemantics()\nselect f, "only parsed"\n',
     "skipped": '/**\n * @id ours/skipped\n * @name Skipped\n * @kind diagnostic\n */\nimport rust\nfrom ExtractedFile f\nwhere f.isSkippedByCompilation()\nselect f, "skipped"\n',
@@ -82,15 +105,15 @@ def timed(name, call, *words):
 
 
 def look_once(program, place, source, name, overrides, queries):
-    """The suite alone, and then the suite and the own query in one call, each with a database that is new to it."""
+    """The suite alone, and with each query in one call, each with a database that is new to it."""
     base, answer = place / f"{name}-base", place / f"{name}.sarif"
     os.environ[OVERRIDES] = overrides
     timed(f"{name}: create", code_scan.run_codeql, program, "rust", "create", base, "--language=rust", "--build-mode=none", f"--source-root={source}")
-    subprocess.run(["cp", "-r", base, f"{base}-2"], check=True)
     suite = "codeql/rust-queries:codeql-suites/rust-security-extended.qls"
-    timed(f"{name}: analyze with the suite and our query", code_scan.run_codeql, program, "rust", "analyze", base, suite, queries[0], "--format=sarif-latest", f"--output={answer}")
-    timed(f"{name}: analyze with the suite", code_scan.run_codeql, program, "rust", "analyze", f"{base}-2", suite, "--format=sarif-latest", f"--output={answer}-2")
-    return answer
+    for number, more in enumerate(([], [queries[0]], [queries[1]], [])):
+        subprocess.run(["cp", "-r", base, f"{base}-{number}"], check=True)
+        words = "the suite", *(one.stem for one in more)
+        timed(f"{name}: analyze with {words}", code_scan.run_codeql, program, "rust", "analyze", f"{base}-{number}", suite, *more, "--format=sarif-latest", f"--output={place / f'{name}-{number}.sarif'}")
 
 
 def look(program, place, source, name, overrides, queries=()):
