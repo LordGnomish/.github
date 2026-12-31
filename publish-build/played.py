@@ -112,23 +112,29 @@ if act.get("fail"):
 elif args[0] == "attestation":
     path = args[2]
     ptype = args[args.index("--predicate-type") + 1] if "--predicate-type" in args else None
-    signed = s.get("signed")
+    signed = s.get("signed") or {}
     if act.get("attest_empty_list"):
         payload = "[]"
     elif act.get("attest_exit1_good"):
-        payload = json.dumps([{"verificationResult": {"statement": {"predicate": (signed or {}).get("predicate"), "predicateType": (signed or {}).get("kind")}}}])
+        payload = json.dumps([{"verificationResult": {"statement": {"predicate": signed.get("predicate"), "predicateType": signed.get("kind"), "subject": signed.get("subject")}}}])
         code = 1
         text = "exit 1 with good stdout"
-    elif not signed or signed.get("path") != path or sha256_file(path) != signed.get("sha256"):
+    elif signed.get("path") != path or sha256_file(path) != signed.get("sha256"):
         code = 1
         text = "not signed"
-    elif ptype is None:
-        payload = json.dumps([{"verificationResult": {"statement": {"predicate": signed.get("predicate"), "predicateType": signed.get("kind")}}}])
-    elif signed.get("kind") != ptype:
+    elif ptype is not None and signed.get("kind") != ptype:
         code = 1
         text = "wrong predicate kind"
     else:
-        payload = json.dumps([{"verificationResult": {"statement": {"predicate": signed.get("predicate"), "predicateType": ptype}}}])
+        subject = signed.get("bom_subject") if ptype is not None else signed.get("subject")
+        right = {
+            "predicate": signed.get("predicate"),
+            "predicateType": ptype if ptype is not None else signed.get("kind"),
+            "subject": subject,
+        }
+        entries = [{"verificationResult": {"statement": m}} for m in signed.get("more", [])]
+        entries.append({"verificationResult": {"statement": right}})
+        payload = json.dumps(entries)
 elif args[0] == "api":
     rest = args[1:]
     joined = " ".join(rest)
@@ -184,13 +190,46 @@ elif args[0] == "api":
         rid = int(rest[2].rsplit("/", 1)[1])
         body = json.loads(stdin.decode("utf-8") or "{}")
         rel = find_release(rid)
-        rel["draft"] = body["draft"]
-        rel["prerelease"] = body["prerelease"]
-        rel["make_latest"] = body.get("make_latest")
-        payload = json.dumps({"id": rid, "draft": False, "prerelease": True})
+        if body == {"draft": True}:
+            rel["draft"] = True
+            payload = json.dumps({"id": rid, "draft": False, "prerelease": True})
+        else:
+            if act.get("side") == "change_draft":
+                rel["tag_name"] = "other-" + TAG
+                rel["target_commitish"] = "b" * 40
+                rel["prerelease"] = False
+            if act.get("side") == "other_public":
+                other_id = max([r["id"] for r in s.get("releases", [])], default=0) + 1
+                other = {
+                    "id": other_id, "tag_name": rel["tag_name"], "draft": False, "prerelease": True,
+                    "assets": [dict(a) for a in rel.get("assets", [])],
+                }
+                s.setdefault("releases", []).append(other)
+            clash = any(
+                r.get("tag_name") == rel.get("tag_name") and not r.get("draft") and r["id"] != rid
+                for r in s.get("releases", [])
+            )
+            if clash:
+                code = 1
+                text = "already_exists"
+            else:
+                for key, value in body.items():
+                    rel[key] = value
+                if s.get("swap"):
+                    for a in rel.get("assets", []):
+                        if a["name"] == s["swap"]:
+                            a["content"] = base64.b64encode(b"other").decode("ascii")
+                            a["size"] = len(b"other")
+                ans = {"id": rel["id"], "draft": rel["draft"], "prerelease": rel["prerelease"]}
+                ans["tag_name"] = rel["tag_name"]
+                ans["target_commitish"] = rel.get("target_commitish")
+                ans["assets"] = [asset_row(a) for a in rel.get("assets", [])]
+                payload = json.dumps(over_ans(ans, s.get("patch_over", {})))
     elif rest[0].startswith("repos/") and "/releases/tags/" in rest[0]:
         tag = rest[0].rsplit("/", 1)[1]
-        rel = next((r for r in s.get("releases", []) if r["tag_name"] == tag), None)
+        rel = next((r for r in s.get("releases", []) if r["tag_name"] == tag and not r.get("draft")), None)
+        if rel is None:
+            rel = next((r for r in s.get("releases", []) if r["tag_name"] == tag), None)
         omit = s.get("omit_final_assets", [])
         rows = [asset_row(a) for a in rel.get("assets", []) if a["name"] not in omit]
         ans = {"id": act.get("final_id", rel["id"]), "tag_name": rel["tag_name"]}
@@ -259,7 +298,7 @@ class Played(unittest.TestCase):
         self.sha = "a" * 40
         self.tag = "build-" + self.sha
         self.repo = "owner/name"
-        self.files = {"a.txt": b"alpha", "bom.json": b'{"a":2,"b":1}', "main.bin": b"main"}
+        self.files = {"a.txt": b"alpha", "bom.json": b'{"a":2,"b":1}', "main.bin": b"\x1f\x8b\x00\xffmain"}
         self.main = "main.bin"
         self.list = "bom.json"
         for name, data in self.files.items():
@@ -278,6 +317,13 @@ class Played(unittest.TestCase):
                 "sha256": hashlib.sha256(self.files[self.main]).hexdigest(),
                 "predicate": json.loads(self.files[self.list].decode()),
                 "kind": "https://cyclonedx.org/bom",
+                "subject": [
+                    {"name": n, "digest": {"sha256": hashlib.sha256(d).hexdigest()}}
+                     for n, d in sorted(self.files.items())
+                ],
+                "bom_subject": [
+                    {"name": self.main, "digest": {"sha256": hashlib.sha256(self.files[self.main]).hexdigest()}}
+                ],
             },
             "corrupt_get": [],
             "omit_final_assets": [],
@@ -334,7 +380,8 @@ class Played(unittest.TestCase):
             elif "-X POST" in s and "git/refs" in s:
                 out.append("create_tag")
             elif "-X PATCH" in s:
-                out.append("patch")
+                body = json.loads(c["stdin"]) if c["stdin"] else {}
+                out.append("take_back" if body == {"draft": True} else "patch")
             elif "/releases/" in s and "/assets/" not in s and "/tags/" not in s:
                 out.append("look_draft")
             elif "/releases/tags/" in s:
@@ -357,11 +404,10 @@ class Played(unittest.TestCase):
     def assert_good_final(self):
         state = json.loads(self.state_path.read_text())
         self.assertEqual(state["tags"], {self.tag: self.sha})
-        rels = state["releases"]
-        self.assertEqual(len(rels), 1)
-        rel = rels[0]
+        public = [rel for rel in state["releases"] if not rel["draft"]]  # a draft of a run that was stopped stays
+        self.assertEqual(len(public), 1)
+        rel = public[0]
         self.assertEqual(rel["tag_name"], self.tag)
-        self.assertFalse(rel["draft"])
         self.assertTrue(rel["prerelease"])
         self.assertEqual([a["name"] for a in rel["assets"]], sorted(self.files))
         self.assertEqual([a["size"] for a in rel["assets"]], [len(self.files[n]) for n in sorted(self.files)])

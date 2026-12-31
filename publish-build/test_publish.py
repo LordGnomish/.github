@@ -13,7 +13,9 @@ class PublishTests(Played):
         calls = self.log()
         patch = self.kinds().index("patch")
         self.assertTrue(all(not c["public"] for c in calls[:patch]))
+        self.assertEqual(len(json.loads(self.state_path.read_text())["releases"]), 1)
         self.assert_good_final()
+        self.assertEqual(r.stderr, "")
         last = r.stdout.strip().splitlines()[-1]
         tokens = [self.tag, self.sha] + [hashlib.sha256(self.files[n]).hexdigest() for n in sorted(self.files)]
         for token in tokens:
@@ -53,15 +55,20 @@ class PublishTests(Played):
         self.assertNotIn("create_tag", self.kinds())
         self.assert_good_final()
 
-    def test_two_old_drafts_are_deleted(self):
+    def test_two_old_drafts_stay(self):
         self.reset()
         for rid in (1, 2):
             self.state["releases"].append({"id": rid, "tag_name": self.tag, "draft": True, "prerelease": True, "assets": []})
         self.save_state()
         r = self.call()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertEqual(self.kinds().count("delete"), 2)
-        self.assert_good_final()
+        self.assertIn("older drafts with this tag: 2", r.stderr)
+        state = json.loads(self.state_path.read_text())
+        drafts = [x for x in state["releases"] if x["tag_name"] == self.tag and x["draft"]]
+        pubs = [x for x in state["releases"] if x["tag_name"] == self.tag and not x["draft"]]
+        self.assertEqual([x["id"] for x in drafts], [1, 2])
+        self.assertEqual(len(pubs), 1)
+        self.assertEqual([a["name"] for a in pubs[0]["assets"]], sorted(self.files))
 
     def test_somebody_else_makes_tag(self):
         self.reset()
@@ -103,9 +110,10 @@ class PublishTests(Played):
         self.assertIn("the list of packages is not the signed one", r.stdout + r.stderr)
 
     def test_predicate_key_order_is_right(self):
+        self.files[self.list] = b'{"b":1,"a":2}'
+        (self.folder / self.list).write_bytes(self.files[self.list])
         self.reset()
-        (self.folder / self.list).write_text('{"b":1,"a":2}')
-        self.state["signed"]["predicate"] = json.loads((self.folder / self.list).read_text())
+        self.state["signed"]["predicate"] = {"a": 2, "b": 1}
         self.save_state()
         r = self.call()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
@@ -146,7 +154,7 @@ class PublishTests(Played):
         self.save_state()
         r = self.call()
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertEqual(self.kinds(), ["match", "list", "final_release", "final_ref"])
+        self.assertEqual(self.kinds(), ["match", "list", "attest", "attest_bom", "final_release", "final_ref"])
         self.assert_good_final()
 
     def test_signature_calls_have_all_words(self):
@@ -202,7 +210,15 @@ class PublishTests(Played):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         i = self.kinds().index("patch")
         body = json.loads(self.log()[i]["stdin"])
-        self.assertEqual(body, {"draft": False, "prerelease": True, "make_latest": "false"})
+        self.assertEqual(body, {
+            "tag_name": self.tag,
+            "target_commitish": self.sha,
+            "name": self.tag,
+            "body": "Built from commit " + self.sha + ".",
+            "draft": False,
+            "prerelease": True,
+            "make_latest": "false",
+        })
 
     def test_upload_answer_wrong_name_or_size(self):
         up = self.expected_kinds().index("upload") + 1
@@ -257,10 +273,10 @@ class PublishTests(Played):
         r = self.call()
         self.assertEqual(r.returncode, 1)
         self.assertIn("the release is not what was looked at", r.stdout + r.stderr)
-        self.assertEqual(self.kinds(), self.expected_kinds()[:-1])
+        self.assertEqual(self.kinds(), self.expected_kinds()[:-1] + ["take_back"])
 
     def test_lost_answer(self):
-        four = ["match", "list", "final_release", "final_ref"]
+        four = ["match", "list", "attest", "attest_bom", "final_release", "final_ref"]
         for kind in ("create_tag", "patch"):
             with self.subTest(kind=kind):
                 self.reset()
@@ -271,12 +287,16 @@ class PublishTests(Played):
                 self.log_path.unlink()
                 r2 = self.call()
                 self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-                self.assert_good_final()
+                state = json.loads(self.state_path.read_text())
+                pubs = [x for x in state["releases"] if x["tag_name"] == self.tag and not x["draft"]]
+                self.assertEqual(len(pubs), 1)
+                self.assertEqual([a["name"] for a in pubs[0]["assets"]], sorted(self.files))
+                self.assertEqual(state["tags"], {self.tag: self.sha})
                 if kind == "patch":
                     self.assertEqual(self.kinds(), four)
 
     def test_another_release_public_already(self):
-        three = ["match", "list", "final_release"]
+        three = ["match", "list", "attest", "attest_bom", "final_release"]
         four = three + ["final_ref"]
         cases = [
             ("digest", {"final_over": {"assets": [{"digest": "sha256:" + "0" * 64}]}}, {}, three),
@@ -286,7 +306,7 @@ class PublishTests(Played):
             ("too_few", {"final_over": {"assets": "fewer"}}, {}, three),
             ("no_prerelease", {"final_over": {"prerelease": False}}, {}, three),
             ("another_id", {"final_over": {"id": 77}}, {}, three),
-            ("tag_moved_since", {}, {"4": {"final_sha": "b" * 40}}, four),
+            ("tag_moved_since", {}, {"6": {"final_sha": "b" * 40}}, four),
         ]
         for name, change, actions, asked in cases:
             with self.subTest(case=name):
