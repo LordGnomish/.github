@@ -156,3 +156,37 @@ tests = [
     "test_gates.TheRun.test_what_lies_here_is_put_together_out_of_main_and_the_head", "test_gates.TheRun.test_a_pull_request_that_was_turned_to_main",
     "test_gates.TheRun.test_what_git_replace_has_put_there_does_not_count", "test_gates.TheAnswers.test_main_has_to_ask_for_its_newest_commit",
 ]
+
+[checks.publish-build]
+files = ["action.yml", "played.py", "publish.py", "test_inputs.py", "test_last_look.py", "test_others.py", "test_publish.py"]
+tests = [
+    "test_inputs.Inputs.test_good_input_goes_on", "test_inputs.Inputs.test_a_name_that_is_not_right", "test_inputs.Inputs.test_a_folder_that_is_not_right",
+    "test_inputs.Inputs.test_how_many_files", "test_inputs.Inputs.test_a_list_of_packages_that_is_none",
+    "test_publish.PublishTests.test_right_run", "test_publish.PublishTests.test_stops_before_and_after_each_call", "test_publish.PublishTests.test_tag_at_other_commit",
+    "test_publish.PublishTests.test_another_release_public_already", "test_publish.PublishTests.test_public_release_at_another_commit",
+    "test_publish.PublishTests.test_tag_at_right_commit_without_release", "test_publish.PublishTests.test_draft_wrong_before_public",
+    "test_publish.PublishTests.test_draft_deleted_after_last_upload", "test_publish.PublishTests.test_final_look_wrong_digest",
+    "test_publish.PublishTests.test_lost_answer", "test_publish.PublishTests.test_input_too_big",
+    "test_publish.PublishTests.test_two_old_drafts_stay", "test_publish.PublishTests.test_somebody_else_makes_tag", "test_publish.PublishTests.test_no_signature",
+    "test_publish.PublishTests.test_other_predicate_kind_only", "test_publish.PublishTests.test_predicate_differs_in_one_value",
+    "test_publish.PublishTests.test_predicate_key_order_is_right", "test_publish.PublishTests.test_asset_comes_back_with_other_bytes",
+    "test_publish.PublishTests.test_asset_missing_at_last_look", "test_publish.PublishTests.test_longer_tag_is_not_ours",
+    "test_publish.PublishTests.test_public_release_on_second_page", "test_publish.PublishTests.test_signature_calls_have_all_words",
+    "test_publish.PublishTests.test_signature_exit1_with_good_list", "test_publish.PublishTests.test_signature_empty_list",
+    "test_publish.PublishTests.test_final_look_wrong", "test_publish.PublishTests.test_patch_body_is_exact",
+    "test_publish.PublishTests.test_upload_answer_wrong_name_or_size", "test_publish.PublishTests.test_id_not_a_number",
+    "test_publish.PublishTests.test_no_input_calls_have_empty_stdin",
+    "test_others.Others.test_signed_subject_wrong", "test_others.Others.test_bom_subject_wrong",
+    "test_others.Others.test_right_entry_comes_second", "test_others.Others.test_two_halves_are_not_one_whole",
+    "test_others.Others.test_public_already_and_not_signed", "test_others.Others.test_swap_goes_back_to_draft",
+    "test_others.Others.test_swap_and_way_back_fails", "test_others.Others.test_each_word_of_the_answer_counts",
+    "test_others.Others.test_draft_words_changed_before_patch", "test_others.Others.test_answer_after_change_lost",
+    "test_others.Others.test_other_run_was_quicker", "test_others.Others.test_uploads_send_bytes",
+    "test_last_look.LastLook.test_each_word_of_the_last_answer_counts", "test_last_look.LastLook.test_release_public_before_the_run",
+    "test_last_look.LastLook.test_release_public_before_the_run_other_file_id_is_fine",
+    "test_last_look.LastLook.test_release_public_before_the_run_without_a_number",
+    "test_last_look.LastLook.test_tag_at_the_beginning", "test_last_look.LastLook.test_tag_ref_at_the_beginning_does_not_count",
+    "test_last_look.LastLook.test_tag_at_its_making", "test_last_look.LastLook.test_tag_at_the_end",
+    "test_last_look.LastLook.test_way_back_is_believed_only_when_it_was_seen", "test_last_look.LastLook.test_bad_input_asks_nothing",
+    "test_last_look.LastLook.test_size_between_look_and_read", "test_last_look.LastLook.test_a_file_is_opened_once",
+]

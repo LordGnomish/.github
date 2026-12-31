@@ -2,6 +2,8 @@
 
 One folder is one check: an action, a script in Python without any package, and its tests. `checks.toml` names every check, its files, and its tests. `tests.py` compares that list with the source and with the tests that ran.
 
+`publish-build` is the one folder that checks nothing. It is the step with which a repository publishes what a job has built and signed. It gets the token of that job, which may write releases there.
+
 **How a repository uses one:** with the full number of a commit, never with `main` and never with a tag.
 
 ```yaml
