@@ -128,27 +128,19 @@ tests = [
     "test_tests_stay.TheTests.test_nothing_is_left_beside_the_program", "test_tests_stay.TheTests.test_what_lies_here",
 ]
 
-[checks.algorithms]
-files = ["action.yml", "algorithms.py", "test_algorithms.py", "test_algorithms_list.py"]
+[checks.code-scan]
+files = ["action.yml", "code_scan.py", "played.py", "test_code_scan.py"]
 tests = [
-    "test_algorithms.Names.test_all_names_once", "test_algorithms.Names.test_all_names_in_small_letters",
-    "test_algorithms.Names.test_hyphen_variants", "test_algorithms.Names.test_whole_words_count",
-    "test_algorithms.Names.test_whole_words_do_not_count", "test_algorithms.Names.test_other_words_for_the_same_kinds",
-    "test_algorithms.Names.test_other_words_that_do_not_count", "test_algorithms.Names.test_safe_names_do_not_count",
-    "test_algorithms.Files.test_which_files", "test_algorithms.Files.test_only_committed_files_count",
-    "test_algorithms.Files.test_it_says_what_it_has_not_looked_at", "test_algorithms.Files.test_nothing_to_look_at_is_red",
-    "test_algorithms.Files.test_a_content_that_is_no_utf_8", "test_algorithms.Files.test_paths_that_are_not_plain",
-    "test_algorithms.Comments.test_hash_comments", "test_algorithms.Comments.test_slash_comments",
-    "test_algorithms.Comments.test_html_comments", "test_algorithms.Comments.test_python_texts",
-    "test_algorithms.Comments.test_rust_test_modules", "test_algorithms.Comments.test_the_line_behind_a_comment",
-    "test_algorithms_list.TheList.test_one_entry_for_two_names", "test_algorithms_list.TheList.test_name_without_entry",
-    "test_algorithms_list.TheList.test_an_entry_for_another_file", "test_algorithms_list.TheList.test_entry_without_place",
-    "test_algorithms_list.TheList.test_days", "test_algorithms_list.TheList.test_an_entry_writes_no_command_for_github",
-    "test_algorithms_list.TheList.test_a_list_that_nobody_protects", "test_algorithms_list.TheList.test_the_reason_of_an_announced_entry",
-    "test_algorithms_list.TheList.test_same_name_for_two_purposes", "test_algorithms_list.TheList.test_list_not_right",
-    "test_algorithms_list.TheList.test_a_list_that_is_not_right_is_red_by_itself",
-    "test_algorithms_list.TheList.test_without_list_and_empty_list", "test_algorithms_list.TheList.test_a_list_that_is_only_in_the_folder",
-    "test_algorithms_list.TheList.test_the_example_at_the_top_of_the_program", "test_algorithms_list.TheList.test_the_order_of_the_lines",
+    "test_code_scan.TheRun.test_each_language", "test_code_scan.TheRun.test_every_ending_counts", "test_code_scan.TheRun.test_a_language_that_is_not_scanned",
+    "test_code_scan.TheRun.test_names_that_are_almost_code", "test_code_scan.TheRun.test_the_words_of_both_commands",
+    "test_code_scan.TheRun.test_only_what_is_committed", "test_code_scan.TheRun.test_a_link_is_no_code_and_nobody_follows_it",
+    "test_code_scan.TheRun.test_attributes_and_git_replace_change_nothing", "test_code_scan.TheRun.test_a_file_with_the_name_of_a_module_of_python_does_not_run",
+    "test_code_scan.TheRun.test_nobody_knows_whether_it_is_public", "test_code_scan.TheRun.test_a_codeql_that_does_not_start",
+    "test_code_scan.TheRun.test_a_command_that_fails", "test_code_scan.TheRun.test_a_command_that_takes_too_long",
+    "test_code_scan.TheRun.test_the_last_20_lines_and_no_sign_that_hides_one", "test_code_scan.TheAnswer.test_a_file_that_was_not_read",
+    "test_code_scan.TheAnswer.test_a_file_that_could_not_be_analyzed", "test_code_scan.TheAnswer.test_an_answer_that_is_not_whole",
+    "test_code_scan.TheAnswer.test_findings", "test_code_scan.TheAnswer.test_a_finding_with_only_what_it_has_to_have_or_with_more",
+    "test_code_scan.TheAnswer.test_no_sign_that_begins_a_line_or_hides_one",
 ]
 
 [checks.gates]
