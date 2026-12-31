@@ -86,6 +86,26 @@ def find_asset(aid):
                 return r, a
     return None, None
 
+def asset_row(a):
+    d = a.get("digest")
+    if d is None and "content" in a:
+        d = "sha256:" + hashlib.sha256(base64.b64decode(a["content"])).hexdigest()
+    return {"id": a["id"], "name": a["name"], "size": a["size"], "state": a.get("state", "uploaded"), "digest": d}
+
+def over_ans(ans, over):
+    over = dict(over or {})
+    want = over.pop("assets", None)
+    rows = ans["assets"]
+    if want == "more":
+        rows = rows + [{"id": 999, "name": "x.bin", "size": 1, "state": "uploaded", "digest": "sha256:x"}]
+    elif want == "fewer":
+        rows = rows[:-1]
+    elif want:
+        rows = [dict(r, **o) if o else r for r, o in zip(rows, want)]
+    ans.update(over)
+    ans["assets"] = rows
+    return ans
+
 if act.get("fail"):
     code = 1
     text = act.get("stderr", "fake failure")
@@ -135,15 +155,21 @@ elif args[0] == "api":
         rel = find_release(rid)
         aid = max([a["id"] for r in s.get("releases", []) for a in r["assets"]], default=0) + 1
         rel["assets"].append({"id": aid, "name": name, "size": len(stdin), "content": base64.b64encode(stdin).decode("ascii")})
+        if s.get("vanish_after") == name:
+            s["releases"] = [r for r in s["releases"] if r["id"] != rid]
         payload = json.dumps({"id": act.get("upload_id", aid), "name": act.get("upload_name", name), "size": act.get("upload_size", len(stdin))})
     elif rest[0].startswith("repos/") and "/releases/assets/" in rest[0]:
         aid = int(rest[0].rsplit("/", 1)[1])
         rel, asset = find_asset(aid)
-        data = base64.b64decode(asset["content"])
-        if asset["name"] in s.get("corrupt_get", []):
-            data = bytes([data[0] ^ 1]) + data[1:] if data else b"x"
-        payload = data
-        is_bytes = True
+        if asset is None:
+            code = 1
+            text = "asset not found"
+        else:
+            data = base64.b64decode(asset["content"])
+            if asset["name"] in s.get("corrupt_get", []):
+                data = bytes([data[0] ^ 1]) + data[1:] if data else b"x"
+            payload = data
+            is_bytes = True
     elif rest[0] == "-X" and rest[1] == "POST" and "/git/refs" in rest[2]:
         body = json.loads(stdin.decode("utf-8") or "{}")
         ref = body["ref"]
@@ -166,8 +192,21 @@ elif args[0] == "api":
         tag = rest[0].rsplit("/", 1)[1]
         rel = next((r for r in s.get("releases", []) if r["tag_name"] == tag), None)
         omit = s.get("omit_final_assets", [])
-        assets = [{"id": a["id"], "name": a["name"], "size": a["size"]} for a in rel["assets"] if a["name"] not in omit]
-        payload = json.dumps({"id": act.get("final_id", rel["id"]), "tag_name": rel["tag_name"], "draft": act.get("final_draft", rel["draft"]), "prerelease": act.get("final_prerelease", rel["prerelease"]), "assets": assets})
+        rows = [asset_row(a) for a in rel.get("assets", []) if a["name"] not in omit]
+        ans = {"id": act.get("final_id", rel["id"]), "tag_name": rel["tag_name"]}
+        ans["draft"] = act.get("final_draft", rel["draft"])
+        ans["prerelease"] = act.get("final_prerelease", rel["prerelease"])
+        ans["target_commitish"] = rel.get("target_commitish")
+        ans["assets"] = rows
+        payload = json.dumps(over_ans(ans, s.get("final_over", {})))
+    elif rest[0].startswith("repos/") and "/releases/" in rest[0]:
+        rid = int(rest[0].rsplit("/", 1)[1])
+        rel = find_release(rid) or {"id": 0, "draft": False, "prerelease": False, "tag_name": "", "assets": []}
+        ans = {"id": rel["id"], "draft": rel["draft"], "prerelease": rel["prerelease"]}
+        ans["tag_name"] = rel["tag_name"]
+        ans["target_commitish"] = rel.get("target_commitish")
+        ans["assets"] = [asset_row(a) for a in rel.get("assets", [])]
+        payload = json.dumps(over_ans(ans, s.get("draft_over", {})))
     elif rest[0].startswith("repos/") and "/git/ref/tags/" in rest[0]:
         tag = rest[0].rsplit("/", 1)[1]
         if tag in s.get("tags", {}):
@@ -181,6 +220,10 @@ elif args[0] == "api":
 else:
     code = 2
     text = "unknown call"
+
+if act.get("fail_after"):
+    code = 1
+    text = act.get("stderr", "fake failure")
 
 save(s)
 with open(LOG, "a", encoding="utf-8") as f:
@@ -292,6 +335,8 @@ class PublishTests(unittest.TestCase):
                 out.append("create_tag")
             elif "-X PATCH" in s:
                 out.append("patch")
+            elif "/releases/" in s and "/assets/" not in s and "/tags/" not in s:
+                out.append("look_draft")
             elif "/releases/tags/" in s:
                 out.append("final_release")
             elif "/git/ref/tags/" in s:
@@ -306,7 +351,7 @@ class PublishTests(unittest.TestCase):
         kinds = ["match", "list", "attest", "attest_bom", "create_draft"]
         for name in sorted(self.files):
             kinds += ["upload", "get_asset"]
-        kinds += ["create_tag", "patch", "final_release", "final_ref"]
+        kinds += ["create_tag", "look_draft", "patch", "final_release", "final_ref"]
         return kinds
 
     def assert_good_final(self):
@@ -352,15 +397,9 @@ class PublishTests(unittest.TestCase):
                     r = self.call(actions={str(n): {when: True}})
                     self.assertEqual(r.returncode, -9)
                     self.assert_no_bad_public()
-                    state = json.loads(self.state_path.read_text())
-                    public = any(x["tag_name"] == self.tag and not x["draft"] for x in state["releases"])
                     r2 = self.call()
-                    if public:
-                        self.assertEqual(r2.returncode, 1)
-                        self.assertIn("the release is public already, nothing is changed", r2.stdout + r2.stderr)
-                    else:
-                        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
-                        self.assert_good_final()
+                    self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+                    self.assert_good_final()
 
     def test_tag_at_other_commit(self):
         self.reset()
@@ -373,18 +412,6 @@ class PublishTests(unittest.TestCase):
         state = json.loads(self.state_path.read_text())
         self.assertEqual(state["tags"], {self.tag: "b" * 40})
         self.assertEqual(state["releases"], [])
-
-    def test_public_release_already(self):
-        self.reset()
-        self.state["releases"].append({"id": 1, "tag_name": self.tag, "draft": False, "prerelease": True, "assets": []})
-        self.save_state()
-        r = self.call()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("the release is public already, nothing is changed", r.stdout + r.stderr)
-        self.assertEqual(self.kinds(), ["match", "list"])
-        state = json.loads(self.state_path.read_text())
-        self.assertEqual(len(state["releases"]), 1)
-        self.assertFalse(state["releases"][0]["draft"])
 
     def test_tag_at_right_commit_without_release(self):
         self.reset()
@@ -482,12 +509,14 @@ class PublishTests(unittest.TestCase):
 
     def test_public_release_on_second_page(self):
         self.reset()
-        self.state["release_pages"] = [[], [{"id": 99, "tag_name": self.tag, "draft": False, "prerelease": True}]]
+        self.make_public()
+        there = self.state["releases"][0]["id"]
+        self.state["release_pages"] = [[], [{"id": there, "tag_name": self.tag, "draft": False, "prerelease": True}]]
         self.save_state()
         r = self.call()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("the release is public already, nothing is changed", r.stdout + r.stderr)
-        self.assertEqual(len(self.log()), 2)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual(self.kinds(), ["match", "list", "final_release", "final_ref"])
+        self.assert_good_final()
 
     def test_signature_calls_have_all_words(self):
         r = self.call()
@@ -569,6 +598,131 @@ class PublishTests(unittest.TestCase):
                 r = self.call(actions=actions)
                 self.assertEqual(r.returncode, 1)
                 self.assert_no_bad_public()
+
+    def make_public(self):
+        r = self.call()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.log_path.unlink()
+        self.state = json.loads(self.state_path.read_text())
+
+    def assert_draft_wrong(self, over):
+        self.reset()
+        self.state["draft_over"] = over
+        self.save_state()
+        r = self.call()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the draft is not what was sent", r.stdout + r.stderr)
+        kinds = self.expected_kinds()
+        self.assertEqual(self.kinds(), kinds[:kinds.index("patch")])
+        state = json.loads(self.state_path.read_text())
+        self.assertFalse(any(x["tag_name"] == self.tag and not x["draft"] for x in state["releases"]))
+
+    def test_draft_wrong_before_public(self):
+        cases = [
+            ("id", {"id": 999}),
+            ("draft", {"draft": False}),
+            ("prerelease", {"prerelease": False}),
+            ("tag", {"tag_name": "other-tag"}),
+            ("commit", {"target_commitish": "b" * 40}),
+            ("too_much", {"assets": "more"}),
+            ("too_few", {"assets": "fewer"}),
+            ("asset_id", {"assets": [{"id": 999}]}),
+            ("asset_name", {"assets": [{"name": "other.txt"}]}),
+            ("asset_size", {"assets": [{"size": 999}]}),
+            ("asset_digest", {"assets": [{"digest": "sha256:" + "0" * 64}]}),
+            ("asset_state", {"assets": [{"state": "starter"}]}),
+            ("asset_digest_null", {"assets": [{"digest": None}]}),
+        ]
+        for name, over in cases:
+            with self.subTest(case=name):
+                self.assert_draft_wrong(over)
+
+    def test_final_look_wrong_digest(self):
+        self.reset()
+        self.state["final_over"] = {"assets": [{"digest": "sha256:" + "0" * 64}]}
+        self.save_state()
+        r = self.call()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the release is not what was looked at", r.stdout + r.stderr)
+        self.assertEqual(self.kinds(), self.expected_kinds()[:-1])
+
+    def test_lost_answer(self):
+        four = ["match", "list", "final_release", "final_ref"]
+        for kind in ("create_tag", "patch"):
+            with self.subTest(kind=kind):
+                self.reset()
+                n = self.expected_kinds().index(kind) + 1
+                r = self.call(actions={str(n): {"fail_after": True}})
+                self.assertEqual(r.returncode, 1)
+                self.assert_no_bad_public()
+                self.log_path.unlink()
+                r2 = self.call()
+                self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+                self.assert_good_final()
+                if kind == "patch":
+                    self.assertEqual(self.kinds(), four)
+
+    def test_another_release_public_already(self):
+        three = ["match", "list", "final_release"]
+        four = three + ["final_ref"]
+        cases = [
+            ("digest", {"final_over": {"assets": [{"digest": "sha256:" + "0" * 64}]}}, {}, three),
+            ("too_much", {"final_over": {"assets": "more"}}, {}, three),
+            ("too_few", {"final_over": {"assets": "fewer"}}, {}, three),
+            ("no_prerelease", {"final_over": {"prerelease": False}}, {}, three),
+            ("another_id", {"final_over": {"id": 77}}, {}, three),
+            ("tag_moved_since", {}, {"4": {"final_sha": "b" * 40}}, four),
+        ]
+        for name, change, actions, asked in cases:
+            with self.subTest(case=name):
+                self.reset()
+                self.make_public()
+                self.state.update(change)
+                self.assert_nothing_changes(actions, asked, "another release is public already, nothing is changed")
+
+    def test_public_release_at_another_commit(self):
+        self.make_public()
+        self.state["tags"][self.tag] = "b" * 40
+        self.assert_nothing_changes({}, ["match"], "the tag stands at another commit")
+
+    def assert_nothing_changes(self, actions, asked, sentence):
+        self.save_state()
+        before = self.state_path.read_text()
+        r = self.call(actions=actions)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr.strip(), sentence)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.kinds(), asked)
+        self.assertEqual(self.state_path.read_text(), before)
+
+    def test_draft_deleted_after_last_upload(self):
+        self.reset()
+        self.state["vanish_after"] = sorted(self.files)[-1]
+        self.save_state()
+        r = self.call()
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("patch", self.kinds())
+        self.assert_no_bad_public()
+        state = json.loads(self.state_path.read_text())
+        self.assertEqual(state["releases"], [])
+
+    def test_input_too_big(self):
+        big = 200 * 1024 * 1024
+        cases = [("one", [("big.bin", big + 1)]), ("all", [("b%d.bin" % i, big) for i in range(3)])]
+        for name, bigs in cases:
+            with self.subTest(case=name):
+                self.reset()
+                folder = self.root / name
+                folder.mkdir()
+                for fname, data in self.files.items():
+                    (folder / fname).write_bytes(data)
+                for fname, size in bigs:
+                    with open(folder / fname, "wb") as f:
+                        f.truncate(size)
+                r = self.call(folder=folder)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("the input is not right", r.stdout + r.stderr)
+                self.assertEqual(self.log(), [])
 
     def test_no_input_calls_have_empty_stdin(self):
         r = self.call()
