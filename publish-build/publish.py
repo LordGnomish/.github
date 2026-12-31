@@ -1,12 +1,16 @@
 """Puts what a job has built and signed onto the page of releases, and makes it public only when it has come back unchanged.
 
-The folder PUBLISH_FOLDER has at most 20 ordinary files. PUBLISH_MAIN is the one that actions/attest has signed, and
+The folder PUBLISH_FOLDER has at most 20 ordinary files. One signed statement names every file in it with its checksum.
+PUBLISH_MAIN is the one that actions/attest has signed, and
 PUBLISH_LIST its list of packages in the form of CycloneDX. The release and its tag are called build-COMMIT.
 
 First it asks whether the tag stands at another commit and whether there is a public release already. Then both signatures
 have to be there: made by this workflow, on main, for this commit, and on a machine of GitHub. The files go into a draft
-that nobody else can see. Each one is fetched again and compared byte for byte. Only then come the tag and the public
-pre-release, and both are looked at once more. What is public is never changed. After a stop the same job can run again.
+that nobody else can see; older drafts are left alone and nothing is deleted. Each one is fetched again and compared
+byte for byte. Only then come the tag and the public pre-release. The answer that makes it public and the two answers after
+it are checked against what was looked at. If one shows a concurrent change, only the release this run has made public
+becomes a draft again. A command that cannot be finished takes nothing back. What was public before is never changed.
+After a stop the same job can run again.
 """
 import hashlib
 import json
@@ -199,7 +203,16 @@ def existing(repo, commit, tag, ref_name):
     drafts, public = release_lists(repo, tag)
     return tag_exists, drafts, public
 
-def signatures(folder, main_name, repo, commit, workflow, predicate):
+def subject_matches(entry, expected):
+    try:
+        subject = entry["verificationResult"]["statement"]["subject"]
+        found = [(item["name"], item["digest"]["sha256"]) for item in subject]
+        wanted = [(item["name"], item["digest"][7:]) for item in expected]
+        return sorted(found) == sorted(wanted)
+    except (KeyError, TypeError):
+        return False
+
+def signatures(folder, main_name, repo, commit, workflow, predicate, expected):
     base = [
         "attestation", "verify", os.path.join(folder, main_name), "--repo", repo,
         "--signer-workflow", f"{repo}/{workflow}", "--source-ref", "refs/heads/main",
@@ -207,29 +220,30 @@ def signatures(folder, main_name, repo, commit, workflow, predicate):
     ]
     signed = verification(base)
     need(isinstance(signed, list), SIGN)
-    need(len(signed) > 0, SIGN)
+    need(any(subject_matches(entry, expected) for entry in signed), SIGN)
     listed = verification(base + ["--predicate-type", "https://cyclonedx.org/bom"])
     need(isinstance(listed, list), BOM)
     wanted = json.dumps(predicate, sort_keys=True, separators=(",", ":"))
-    same = False
+    main = [item for item in expected if item["name"] == main_name]
     for entry in listed:
+        if not subject_matches(entry, main):
+            continue
         try:
             candidate = entry["verificationResult"]["statement"]["predicate"]
         except (KeyError, TypeError):
             continue
         candidate_text = json.dumps(candidate, sort_keys=True, separators=(",", ":"))
         if candidate_text == wanted:
-            same = True
-            break
-    need(same, BOM)
+            return
+    need(False, BOM)
 
-def upload(folder, repo, release_id, contents, item):
+def upload(repo, release_id, contents, item):
     name = item["name"]
     url = f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name={name}"
     asset = api([
         "api", "-X", "POST", url, "-H", "Content-Type:application/octet-stream",
-        "--input", os.path.join(folder, name),
-    ])
+        "-H", f"Content-Length:{item['size']}", "--input", "-",
+    ], contents[name])
     need(isinstance(asset, dict))
     message = f"{name} arrived with another name or size"
     need(asset.get("name") == name and asset.get("size") == item["size"], message)
@@ -240,9 +254,7 @@ def upload(folder, repo, release_id, contents, item):
     ])
     need(returned == contents[name], f"{name} came back with other bytes")
 
-def make_draft(folder, contents, repo, commit, tag, drafts, expected):
-    for draft_id in drafts:
-        out(["api", "-X", "DELETE", f"repos/{repo}/releases/{draft_id}"])
+def make_draft(contents, repo, commit, tag, expected):
     request = {
         "tag_name": tag, "target_commitish": commit, "name": tag,
         "body": f"Built from commit {commit}.", "draft": True, "prerelease": True,
@@ -250,8 +262,21 @@ def make_draft(folder, contents, repo, commit, tag, drafts, expected):
     created = api(["api", "-X", "POST", f"repos/{repo}/releases", "--input", "-"], payload(request))
     release_id = identifier(created["id"])
     for item in expected:
-        upload(folder, repo, release_id, contents, item)
+        upload(repo, release_id, contents, item)
     return release_id
+
+def public_answer_is_right(value, release_id, expected, commit, tag):
+    need(isinstance(value, dict), FINAL)
+    need(value.get("id") == release_id, FINAL)
+    need(value.get("tag_name") == tag, FINAL)
+    need(value.get("target_commitish") == commit, FINAL)
+    need(value.get("draft") is False, FINAL)
+    need(value.get("prerelease") is True, FINAL)
+    wanted = [
+        (asset["id"], asset["name"], asset["size"], "uploaded", asset["digest"])
+        for asset in expected
+    ]
+    check_assets(value, wanted, ("id", "name", "size", "state", "digest"), FINAL)
 
 def look_at_public(repo, commit, tag, release_id, expected, message=FINAL):
     last = api(["api", f"repos/{repo}/releases/tags/{tag}"])
@@ -261,6 +286,18 @@ def look_at_public(repo, commit, tag, release_id, expected, message=FINAL):
     need(isinstance(reference.get("object"), dict), message)
     need(reference["object"].get("sha") == commit, message)
 
+def undo_public(repo, release_id):
+    try:
+        result = gh([
+            "api", "-X", "PATCH", f"repos/{repo}/releases/{release_id}", "--input", "-",
+        ], payload({"draft": True}))
+        reverted = result.returncode == 0
+    except Halt:
+        reverted = False
+    if reverted:
+        raise Halt(FINAL + ", it is a draft again")
+    raise Halt(FINAL + ", and it is still public")
+
 def make_public(repo, commit, tag, ref_name, tag_exists, release_id, expected):
     if not tag_exists:
         out(
@@ -269,11 +306,21 @@ def make_public(repo, commit, tag, ref_name, tag_exists, release_id, expected):
         )
     draft = api(["api", f"repos/{repo}/releases/{release_id}"])
     draft_is_right(draft, release_id, expected, commit, tag)
-    out(
-        ["api", "-X", "PATCH", f"repos/{repo}/releases/{release_id}", "--input", "-"],
-        payload({"draft": False, "prerelease": True, "make_latest": "false"}),
-    )
-    look_at_public(repo, commit, tag, release_id, expected)
+    request = {
+        "tag_name": tag, "target_commitish": commit, "name": tag,
+        "body": f"Built from commit {commit}.", "draft": False, "prerelease": True,
+        "make_latest": "false",
+    }
+    try:
+        published = api([
+            "api", "-X", "PATCH", f"repos/{repo}/releases/{release_id}", "--input", "-",
+        ], payload(request))
+        public_answer_is_right(published, release_id, expected, commit, tag)
+        look_at_public(repo, commit, tag, release_id, expected)
+    except Halt as error:
+        if str(error) != FINAL:
+            raise
+        undo_public(repo, release_id)
 
 def execute():
     folder, main_name, list_name, repo, commit, workflow = options()
@@ -282,14 +329,15 @@ def execute():
     tag = "build-" + commit
     ref_name = "refs/tags/" + tag
     tag_exists, drafts, public = existing(repo, commit, tag, ref_name)
+    signatures(folder, main_name, repo, commit, workflow, predicate, expected)
     if public is not None:
         look_at_public(repo, commit, tag, public.get("id"), expected, PUBLIC)
-        report(tag, commit, expected)
-        return
-    signatures(folder, main_name, repo, commit, workflow, predicate)
-    release_id = make_draft(folder, contents, repo, commit, tag, drafts, expected)
-    make_public(repo, commit, tag, ref_name, tag_exists, release_id, expected)
+    else:
+        release_id = make_draft(contents, repo, commit, tag, expected)
+        make_public(repo, commit, tag, ref_name, tag_exists, release_id, expected)
     report(tag, commit, expected)
+    if drafts:
+        print(f"older drafts with this tag: {len(drafts)}", file=sys.stderr)
 
 def main():
     try:
