@@ -1,52 +1,31 @@
-# A trial that never goes into main: which names does GitHub give to the jobs of a matrix? The second part.
 name: Names of jobs
 on:
   pull_request:
 permissions: {}
 jobs:
-  empties:
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: ["", x]
-        w: [null, y]
-    steps: [{run: "true"}]
-  long-values:
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac]
-    steps: [{run: "true"}]
-  long-expression:
-    name: ${{ matrix.v }}
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        v: [nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn1, nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn2]
-    steps: [{run: "true"}]
-  long-plain:
-    name: pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
+  hundred:
+    name: hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
     runs-on: ubuntu-24.04
     steps: [{run: "true"}]
-  spaces:
-    name: "  two  spaces ${{ matrix.v }}  "
+  hundred-values:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        v: [x, null, " y "]
+        v: [vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv, wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww]
     steps: [{run: "true"}]
-  calls:
-    uses: ./.github/workflows/called.yml
-    strategy:
-      matrix:
-        v: [x, null]
-  calls-named:
-    name: called for ${{ matrix.v }}
-    uses: ./.github/workflows/called.yml
-    strategy:
-      matrix:
-        v: [x]
-  quoted:
-    name: only 'text' ${{ 'and a text' }}
+  nested:
     runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        thing: [{one: "", two: x}, [null, y, ""], {a: {b: ""}, c: z}, [["", null], v]]
+    steps: [{run: "true"}]
+  excluded:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        a: [1, 2, true, "1"]
+        exclude:
+          - {a: 2, b: x}
+          - {a: true}
+          - {a: "1"}
     steps: [{run: "true"}]
