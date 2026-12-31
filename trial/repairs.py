@@ -11,9 +11,9 @@ COPY = HERE.parent / "copy"
 LOWEST = "minimum_version = ssl.TLSVersion.TLSv1_3"
 CHANGES = {
     "cave-smart-home": [
-        ("deploy/check/then_answers.py", "            TLS = ssl.create_default_context(cafile=certificate)\n", f"            TLS = ssl.create_default_context(cafile=certificate)\n            TLS.{LOWEST}\n"),
+        ("deploy/check/then_answers.py", "            TLS = ssl.create_default_context(cafile=certificate)\n", f"            context = ssl.create_default_context(cafile=certificate)\n            context.{LOWEST}\n            TLS = context\n"),
         ("deploy/check/then_answers.py", "            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n", f"            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n            context.{LOWEST}\n"),
-        ("deploy/check/then_lamps.py", '    TLS = ssl.create_default_context(cafile="/etc/caddy/home.crt")\n', f'    TLS = ssl.create_default_context(cafile="/etc/caddy/home.crt")\n    TLS.{LOWEST}\n'),
+        ("deploy/check/then_lamps.py", '    TLS = ssl.create_default_context(cafile="/etc/caddy/home.crt")\n', f'    context = ssl.create_default_context(cafile="/etc/caddy/home.crt")\n    context.{LOWEST}\n    TLS = context\n'),
         ("deploy/check/then_settled.py", 'os.O_RDWR | os.O_CREAT, 0o644)', 'os.O_RDWR | os.O_CREAT, 0o600)'),
         ("house/tests/link.rs", '''    for secret in [m1.as_str(), p1.as_str(), "mira", "key-", "123456"] {
         assert!(!d.contains(secret), "no {secret} in the debug: {d}");
