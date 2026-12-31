@@ -74,6 +74,8 @@ copies = [Path(word.removeprefix("--lockfile=")) for word in sys.argv[1:] if wor
 texts = [copy.read_text() for copy in copies]
 with open(os.environ["PLAYED"], "a") as played:
     print(json.dumps([sys.argv[1:], texts]), file=played)
+if Path("scan").exists():
+    say("Warning: `scan` exists as both a subcommand of OSV-Scanner and as a file on the filesystem.")
 say("Starting filesystem walk for root: /")
 results, names, code = [], set(), 0
 for copy, text in zip(copies, texts):
@@ -174,7 +176,7 @@ class Played(unittest.TestCase):
             git("merge", "--no-ff", "--no-edit", "ORIG_HEAD")
         git("clone", f"--depth={ACTION['fetch-depth']}", f"file://{root}", work / ACTION["path"])
         (work / ACTION["path"] / ".github").mkdir(exist_ok=True)
-        for path in "Cargo.lock", "uv.lock", LIST:  # these only lie there, and git does not know them like this
+        for path in "Cargo.lock", "uv.lock", "scan", LIST:  # these only lie there, and git does not know them like this
             (work / ACTION["path"] / path).write_text("something else")
         return work
 

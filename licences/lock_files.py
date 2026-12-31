@@ -173,7 +173,8 @@ def ask(program, contents, allowed):
             copy.parent.mkdir()  # one for each copy, so that nothing beside it counts
             copy.write_bytes(content)
             copies.append(str(copy))
-        return copies, subprocess.run([scanner, *words, *(f"--lockfile={copy}" for copy in copies)], capture_output=True, timeout=300)
+        words += [f"--lockfile={copy}" for copy in copies]
+        return copies, subprocess.run([scanner, *words], cwd=folder, capture_output=True, timeout=300)  # it warns where a file is called scan
 
 
 def read_log(done, copies, problems):
