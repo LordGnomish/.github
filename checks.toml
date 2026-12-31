@@ -97,7 +97,7 @@ tests = [
 ]
 
 [checks.known-holes]
-files = ["action.yml", "known_holes.py", "test_known_holes.py"]
+files = ["action.yml", "known_holes.py", "programs.py", "test_known_holes.py"]
 tests = [
     "test_known_holes.Holes.test_a_known_hole", "test_known_holes.Holes.test_a_hole_that_comes_with_its_entry", "test_known_holes.Holes.test_an_entry_without_a_hole_in_the_base",
     "test_known_holes.Holes.test_an_entry_for_another_version_or_library", "test_known_holes.Holes.test_an_entry_for_another_lock_file",

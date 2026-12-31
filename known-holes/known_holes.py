@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does a library that this repository uses have a known hole? Every exception ends.
+"""Does a library or a downloaded program that this repository uses have a known hole? Every exception ends.
 
 It asks osv-scanner about each lock file that git knows, in a pull request and in its base, with one copy of the
 database for both. It only reads. The exceptions of a repository stand in its .github/known-holes.toml:
@@ -19,6 +19,19 @@ So a pull request cannot bring a hole and excuse it, and before a lock file move
 version still has the hole, a pull request of its own adds it to the entry first. Then the base has it, and it may come.
 A database that was not changed in the last 7 days is red. Only the one for Swift changes seldom, so its age is just named.
 Whether a lock file fits its manifest is not looked at here: cargo --locked and npm ci do that.
+
+A file can also download a program from the releases at GitHub. When programs.py knows it, osv-scanner is asked about it like
+about a library, and the file with the address stands in the place of the lock file. Every other program needs an entry:
+
+    [[program]]
+    name = "example/tool"
+    tags = ["v0.3.0"]               # exactly these, in every file
+    looked_after_by = "The owner of this repository"
+    reason = "our language has no other compiler"
+    last_day = 2027-02-15           # at most 60 days away
+
+It counts only when the base has this program with this tag too, or when an entry of the base names this tag. So for a new
+tag the entry comes first, in a pull request of its own. No entry excuses an address that leaves the version open.
 """
 
 import argparse
@@ -40,8 +53,12 @@ import zlib
 from collections import namedtuple
 from pathlib import Path, PurePosixPath
 
-VERSION = "2.8.1"
-SCANNER = f"https://github.com/google/osv-scanner/releases/download/v{VERSION}/osv-scanner_linux_amd64"
+sys.dont_write_bytecode = True  # nothing new may lie in the folder of the action
+sys.path.append(str(Path(__file__).resolve().parent))  # python3 -I leaves it out
+import programs
+
+SCANNER = "https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64"
+VERSION = SCANNER.split("/")[-2].removeprefix("v")
 CHECKSUM = "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f"
 DATABASE = "https://osv-vulnerabilities.storage.googleapis.com"
 NEEDED = {"id", "aliases", "withdrawn", "summary", "affected", "package", "ecosystem", "name", "versions", "ranges", "type", "events"}
@@ -49,6 +66,7 @@ NEEDED |= {"introduced", "fixed", "last_affected", "database_specific", "informa
 
 LIST = PurePosixPath(".github/known-holes.toml")
 FIELDS = {"number": str, "kind": str, "name": str, "lock": str, "versions": list, "needed_by": str, "reason": str, "last_day": datetime.date}
+PROGRAM = {"name": str, "tags": list, "looked_after_by": str, "reason": str, "last_day": datetime.date}
 MOST_DAYS = 60
 
 # Each lock file with the folder of its database. All files with requirements belong to PyPI.
@@ -82,20 +100,26 @@ Hole = namedtuple("Hole", "library version lock numbers")
 
 
 class Commit:
-    """What git knows in one commit: every file, for each lock file the folder of its database, and the list of exceptions."""
+    """What git knows in one commit: every file, for each lock file the folder of its database, the downloads, and the exceptions."""
 
     def __init__(self, name):
         self.name = f"{name} ({git('rev-parse', name)[:12]})"
         listing = git("ls-tree", "-r", "-z", "--full-tree", name)
         self.files = {PurePosixPath(path): content for content, path in re.findall(r"\d+ blob (\w+)\t([^\0]+)\0", listing)}
         self.locks = {path: LOCKS.get(path.name, "PyPI") for path in self.files if path.name in LOCKS or REQUIREMENTS.search(str(path))}
-        self.entries = self.read(LIST, lambda text: [dict(entry) for entry in tomllib.loads(text).get("hole", [])]) if LIST in self.files else []
+        self.downloads = programs.find(name, stop)
+        self.entries, self.program_entries = self.read(LIST, both_kinds) if LIST in self.files else ([], [])
 
     def read(self, path, form=str):
         try:
             return form(git("cat-file", "blob", self.files[path]))
         except (ValueError, KeyError) as error:
             stop(f"{path} in {self.name} cannot be read: {error!r}")
+
+
+def both_kinds(text):
+    """The entries for holes, and those for programs."""
+    return [[dict(entry) for entry in tomllib.loads(text).get(kind, [])] for kind in ("hole", "program")]
 
 
 def git(*words):
@@ -232,17 +256,33 @@ def run(scanner, copies):
     return json.loads(done.stdout)["results"], re.findall(r"(?m)^Scanned (.+) file and found \d+ packages?$", done.stderr)
 
 
+def make_locks(asked, place, number):
+    """Puts the lock file for each download into a folder of its own, numbered from here on. Returns which copy is for which file."""
+    made = {}
+    for download, (name, text) in asked:
+        copy = Path(tempfile.mkdtemp(prefix=f"{number + len(made):04}-", dir=place), name)
+        copy.write_text(text)
+        made[str(copy)] = PurePosixPath(download.file)
+    return made
+
+
 def ask(commit, scanner, address):
-    """Every library in the lock files of a commit, with its lock file and with what osv-scanner says about it."""
-    for kind in sorted(set(commit.locks.values())):
+    """Every library in the lock files of a commit, with its lock file and what osv-scanner says. And the same list with the downloads."""
+    asked = [(download, lock) for download in commit.downloads for lock in programs.locks(download)]
+    for kind in sorted({*commit.locks.values(), *(LOCKS.get(name, "PyPI") for _, (name, _) in asked)}):
         get_database(kind, address, scanner.parent)
     copies = copy_locks(commit, scanner.parent)
-    results, looked = run(scanner, copies)
-    if wrong := [str(path) for path in commit.locks if [copies[copy] for copy in looked].count(path) != 1]:
+    made = make_locks(asked, scanner.parent, len(copies))
+    results, looked = run(scanner, copies | made)
+    answers = [(source["source"]["path"].replace("/go.sum", "/go.mod"), library) for source in results for library in source["packages"]]
+    empty = set(made) - {copy for copy, _ in answers}  # a lock file may have no library, but a made one has its program
+    if wrong := [str(path) for copy, path in (copies | made).items() if looked.count(copy) != 1 or copy in empty]:
         stop(f"osv-scanner did not look exactly once at {', '.join(wrong)} in {commit.name}")
-    libraries = [(copies[source["source"]["path"].replace("/go.sum", "/go.mod")], library) for source in results for library in source["packages"]]
+    libraries = [(copies[copy], library) for copy, library in answers if copy not in made]
     print(f"{commit.name}: {len(libraries)} libraries in {len(copies)} lock files: {', '.join(map(str, copies.values()))}")
-    return libraries
+    if commit.downloads:
+        print(f"{commit.name} downloads {', '.join(f'{one.name} {one.tag} ({one.file})' for one in commit.downloads)}")
+    return libraries, libraries + [(made[copy], library) for copy, library in answers if copy in made]
 
 
 def sort_out(libraries):
@@ -270,14 +310,49 @@ def meant(entry, holes):
     return [hole for hole in holes if (hole.library.lower(), str(hole.lock)) == wanted and entry["number"] in hole.numbers]
 
 
-def mistake(entry, holes, before, today):
-    """Why an entry does not count for these holes, in words, or nothing if it does. Before are the holes of the base."""
-    if missing := [field for field, form in FIELDS.items() if type(entry.get(field)) is not form or not str(entry[field]).strip()]:
+def fault(entry, fields, today):
+    """What is wrong with an entry that needs these fields, in words, or nothing if it is right."""
+    if missing := [field for field, form in fields.items() if type(entry.get(field)) is not form or not str(entry[field]).strip()]:
         return f"has nothing usable as {', '.join(missing)}"
     if entry["last_day"] < today:
         return "is over"
     if entry["last_day"] > today + datetime.timedelta(days=MOST_DAYS):
         return f"has a last day that is more than {MOST_DAYS} days away"
+    return None
+
+
+def named(commit, today):
+    """Every program with every tag that the entries of a commit name, as far as they are right."""
+    right = [entry for entry in commit.program_entries if not fault(entry, PROGRAM, today)]
+    return [(entry["name"].lower(), tag) for entry in right for tag in entry["tags"]]
+
+
+def look_after(head, base, today):
+    """What is red about the entries for programs, and about the downloads that osv-scanner is not asked about, in words."""
+    for entry in head.program_entries:
+        name = f"The entry for the program {str(entry.get('name', 'without a name')).lower()}"
+        if why := fault(entry, PROGRAM, today):
+            yield f"{name} {why}"
+        else:
+            print(f"{name} is used until {entry['last_day']}. {entry['looked_after_by']} looks after it")
+    now, before = named(head, today), [(name, tag) for _, name, tag in base.downloads] + named(base, today)
+    for download in head.downloads:
+        file, name, tag = download
+        if not programs.fixed(tag):
+            yield f"{file} leaves open which version of {name} it downloads. Write the whole tag into the address"
+        elif name in programs.TABLE:
+            if not programs.locks(download):
+                yield f"{file} downloads {name} {tag}, and osv-scanner can only be asked about a version like 1.2.3"
+        elif (name, tag) not in now:
+            yield f"{file} downloads {name} {tag}, and nobody looks after it: programs.py does not know it, and no entry has this tag"
+        elif (name, tag) not in before:
+            yield f"{file} downloads {name} {tag}. The entry for it is new here. It counts as soon as the base has it"
+
+
+def mistake(entry, holes, before, today):
+    """Why an entry does not count for these holes, in words, or nothing if it does. Before are the holes of the base."""
+    if why := fault(entry, FIELDS, today):
+        return why
     if not (mine := meant(entry, holes)):
         return "is for a hole that is not there. Delete it"
     for hole in mine:
@@ -303,14 +378,15 @@ def main():
     head, today = Commit("HEAD"), datetime.datetime.now(datetime.UTC).date()
     with tempfile.TemporaryDirectory() as folder:
         scanner = get_scanner(given.scanner, Path(folder))
-        libraries = ask(head, scanner, given.database)
-        base = Commit(given.base) if head.entries and given.base != "HEAD" else head
-        before, _ = sort_out(ask(base, scanner, given.database) if base is not head else libraries)
+        libraries, every = ask(head, scanner, given.database)
+        base = Commit(given.base) if (head.entries or head.program_entries) and given.base != "HEAD" else head
+        # Only an entry for a hole needs the holes of the base. Without one, a base that nobody can look at can be repaired.
+        before, _ = sort_out(ask(base, scanner, given.database)[1] if head.entries and base is not head else every)
     for entry in base.entries:
         if not mistake(entry, before, before, today):  # then every version that it names is one that the base has
             before += [hole._replace(version=str(version)) for hole in meant(entry, before) for version in entry["versions"]]
-    holes, unmaintained = sort_out(libraries)
-    red, excused = list(unknown(head, libraries)), []
+    holes, unmaintained = sort_out(every)
+    red, excused = [*unknown(head, libraries), *look_after(head, base, today)], []
     for entry in head.entries:
         name = f"The entry {entry.get('number')} for {entry.get('kind')} {entry.get('name')} in {entry.get('lock')}"
         if why := mistake(entry, holes, before, today):
