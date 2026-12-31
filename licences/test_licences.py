@@ -1,271 +1,183 @@
-"""Tests for licences.py.
+"""Is the check red when it should be, and for exactly this reason? played.py says how the played osv-scanner is told what to do."""
 
-Every test makes a real small repository with git and starts licences.py as the action does.
-osv-scanner is played by a small script of Python: it writes down its words in FAKE_LOG and
-says what the test wants, from the plan in FAKE_PLAN, at an address that begins with file://.
-"""
-
-import hashlib
+import datetime
 import json
-import os
-import subprocess
-import sys
-import tempfile
-import unittest
+import socket
+import threading
 from pathlib import Path
 
-CHECK = Path(__file__).resolve().parent
-SCRIPT = CHECK / "licences.py"
-LICENCES_WORD = "--licenses=Apache-2.0,MIT,MIT-0,BSD-2-Clause,BSD-3-Clause,ISC,Zlib,0BSD,CC0-1.0,Unlicense,Unicode-3.0,BSL-1.0,MPL-2.0"
+from played import LIST, SCANNER, TODAY, Played, cargo, day, entry, sha256
 
-FAKE = """#!/usr/bin/env python3
-import json, os, sys
-words = sys.argv[1:]
-with open(os.environ["FAKE_LOG"], "a") as log:
-    log.write(json.dumps(words) + "\\n")
-plan = json.load(open(os.environ["FAKE_PLAN"]))
-locks = [w.split("=", 1)[1] for w in words if w.startswith("--lockfile=")]
-if plan.get("scanned", True):
-    for lock in locks:
-        sys.stderr.write(f"Scanned {lock} file and found 1 packages\\n")
-if "raw" in plan:
-    sys.stdout.write(plan["raw"])
-else:
-    answer = {"results": []}
-    if plan.get("results", True):
-        for lock in locks:
-            answer["results"].append({"source": {"path": lock}, "packages": plan.get("packages", [])})
-    sys.stdout.write(json.dumps(answer))
-sys.exit(plan.get("code", 0))
-"""
-
-GIT_ENV = dict(
-    os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com"
-)
-
-SWIFT_ENTRY = """[[library]]
-lock = "Package.resolved"
-name = "*"
-licence = "MIT"
-reason = "the test has looked at the Swift package"
-"""
-
-STRANGE_ENTRY = """[[library]]
-lock = "crates/Cargo.lock"
-name = "strange"
-licence = "GPL-3.0-only"
-reason = "the test has looked at it"
-"""
+GOOD = "Apache-2.0,MIT,MIT-0,BSD-2-Clause,BSD-3-Clause,ISC,Zlib,0BSD,CC0-1.0,Unlicense,Unicode-3.0,BSL-1.0,MPL-2.0"
+WORDS = ["scan", "source", "--all-packages", "--allow-no-lockfiles", f"--licenses={GOOD}", "--format=json", "--verbosity=info"]
+STRANGE = "Cargo.lock: strange 1.0.0 has the licence GPL-3.0-only, and that is not on the list"
+GO = f"go.mod: nobody looks at the licences in such a file yet. Its SHA-256 is {sha256('module any')}"
+LAST = f"osv-scanner 2.8.1, SHA-256 {sha256(SCANNER)}"
+FINE = {"Cargo.lock": cargo("fine")}
+ONE = "Cargo.lock: 1 libraries, MIT 1"
 
 
-class Licences(unittest.TestCase):
-    def setUp(self):
-        root = tempfile.TemporaryDirectory()
-        self.addCleanup(root.cleanup)
-        self.root = Path(root.name)
-        self.repo = self.root / "repo"
-        self.repo.mkdir()
-        self.log = self.root / "words.log"
-        self.plan_file = self.root / "plan.json"
-        self.fake = self.root / "fake-osv-scanner"
-        self.fake.write_text(FAKE)
-        self.fake.chmod(0o700)
-        self.digest = hashlib.sha256(self.fake.read_bytes()).hexdigest()
-        self.git("init", "-q")
+class TheLockFiles(Played):
+    def test_each_kind_of_lock_file(self):
+        npm = {"": {"name": "ours", "version": "1"}, "node_modules/a": {"version": "1"}, "node_modules/b/node_modules/a": {"version": "1"}}
+        npm |= {"node_modules/@b/a": {"version": "1"}, "node_modules/b": {"name": "real", "version": "1"}, "own/part": {"version": "1"}}
+        npm = json.dumps({"packages": npm | {"node_modules/part": {"resolved": "own/part", "link": True}}})
+        text = "# why\n--require-hashes\nBig_and..Small == 1.0 \\\n    --hash=sha256:a \\\n    --hash=sha256:b  # via\n"
+        text += "more[a, b]==2.0+cpu ; python_version > '3'\n"
+        dev = "-r requirements.txt\n-c ./requirements/any.txt\n-e .\n-e own/part[more]\nfine==1\n"
+        files = {"a/package-lock.json": npm, "b/npm-shrinkwrap.json": npm, "c/Cargo.lock": cargo("fine", "good")}
+        files |= {"requirements-dev.txt": dev, "requirements.txt": text, "requirements/any.txt": "fine==1"}
+        files["sub/requirements-all.txt"] = "--pre -r ../requirements.txt\n--constraint=../requirements/any.txt\n--editable ../own"
+        said = [f"{path}: {number} libraries, MIT {number}" for path, number in zip(files, (4, 4, 2, 1, 2, 1), strict=False)]
+        self.expect([], files, said=[*said, "sub/requirements-all.txt: 0 libraries", LAST])
+        [[words, texts]] = self.calls
+        folders = {Path(word.removeprefix("--lockfile=")).parent for word in words[7:]}
+        self.assertEqual((words[:7], len(folders)), (WORDS, 7))
+        # osv-scanner would look for the file behind the -r, and that one is asked about by itself
+        self.assertEqual(texts, [one.replace("-r requirements.txt", "") if one == dev else one for one in files.values()])
 
-    def git(self, *words):
-        subprocess.run(["git", "-C", str(self.repo), *words], check=True, env=GIT_ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def test_one_library_and_none(self):
+        files = FINE | {"a/Cargo.lock": cargo(), "b/Cargo.lock": "", "requirements.txt": "# nothing"}
+        self.expect([], files, said=[ONE, *(f"{path}: 0 libraries" for path in list(files)[1:]), LAST])
+        self.expect([], {"Cargo.lock": ""}, said=["Cargo.lock: 0 libraries", LAST])
 
-    def commit(self, files):
-        if ".github/licences.toml" in files:
-            files = {".github/protected.toml": 'files = [".github/licences.toml"]\n'} | files
-        for path, text in files.items():
-            target = self.repo / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text)
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "c")
+    def test_no_lock_file(self):
+        names = "README.md", "notes.txt", "requirements/more/any.txt", "requirements.in", "Cargo.lock.old", "old-go.mod"
+        self.expect([], dict.fromkeys(names, "any"), said=["no lock file, so no library"], address="file:///nothing/there")
 
-    def play(self, plan, event="push", digest=None):
-        self.plan_file.write_text(json.dumps(plan))
-        env = dict(
-            os.environ, GITHUB_ACTION_PATH=str(CHECK), GITHUB_EVENT_NAME=event, FAKE_LOG=str(self.log), FAKE_PLAN=str(self.plan_file)
-        )
-        words = [sys.executable, "-I", str(SCRIPT), "--scanner", self.fake.as_uri(), "--sha256", digest or self.digest]
-        return subprocess.run(words, cwd=self.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    def test_every_other_file(self):
+        names = "Package.resolved go.mod uv.lock poetry.lock Pipfile.lock pdm.lock pnpm-lock.yaml yarn.lock bun.lock bun.lockb".split()
+        names += "composer.lock Gemfile.lock gradle.lockfile packages.lock.json pubspec.lock mix.lock package.lock flake.lock".split()
+        files = {f"any/{name}": f"{name} content" for name in [*names, "MODULE.bazel.lock"]}
+        reasons = [GO.replace("go.mod", path).replace(sha256("module any"), sha256(text)) for path, text in files.items()]
+        self.expect(reasons, files, said=[], address="file:///nothing/there")
 
-    def words(self):
-        return json.loads(self.log.read_text().strip().splitlines()[-1]) if self.log.exists() else []
+    def test_a_lock_file_that_cannot_be_read(self):
+        source = '[[package]]\nsource = "any"\n'
+        crates = [b"\xff", "[[package", "package = 5", "[package]\nname = 'a'", f"{source}name = 'a'", f"{source}name = ''\nversion = '1'"]
+        webs = ["{", "[]", '{"dependencies": {}}', '{"packages": []}', '{"packages": {"a": "1"}}', '{"packages": {"a": {}}}']
+        webs += ['{"packages": {"a": {"version": "1", "name": 5}}}', "[" * 99999]
+        files = {f"{number}/Cargo.lock": text for number, text in enumerate([*crates, "a = " + "[" * 5000])}
+        files |= {f"{number}/package-lock.json": text for number, text in enumerate(webs)} | {"requirements.txt": b"\xff"}
+        self.expect([f"{path} cannot be read: …" for path in files], files | FINE, said=[ONE, LAST])
 
-    @staticmethod
-    def library(name, version, licenses=None, violations=None):
-        package = {"package": {"name": name, "version": version, "ecosystem": "crates.io"}}
-        if licenses is not None:
-            package["licenses"] = licenses
-        if violations is not None:
-            package["license_violations"] = violations
-        return package
+    def test_requirements_that_leave_something_open(self):
+        lines = ["six", "six>=1.0", "six==1.*", "six==v1.0", "six==1.0,<2", "six===1.0", "six==1.0 1", "six @ https://example.com", "./own"]
+        reasons = [f"requirements.txt: the line {line!r} leaves the version open" for line in lines]
+        others = ["-r a.txt", "-c a.txt", "--requirement=any.txt", "-r ../requirements.txt", "--constraint https://example.com/a.txt"]
+        others += ["--pre -r a.txt", "--pre '-r' a.txt", "--requirem a.txt", "--cons=a.txt", "-r requirements.txt -r a.txt"]  # for pip, too
+        others += ["-e git+https://example.com/six#egg=six", "-e ../own", "-e /own", "-e own -e ..", "--pre --edit=https://example.com"]
+        reasons += [f"requirements.txt: the line {line!r} brings something at which nobody looks" for line in others]
+        files = FINE | {"requirements.txt": "\n".join([*lines, *others, "strange==1"]), "requirements/any.txt": ""}
+        self.expect(reasons, files, said=[ONE, "requirements/any.txt: 0 libraries", LAST])
 
-    def test_no_lock_file_is_green(self):
-        self.commit({"README.md": "hello\n"})
-        done = self.play({})
-        self.assertEqual(done.returncode, 0, done.stdout.decode())
-        self.assertIn("no lock file, so no library", done.stdout.decode())
-        self.assertFalse(self.log.exists())
 
-    def test_a_licence_that_is_not_on_the_list(self):
-        self.commit({"crates/Cargo.lock": ""})
-        done = self.play({"packages": [self.library("strange", "0.2.3", ["GPL-3.0-only"], ["GPL-3.0-only"])]})
-        out = done.stdout.decode()
-        self.assertEqual(done.returncode, 1, out)
-        self.assertIn("RED: crates/Cargo.lock: strange 0.2.3 has the licence GPL-3.0-only, and that is not on the list", out)
+class TheAnswer(Played):
+    def test_what_does_not_fit(self):
+        wrong = {"never-seen": ["osv-scanner has to look at it once, and it says so 0 times"]}
+        wrong["seen-twice"] = ["osv-scanner has to look at it once, and it says so 2 times"]
+        wrong["one-less"] = ["2 libraries stand in it, and osv-scanner has found 1"]
+        wrong["one-more"] = ["2 libraries stand in it, and osv-scanner has found 3"]
+        wrong["left-out"] = ["left-out 1.0.0 stands in it, and osv-scanner says nothing about it"]
+        wrong["with-a-ghost"] = [r"osv-scanner names gh\nRED: o\x1b[31mst 1, and it does not stand in it"]
+        wrong["named-twice"] = ["osv-scanner names named-twice 1.0.0 2 times"]
+        wrong["newer"] = ["newer 1.0.0 stands in it, and osv-scanner says nothing about it"]
+        wrong["newer"] += ["osv-scanner names newer 9.9.9, and it does not stand in it"]
+        reasons = [f"{name}/Cargo.lock: {why}" for name, whys in wrong.items() for why in whys]
+        self.expect(reasons, FINE | {f"{name}/Cargo.lock": cargo(name, "strange") for name in wrong}, said=[ONE, LAST])
 
-    def test_nobody_knows_the_licence(self):
-        self.commit({"Cargo.lock": ""})
-        plan = {"packages": [self.library("mystery", "1.0.0", [], []), self.library("unknown", "2.0.0", ["UNKNOWN"], ["UNKNOWN"])]}
-        done = self.play(plan)
-        out = done.stdout.decode()
-        self.assertEqual(done.returncode, 1, out)
-        self.assertIn("nobody knows the licence of mystery 1.0.0", out)
-        self.assertIn("nobody knows the licence of unknown 2.0.0", out)
-        self.assertLess(out.index("nobody knows the licence of unknown 2.0.0"), out.index("has the licence UNKNOWN"))
+    def test_an_end_that_is_not_right(self):
+        for code in 2, 127:
+            reason = f"osv-scanner ended with {code}, and only 0 or 1 is right"
+            self.expect([reason], {"Cargo.lock": cargo("left-out", "strange", f"ends-with-{code}")}, said=[])
 
-    def test_a_lock_file_that_was_not_looked_at(self):
-        self.commit({"Cargo.lock": ""})
-        done = self.play({"scanned": False, "packages": []})
-        self.assertEqual(done.returncode, 1, done.stdout.decode())
-        self.assertIn("RED: osv-scanner did not look at Cargo.lock", done.stdout.decode())
+    def test_an_answer_that_is_not_right(self):
+        package = '{"package": {"name": "fine", "version": "1.0.0"}, "licenses": ["MIT"]}'
+        good = f'{{"results": [{{"source": {{"path": "COPY"}}, "packages": [{package}]}}]}}'
+        self.expect([], FINE, said=[ONE, LAST], ANSWER=good)
+        changes = [('"results": [', '"results": {}, "x": ['), ('"results"', '"x"'), ('"packages": [', '"packages": {}, "x": [')]
+        changes += [('{"path": "COPY"}', '"COPY"'), ('"fine"', "5"), ('"1.0.0"', "null"), ('["MIT"]', '"MIT"'), ('["MIT"]', "[5]")]
+        changes += [('["MIT"]', "null"), ('"licenses"', '"license_violations": "", "licenses"')]
+        for answer in [*(good.replace(*change) for change in changes), "", good[:-1], good + good, "[]", "null", "[" * 99999, b"\xff"]:
+            with self.subTest(answer=answer[:130]):
+                self.expect(["osv-scanner did not answer in its form: …"], FINE, said=[], ANSWER=answer)
 
-    def test_swift_is_red_unless_an_entry_names_it(self):
-        self.commit({"Package.resolved": '{"pins": []}\n'})
-        done = self.play({})
-        self.assertEqual(done.returncode, 1, done.stdout.decode())
-        self.assertIn("RED: Package.resolved: osv-scanner knows no licences for Swift", done.stdout.decode())
-        self.assertFalse(self.log.exists())
-        self.commit({".github/licences.toml": SWIFT_ENTRY})
-        self.assertEqual(self.play({}).returncode, 0)
+    def test_something_that_nobody_knows(self):
+        reasons = ["osv-scanner says: extraction failed on ## [group]something"]
+        reasons += ["osv-scanner names a file that nobody has asked about: /somewhere/else"]
+        self.expect(reasons, {"Cargo.lock": cargo("talking", "with-a-file")}, said=["Cargo.lock: 2 libraries, MIT 2", LAST])
 
-    def test_an_entry_that_excuses(self):
-        self.commit({"crates/Cargo.lock": "", ".github/licences.toml": STRANGE_ENTRY})
-        done = self.play({"packages": [self.library("strange", "0.2.3", ["GPL-3.0-only"], ["GPL-3.0-only"])]})
-        out = done.stdout.decode()
-        self.assertEqual(done.returncode, 0, out)
-        self.assertNotIn("RED", out)
-        self.assertIn("crates/Cargo.lock: 1 libraries, GPL-3.0-only 1", out)
+    def test_a_licence_that_is_not_good(self):
+        reasons = [f"Cargo.lock: nobody knows the licence of {name} 1.0.0" for name in ("unknown", "empty", "without")]
+        reasons += [STRANGE, STRANGE.replace("strange", "half-good"), "a/Cargo.lock: nobody knows the licence of unknown 1.0.0"]
+        files = {"Cargo.lock": cargo("strange", "half-good", "unknown", "empty", "without", "fine"), "a/Cargo.lock": cargo("unknown")}
+        said = ["Cargo.lock: 6 libraries, GPL-3.0-only 2, MIT 2, UNKNOWN 3", "a/Cargo.lock: 1 libraries, UNKNOWN 1", LAST]
+        self.expect(reasons, files, said=said)
 
-    def test_a_list_that_anybody_could_change(self):
-        for protected in None, "files = []\n", 'files = ["Cargo.lock"]\n':
-            with self.subTest(protected=protected):
-                self.commit({"crates/Cargo.lock": "", ".github/licences.toml": STRANGE_ENTRY, ".github/protected.toml": protected or ""})
-                if protected is None:
-                    (self.repo / ".github/protected.toml").unlink()
-                done = self.play({"packages": [self.library("strange", "0.2.3", ["GPL-3.0-only"], ["GPL-3.0-only"])]})
-                out = done.stdout.decode()
-                self.assertEqual(done.returncode, 1, out)
-                self.assertIn("so that nobody excuses himself", out)
-                self.assertFalse(self.log.exists())
+    def test_a_name_that_brings_something_into_the_log(self):
+        self.expect([], {"::warning::a\nRED: b/Cargo.lock": cargo("fine")}, said=[rf": :warning: :a\nRED: b/{ONE}", LAST])
 
-    def test_a_list_with_another_form(self):
-        for text in (
-            "library = [",
-            "[[other]]\nlock = 'x'\n",
-            STRANGE_ENTRY.replace("reason", "because"),
-            STRANGE_ENTRY.replace("the test has looked at it", " "),
-        ):
-            with self.subTest(text=text):
-                self.commit({"crates/Cargo.lock": "", ".github/licences.toml": text})
-                self.assertEqual(self.play({}).returncode, 1)
-                self.assertFalse(self.log.exists())
+    def test_another_program(self):
+        reason = f"osv-scanner does not start, because its checksum is {sha256(SCANNER)} and not {'0' * 64}"
+        self.expect([reason], FINE, said=[], checksum="0" * 64)
+        self.assertEqual(self.calls, [])
+        (self.place / "text").write_text("no program")
+        self.expect(["[Errno 8] …"], FINE, said=[], address=f"file://{self.place}/text", checksum=sha256("no program"))
 
-    def test_an_entry_without_any_lock_file(self):
-        self.commit({".github/licences.toml": STRANGE_ENTRY})
-        done = self.play({})
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("is not needed any more. Delete it", done.stdout.decode())
+    def test_a_program_that_does_not_come(self):
+        def answer(server):
+            with server.accept()[0] as line:
+                line.recv(9999)
+                line.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(SCANNER) + 1}\r\n\r\n{SCANNER}".encode())
 
-    def test_an_entry_for_another_library(self):
-        """Its name, its lock file and its licence have to be the same."""
-        for old, new in ("strange", "other"), ("crates/Cargo.lock", "Cargo.lock"), ("GPL-3.0-only", "AGPL-3.0-only"):
-            with self.subTest(new=new):
-                self.commit({"crates/Cargo.lock": "", ".github/licences.toml": STRANGE_ENTRY.replace(old, new)})
-                done = self.play({"packages": [self.library("strange", "0.2.3", ["GPL-3.0-only"], ["GPL-3.0-only"])]})
-                out = done.stdout.decode()
-                self.assertEqual(done.returncode, 1, out)
-                self.assertIn("has the licence GPL-3.0-only", out)
-                self.assertIn("is not needed any more. Delete it", out)
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            threading.Thread(target=answer, args=[server], daemon=True).start()
+            for address in "file:///nothing/there", f"http://127.0.0.1:{server.getsockname()[1]}":  # the second one is cut off
+                self.expect([f"{address} could not be fetched: …"], FINE, said=[], address=address)
+
+
+class TheExceptions(Played):
+    def test_first_the_entry_and_then_the_library(self):
+        strange = {"Cargo.lock": cargo("strange", "without"), "go.mod": "module any"}
+        excused = {LIST: entry() + entry(name="without", licence="UNKNOWN") + entry("file")}
+        for main, change in (excused, strange), (strange | excused, {}), (strange | excused, None):
+            self.expect([], main, change, said=["Cargo.lock: 2 libraries, GPL-3.0-only 1, UNKNOWN 1", LAST])
+        reasons = [STRANGE, "Cargo.lock: nobody knows the licence of without 1.0.0", GO]
+        new_here = [f"{why}. The entry for it is new here. It counts as soon as the base has it" for why in reasons]
+        self.expect(new_here, {}, strange | excused)
+        others = excused[LIST].replace("Looked at.", "Looked at it."), excused[LIST].replace(str(TODAY), str(day(1))), excused[LIST] + "[["
+        for before in {}, *({LIST: text} for text in others):  # the same for a library that is there already
+            self.expect(new_here, strange | before, excused)
+        self.expect(reasons, strange | excused, {LIST: ""})
+
+    def test_an_entry_is_for_one_thing(self):
+        text = entry(lock="a/Cargo.lock") + entry(name="fine") + entry(version="1.0.1") + entry(licence="MIT")
+        text += entry("file") + entry("file", path="a/go.mod", sha256=sha256("module any\n"))
+        files = {"Cargo.lock": cargo("strange", "fine"), "a/Cargo.lock": cargo("fine"), "go.mod": "module any\n", LIST: text}
+        waiting = ["a/Cargo.lock strange 1.0.0 GPL-3.0-only", "Cargo.lock fine 1.0.0 GPL-3.0-only", "Cargo.lock strange 1.0.1 GPL-3.0-only"]
+        waiting += ["Cargo.lock strange 1.0.0 MIT", f"go.mod {sha256('module any')}", f"a/go.mod {sha256('module any\n')}"]
+        said = [f"{LIST}: the entry for {what} waits until {TODAY}" for what in waiting]
+        said += ["Cargo.lock: 2 libraries, GPL-3.0-only 1, MIT 1", f"a/{ONE}", LAST]
+        self.expect([STRANGE, GO.replace(sha256("module any"), sha256("module any\n"))], files, said=said)
 
     def test_an_entry_that_nothing_needs(self):
-        self.commit({"crates/Cargo.lock": "", ".github/licences.toml": STRANGE_ENTRY})
-        done = self.play({"packages": [self.library("fine", "1.0.0", ["MIT"])]})
-        out = done.stdout.decode()
-        self.assertEqual(done.returncode, 1, out)
-        self.assertIn("is not needed any more. Delete it", out)
-        self.assertNotIn("has the licence", out)
+        text = "".join(entry(name=f"in{number}", waits_until=day(number)) for number in (-1, 0, 30, 31))
+        text += "".join(entry(lock=f"{name}/Cargo.lock", waits_until=day(-1)) for name in ("bad", "gone"))
+        text += entry("file", waits_until=day(-1))
+        text += entry(waits_until=day(-99)) + entry(name="half-good", waits_until=day(99))  # needed, so their day does not matter
+        gone = "Cargo.lock in-1 1.0.0 GPL-3.0-only", "gone/Cargo.lock strange 1.0.0 GPL-3.0-only", f"go.mod {sha256('module any')}"
+        reasons = ["bad/Cargo.lock cannot be read: …", *(f"{LIST}: the entry for {what} is not needed. Delete it" for what in gone)]
+        reasons += [f"{LIST}: the entry for Cargo.lock in31 1.0.0 GPL-3.0-only may wait for 30 days at most"]
+        said = [f"{LIST}: the entry for Cargo.lock in{number} 1.0.0 GPL-3.0-only waits until {day(number)}" for number in (0, 30)]
+        files = {"Cargo.lock": cargo("strange", "half-good"), "bad/Cargo.lock": "[[", LIST: text}
+        self.expect(reasons, files, said=[*said, "Cargo.lock: 2 libraries, GPL-3.0-only 2, MIT 1", LAST])
 
-    def test_a_wrong_checksum_never_starts(self):
-        self.commit({"Cargo.lock": ""})
-        done = self.play({"packages": []}, digest="0" * 64)
-        self.assertEqual(done.returncode, 1, done.stdout.decode())
-        self.assertIn("does not start", done.stdout.decode())
-        self.assertFalse(self.log.exists())
-
-    def test_an_answer_that_is_no_json(self):
-        self.commit({"Cargo.lock": ""})
-        done = self.play({"raw": "this is not JSON"})
-        self.assertEqual(done.returncode, 1, done.stdout.decode())
-        self.assertIn("did not answer with JSON", done.stdout.decode())
-
-    def test_an_end_that_is_neither_0_nor_1(self):
-        self.commit({"Cargo.lock": ""})
-        done = self.play({"code": 3, "raw": "first line\nthe last line"})
-        self.assertEqual(done.returncode, 1, done.stdout.decode())
-        self.assertIn("ended with 3", done.stdout.decode())
-        self.assertIn("the last line", done.stdout.decode())
-
-    def test_the_words_and_the_copies(self):
-        self.commit({"a/Cargo.lock": "", "b/Cargo.lock": ""})
-        done = self.play({"packages": [self.library("fine", "1.0.0", ["MIT"])]})
-        out = done.stdout.decode()
-        self.assertEqual(done.returncode, 0, out)
-        words = self.words()
-        self.assertEqual(words[0:3], ["scan", "source", "--all-packages"])
-        self.assertIn("--allow-no-lockfiles", words)
-        self.assertIn(LICENCES_WORD, words)
-        self.assertIn("--format=json", words)
-        self.assertIn("--verbosity=info", words)
-        lockfiles = [w for w in words if w.startswith("--lockfile=")]
-        self.assertEqual(len(lockfiles), 2)
-        self.assertNotEqual(lockfiles[0], lockfiles[1])
-        self.assertTrue(all(w.endswith("/Cargo.lock") for w in lockfiles))
-        self.assertIn("a/Cargo.lock: 1 libraries, MIT 1", out)
-        self.assertIn("b/Cargo.lock: 1 libraries, MIT 1", out)
-
-    def test_a_lock_file_with_nothing_else(self):
-        self.commit({"Cargo.lock": ""})
-        done = self.play({"results": False, "packages": []})
-        self.assertEqual(done.returncode, 0, done.stdout.decode())
-        self.assertIn("Cargo.lock: 0 libraries", done.stdout.decode())
-
-    def test_which_files_are_lock_files(self):
-        self.commit(
-            {
-                "requirements.txt": "",
-                "old/requirements-dev.txt": "",
-                "uv.lock": "",
-                "x/npm-shrinkwrap.json": "",
-                "go.mod": "",
-                "not-a-lock.txt": "",
-                "Cargo.lock.bak": "",
-            }
-        )
-        done = self.play({"packages": []})
-        out = done.stdout.decode()
-        self.assertEqual(done.returncode, 0, out)
-        for lock in ["go.mod", "old/requirements-dev.txt", "requirements.txt", "uv.lock", "x/npm-shrinkwrap.json"]:
-            self.assertIn(f"{lock}: 0 libraries", out)
-        self.assertNotIn("not-a-lock.txt", out)
-        self.assertNotIn("Cargo.lock.bak", out)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_list_that_is_not_right(self):
+        changes = {"more": "x"}, {"reason": None}, {"reason": " "}, {"version": 1}, {"licence": ""}
+        changes += {"waits_until": str(TODAY)}, {"waits_until": datetime.datetime(2027, 1, 20)}
+        texts = ["[[other]]", *(entry(name="other", **change) for change in changes), entry("file", sha256=None), entry("file", path=" ")]
+        texts += [entry("file") * 2, entry(reason="Another one."), entry(waits_until=day(1))]
+        texts = [entry() + text for text in texts]  # the first one is right, and it does not count either
+        for text in [*texts, "[[library", "library = 5", "[library]", "library = [5]", "a = " + "[" * 5000, b"\xff"]:
+            with self.subTest(text=text[-130:]):
+                self.expect([f"{LIST} is not right: …", STRANGE], {"Cargo.lock": cargo("strange"), LIST: text})

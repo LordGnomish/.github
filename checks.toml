@@ -89,17 +89,17 @@ tests = [
 ]
 
 [checks.licences]
-files = ["action.yml", "licences.py", "test_licences.py"]
+files = ["action.yml", "licences.py", "lock_files.py", "played.py", "test_licences.py"]
 tests = [
-    "test_licences.Licences.test_no_lock_file_is_green", "test_licences.Licences.test_a_licence_that_is_not_on_the_list",
-    "test_licences.Licences.test_nobody_knows_the_licence", "test_licences.Licences.test_a_lock_file_that_was_not_looked_at",
-    "test_licences.Licences.test_swift_is_red_unless_an_entry_names_it", "test_licences.Licences.test_an_entry_that_excuses",
-    "test_licences.Licences.test_a_list_that_anybody_could_change", "test_licences.Licences.test_a_list_with_another_form",
-    "test_licences.Licences.test_an_entry_without_any_lock_file", "test_licences.Licences.test_an_entry_for_another_library",
-    "test_licences.Licences.test_an_entry_that_nothing_needs", "test_licences.Licences.test_a_wrong_checksum_never_starts",
-    "test_licences.Licences.test_an_answer_that_is_no_json", "test_licences.Licences.test_an_end_that_is_neither_0_nor_1",
-    "test_licences.Licences.test_the_words_and_the_copies", "test_licences.Licences.test_a_lock_file_with_nothing_else",
-    "test_licences.Licences.test_which_files_are_lock_files",
+    "test_licences.TheLockFiles.test_each_kind_of_lock_file", "test_licences.TheLockFiles.test_one_library_and_none", "test_licences.TheLockFiles.test_no_lock_file",
+    "test_licences.TheLockFiles.test_every_other_file", "test_licences.TheLockFiles.test_a_lock_file_that_cannot_be_read",
+    "test_licences.TheLockFiles.test_requirements_that_leave_something_open", "test_licences.TheAnswer.test_what_does_not_fit",
+    "test_licences.TheAnswer.test_an_end_that_is_not_right", "test_licences.TheAnswer.test_an_answer_that_is_not_right",
+    "test_licences.TheAnswer.test_something_that_nobody_knows", "test_licences.TheAnswer.test_a_licence_that_is_not_good",
+    "test_licences.TheAnswer.test_a_name_that_brings_something_into_the_log", "test_licences.TheAnswer.test_another_program",
+    "test_licences.TheAnswer.test_a_program_that_does_not_come", "test_licences.TheExceptions.test_first_the_entry_and_then_the_library",
+    "test_licences.TheExceptions.test_an_entry_is_for_one_thing", "test_licences.TheExceptions.test_an_entry_that_nothing_needs",
+    "test_licences.TheExceptions.test_a_list_that_is_not_right",
 ]
 
 [checks.gates]
