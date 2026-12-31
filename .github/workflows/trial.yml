@@ -5,35 +5,36 @@ on:
 permissions:
   contents: read
 jobs:
-  small:
-    name: A small repository, ${{ matrix.case }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+  guards:
+    name: The guards of this repository (${{ matrix.machine }})
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
     strategy:
       fail-fast: false
       matrix:
-        case: [hides, lonely, build-rs, macro, other-script, wrapper, links, gzip, project]
+        machine: [ubuntu-24.04, ubuntu-26.04]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 -B trial/last.py ${{ matrix.case }}
-  copies:
-    name: A copy of ${{ matrix.repository }}
-    runs-on: ubuntu-24.04
+          fetch-depth: 0
+      - run: |
+          rm -rf trial .github/workflows/trial.yml
+          python3 --version
+          python3 -I -B test_tests.py
+          python3 -I -B tests.py
+  action:
+    name: The action on this repository (${{ matrix.machine }})
+    runs-on: ${{ matrix.machine }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        repository: [cave-smart-home, cave-portal, cave-ios, evcc-rattle, evcc-blood, cave-smart-home-blood, homelab-mcp-rattle, homelab-mcp-blood, .github]
+        machine: [ubuntu-24.04, ubuntu-26.04]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: LordGnomish/${{ matrix.repository }}
-          path: copy
-          fetch-depth: 2
-          persist-credentials: false
-      - run: python3 -B trial/last.py copy-of-${{ matrix.repository }}
+      - uses: ./code-scan

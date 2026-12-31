@@ -1,11 +1,9 @@
 """Tests for code_scan.py: which languages, the words of its commands, when nothing may start, and what counts as a whole answer."""
 import os
-import re
 import select
-import subprocess
+import shutil
 
 from played import CHECK
-from played import ENVIRONMENT
 from played import HERE
 from played import Played
 from played import finding
@@ -19,9 +17,9 @@ RUN = {"tool": {"driver": {"name": "CodeQL"}}, "invocations": [CALL], "results":
 
 class TheRun(Played):
     def test_each_language(self):
-        names = "a.py", "src/lib.rs", "web/x.tsx", ".github/workflows/x.yml", "act/action.yml", "notes.txt", "Makefile"
+        names = "a.py", "web/x.tsx", ".github/workflows/x.yml", "act/action.yml", "notes.txt", "Makefile"
         self.commit(dict.fromkeys(names, ""))
-        heads = "actions: 2", "javascript: 1", "python: 1", "rust: 1"
+        heads = "actions: 2", "javascript: 1", "python: 1"
         self.assertEqual(self.start(), [f"{head} files, 0 findings, 0 seconds" for head in heads])
 
     def test_every_ending_counts(self):
@@ -34,7 +32,7 @@ class TheRun(Played):
 
     def test_a_language_that_is_not_scanned(self):
         languages = dict.fromkeys(("c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx"), "c-cpp")
-        languages |= {"cs": "csharp", "go": "go", "java": "java-kotlin", "kt": "java-kotlin", "rb": "ruby", "swift": "swift"}
+        languages |= {"cs": "csharp", "go": "go", "java": "java-kotlin", "kt": "java-kotlin", "rb": "ruby", "rs": "rust", "swift": "swift"}
         for ending, language in languages.items():
             with self.subTest(ending=ending):
                 self.commit({"a.py": "", f"x.{ending}": "", f"y.{ending}": ""})
@@ -93,7 +91,7 @@ class TheRun(Played):
     def test_nobody_knows_whether_it_is_public(self):
         self.archive.unlink()  # if it was fetched, one more line would say that it is gone
         self.commit({"a.py": ""})
-        for event in "{}", "not json", '{"repository": {"private": 0}}', None:
+        for event in "{}", "not json", '{"repository": {"private": 0}}', '{"repository": {"private": true}}', None:
             with self.subTest(event=event):
                 self.assertEqual(self.start(event=event, sha256="0" * 64), ["RED: CodeQL may only look at public code"])
 
@@ -119,8 +117,9 @@ class TheRun(Played):
                 self.assertEqual(self.start({"ends": {f"{way} python": 2}}), [failed, f"{way} python is done", WEB])
 
     def test_a_command_that_takes_too_long(self):
-        text, hasty = CHECK.read_text(), self.outside / "code_scan.py"
+        text, hasty = CHECK.read_text(), self.outside / "hasty" / "code_scan.py"
         self.assertEqual(text.count("30 * 60"), 1)
+        shutil.copytree(HERE, hasty.parent)
         hasty.write_text(text.replace("30 * 60", "4"))
         os.mkfifo(self.outside / "alive")
         alive = os.open(self.outside / "alive", os.O_RDONLY | os.O_NONBLOCK)
@@ -136,15 +135,6 @@ class TheRun(Played):
         lines = self.start({"says": {"analyze python": said}, "ends": {"analyze python": 2}})
         last = [*(f"line {number}" for number in range(13, 30)), "\\x1b[2K", "::error::\ufffd", "analyze python is done"]
         self.assertEqual(lines, ["RED: python: codeql database analyze ended with 2", *last])
-
-    def test_the_action_in_github(self):
-        words = r"(?m)^ +(run|path|working-directory|fetch-depth|persist-credentials): (.*?)(?: #.*)?$"
-        words = dict(re.findall(words, (HERE / "action.yml").read_text()))
-        self.assertEqual((words["run"], words["persist-credentials"]), ('python3 -I "$GITHUB_ACTION_PATH/code_scan.py"', "false"))
-        self.commit({"a.py": ""})
-        clone = ["git", "clone", "-q", f"--depth={words['fetch-depth']}", self.repo.as_uri(), self.outside / words["path"]]
-        subprocess.run(clone, env=ENVIRONMENT, check=True)
-        self.assertEqual(self.start(repo=words["working-directory"]), [PYTHON])
 
 
 class TheAnswer(Played):
@@ -165,6 +155,8 @@ class TheAnswer(Played):
                 self.assertEqual(self.start({"notes": [[name, "a.py"]]}), ["RED: CodeQL has not read a.py", PYTHON])
                 harmless = [[name, None], ["rust/diagnostics/unresolved-macro-calls", "a.py"]]
                 self.assertEqual(self.start({"notes": harmless}), [PYTHON])
+        silent = ["runs", 0, "invocations", 0, "toolExecutionNotifications", 0, "message"], {}
+        self.assertEqual(self.start({"set": [silent]}), [PYTHON])
 
     def test_an_answer_that_is_not_whole(self):
         self.commit({"a.py": ""})

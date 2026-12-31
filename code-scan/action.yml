@@ -1,5 +1,5 @@
 name: Code scan
-description: Red if CodeQL finds something that .github/code-scan.toml does not excuse, or if it has not read all code. See code_scan.py
+description: Red if CodeQL finds something, or if it has not read all code. See code_scan.py
 
 runs:
   using: composite
