@@ -1,0 +1,12 @@
+name: Publish a build
+description: Puts the files of a folder into a pre-release, and makes it public only when they came back unchanged. publish.py says how.
+
+# For a job of its own, with "contents: write" and "attestations: read", after actions/attest has been called twice: once for
+# every file of the folder together, and once for the main file with its list of packages. It sets four names in its env:
+# GH_TOKEN (github.token), PUBLISH_FOLDER, PUBLISH_MAIN (the main file) and PUBLISH_LIST (its list of packages).
+runs:
+  using: composite
+  steps:
+    - name: Publish the build
+      run: python3 -I "$GITHUB_ACTION_PATH/publish.py"
+      shell: bash

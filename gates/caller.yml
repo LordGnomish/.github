@@ -44,10 +44,15 @@ jobs:
     steps:
       - uses: LordGnomish/.github/known-holes@COMMIT
 
-  licences:
+  tests-stay:
     runs-on: MACHINE
     steps:
-      - uses: LordGnomish/.github/licences@COMMIT
+      - uses: LordGnomish/.github/tests-stay@COMMIT
+
+  code-scan:
+    runs-on: MACHINE
+    steps:
+      - uses: LordGnomish/.github/code-scan@COMMIT
 
   gates:
     runs-on: MACHINE
