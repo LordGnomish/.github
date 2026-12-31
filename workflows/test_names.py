@@ -3,8 +3,10 @@
 The names in the two tables are the ones that GitHub has written on 31 December 2026 in pull request 41 of LordGnomish/.github.
 """
 import json
+import time
 import unittest
 from collections import Counter
+from unittest import mock
 import test_workflows
 import workflows
 
@@ -131,11 +133,55 @@ class Names(unittest.TestCase):
 
     def test_any(self):
         expr = "${{ inputs.a }}"
-        self.assertEqual(workflows.names_of("c", {"name": "Check", "strategy": {"matrix": {"v": [expr]}}}), [("Check (", ANY)])
-        self.assertEqual(workflows.names_of("c", {"name": "x ${{ matrix.v }}", "strategy": {"matrix": {"v": [expr]}}}), [("x ", ANY)])
+        self.assertEqual(workflows.names_of("c", {"name": "Check", "strategy": {"matrix": {"v": [expr]}}}), [("Check", ANY)])
+        self.assertEqual(workflows.names_of("c", {"name": "x ${{ matrix.v }}", "strategy": {"matrix": {"v": [expr]}}}), [("x", ANY)])
         self.assertEqual(workflows.names_of("c", {"name": "  a ${{ github.sha }} b  "}), [("a ", ANY, " b")])
         job = {"uses": USES, "strategy": {"matrix": {"v": ["x", None]}}}
         self.assertEqual(workflows.names_of("calls", job), [("calls (x) / ", ANY), ("calls / ", ANY)])
+
+    def test_what_nobody_knows_can_be_everything(self):
+        """Also empty, blank or long. Every name that GitHub writes then has to fit the one that is only partly known."""
+        def names(name, value):
+            return workflows.names_of("key", {"name": name, "strategy": {"matrix": {"w": ["known"], "v": [value]}}})
+        for name in ("Check", " Check ", "", "C" * 97, "C" * 96 + " x", "C" * 100, "C" * 101,
+                     "x ${{ matrix.v }}", "${{ matrix.v }} x", "x ${{ matrix.v }} ${{matrix.V}} ", "${{ matrix.v }} - ${{ matrix.v }}",
+                     "${{ matrix.v }}", "${{ matrix.v }} ${{ matrix.v }}"):
+            (partly,) = names(name, "${{ inputs.a }}")
+            self.assertIn(ANY, partly)
+            for value in ("", " ", None, "v", " v ", "v" * 101, 1.5, True):
+                with self.subTest(name=name, value=value):
+                    self.assertTrue(workflows.same_name(partly, *names(name, value)))
+        self.assertEqual(names("C" * 101, "${{ inputs.a }}"), [("C" * 97, ANY)])
+        self.assertEqual(names(" ${{ inputs.a }}  b ${{ matrix.w }}  ${{ inputs.a }}", 1), [(ANY, "b known", ANY)])
+        self.assertEqual(names("a ${{ inputs.a }}${{ inputs.b }} b", 1), [("a ", ANY, " b")])
+
+    def test_blanks_beside_an_empty_value(self):
+        """The job `written` of the same pull request, and its names as GitHub has written them."""
+        name = "written ${{ matrix.v }} ${{ matrix.V }} ${{ matrix['v'] }} ${{ format('{0}', matrix.v) }}"
+        forms = workflows.names_of("written", {"name": name, "strategy": {"matrix": {"v": [1.0, True, None]}}})
+        self.assertEqual(forms, [("written 1 1", ANY), ("written true true", ANY), ("written", ANY)])
+        for form, written in zip(forms, ("written 1 1 1 1", "written true true true true", "written")):
+            self.assertTrue(workflows.same_name(form, (written,)))
+
+    def test_a_name_that_is_empty_or_no_text(self):
+        """No name is empty: the key takes its place. That, and Object for a table, stands in the source of actions/runner."""
+        matrix = {"strategy": {"matrix": {"v": ["", "x"], "w": ["y"]}}}
+        for name, want in ((None, "key"), ("", "key"), (5, "5"), (1.0, "1"), (True, "true")):
+            self.names("key", {"name": name} | matrix, [f"{want} (y)", f"{want} (x, y)"])
+        self.names("key", {"name": "${{ matrix.v }}"} | matrix, ["key (y)", "x"])
+        values = [{"os": "linux"}, ["a"], "b"]
+        self.names("key", {"name": "on ${{ matrix.v }}", "strategy": {"matrix": {"v": values}}}, [("on", ANY), ("on", ANY), "on b"])
+
+    def test_too_many_combinations(self):
+        """What exclude takes away counts, too, and such a work is never begun."""
+        def names(more, sizes, left):
+            matrix = {key: list(range(size)) for key, size in zip("abcdefgh", sizes)} | more
+            return workflows.names_of("j", {"strategy": {"matrix": matrix | {"exclude": [{"a": one} for one in range(left, sizes[0])]}}})
+        self.assertEqual(len(names({}, (100, 10), 5)), 50)
+        self.assertIsNone(names({}, (7, 11, 13), 1))
+        with mock.patch.object(workflows.itertools, "product") as product:
+            self.assertIsNone(names({"include": [{"a": 1, "z": 1}]}, (100,) * 8, 0))
+        product.assert_not_called()
 
     def test_matrix_values(self):
         job = {"strategy": {"matrix": {"v": ["x", "y"]}}}
@@ -159,6 +205,37 @@ class Names(unittest.TestCase):
         self.assertFalse(workflows.same_name(("a", ANY), ("b",)))
         self.assertTrue(workflows.same_name(("a", ANY, "c"), ("axc",)))
         self.assertTrue(workflows.same_name(("calls (x) / ", ANY), ("calls (x) / another one",)))
+        for one, two, can in ((("a", ANY), ("ab", ANY), True), (("a", ANY), ("b", ANY), False), ((ANY, "a"), (ANY, "ba"), True),
+                              ((ANY, "a"), (ANY, "b"), False), (("a", ANY), (ANY, "b"), True), (("a", ANY, "c"), ("a", ANY, "b"), False),
+                              ((ANY, "a", ANY), (ANY, "b", ANY), True), ((ANY, "a", ANY, "b", ANY), ("b a",), False),
+                              ((ANY, "a", ANY, "b", ANY), ("a\nb",), True), (("ab", ANY, "bc"), ("abc",), False),
+                              (("ab", ANY, "bc"), ("abbc",), True), (("*", ANY), ("x",), False), (("a?", ANY), ("ab",), False),
+                              (("[a]", ANY), ("a",), False), (("[a]", ANY), ("[a]*",), True)):
+            with self.subTest(one=one, two=two):
+                self.assertEqual((workflows.same_name(one, two), workflows.same_name(two, one)), (can, can))
+
+    def test_a_partly_known_name_is_compared_with_every_other(self):
+        """Also when the job with the other name comes first."""
+        known, partly, other = "Build x", "Build ${{ github.ref }}", "Check"
+        for names, want in (((known, partly), 1), ((partly, known), 1), ((partly, partly), 1), ((partly, other), 0), ((other, partly), 0)):
+            with self.subTest(names=names):
+                checks = [check for key, name in zip("ab", names) for check in workflows.checks_of(YML, key, {"name": name})]
+                self.assertEqual(len(workflows.pairs_with_same_name(checks)), want)
+
+    def test_large_matrices_are_compared_fast(self):
+        """Two times 256 names are 65536 pairs. One that is all known is looked up, and not compared at all."""
+        def problems(name):
+            job = {"name": name, "strategy": {"matrix": {"a": list(range(16)), "b": list(range(16))}}}
+            return workflows.pairs_with_same_name(workflows.checks_of(OTHER, "one", job) + workflows.checks_of(YML, "two", job))
+        name = "the program ${{ matrix.a }} for a machine with a long name " * 3 + "${{ matrix.b }}"
+        with mock.patch.object(workflows, "same_name", side_effect=AssertionError("it was compared")):
+            known = problems(name)
+        start = time.process_time()
+        partly = problems("${{ github.ref }} " + name)
+        self.assertLess(time.process_time() - start, 5)
+        rest = ("workflows", f"{OTHER},{YML}", "same-name", f"{workflows.MORE}: 236 of job one ({OTHER}) and job two ({YML})")
+        for found in known, partly:
+            self.assertEqual((len(found), found[-1]), (21, rest))
 
 
 def workflow(*jobs, name="Tests", on="pull_request"):
@@ -181,11 +258,26 @@ def calls(key, uses, matrix_text=""):
     return text
 
 
+def lists(**values):
+    """The matrix with these lists."""
+    return "      matrix:\n" + "".join(f"        {key}: {json.dumps(value)}\n" for key, value in values.items())
+
+
+def about_names(said):
+    """The findings about names that no exception has covered."""
+    return [line for line in said.splitlines() if ":same-name:" in line and not line.startswith("used: ")]
+
+
+def exceptions(findings):
+    listed = (f'[[finding]]\nid = {json.dumps(one)}\nreason = "one"\nuntil = "{test_workflows.UNTIL}"\n' for one in findings)
+    return {".github/workflow-exceptions.toml": "".join(listed)}
+
+
 TWO = "        v:\n          - x\n          - x\n"
 BAD = "      matrix: ${{ inputs.m }}\n"
 ONE = "two checks with the same name: Same ("
-IN_ONE = "two checks with the same name in one matrix: Same ("
 CANT = "the names of the checks of this matrix cannot be known: Same ("
+SAME = "Same ${{ matrix.a }}"  # each value of another list is one more check with the same name
 
 
 class Findings(unittest.TestCase):
@@ -215,9 +307,58 @@ class Findings(unittest.TestCase):
         self.case.red(word, {YML: workflow(named("b", "Same"), named("a", "Same"))})
 
     def test_one_matrix(self):
-        word = IN_ONE + ".github/workflows/tests.yml, job m)"
-        said = self.case.red(word, {YML: workflow(with_matrix("m", "Same", "      matrix:\n" + TWO))})
-        self.assertEqual(said.count(IN_ONE), 1)
+        one = 'Same (x) (.github/workflows/tests.yml, job m, {"v":"x"})'
+        said = self.case.red(one, {YML: workflow(with_matrix("m", "Same", "      matrix:\n" + TWO))})
+        self.assertEqual(about_names(said), [f"workflows:{YML}:same-name:two checks with the same name: {one} and {one}"])
+
+    def test_both_exact_jobs(self):
+        """File, key, the whole combination, and the name that GitHub writes, with one sign for what nobody knows."""
+        job = with_matrix("m", "Build", lists(b=["x"], a=[1], include=[{"c": ""}]))
+        said = self.case.red("Build", {YML: workflow(job), OTHER: test_workflows.other("Build ${{ github.ref }}")})
+        self.assertEqual(about_names(said), [
+            f"workflows:{OTHER},{YML}:same-name:two checks with the same name: "
+            f'Build… ({OTHER}, job tests) and Build (x, 1) ({YML}, job m, {{"a":1,"b":"x","c":""}})'])
+
+    def test_the_order_in_the_file_changes_nothing(self):
+        """Also not which pairs are the first 20 of the 32 that both jobs have."""
+        said = [about_names(self.case.red("same-name", {YML: workflow(*(with_matrix(key, SAME, lists(a=a, b=b)) for key in keys))}))
+                for keys, a, b in (("mn", [1, 2], [1, 2, 3, 4]), ("nm", [2, 1], [3, 1, 4, 2]))]
+        self.assertEqual(*said)
+        self.assertEqual(len(said[0]), 12 + 12 + 21)
+        self.assertEqual(said[0][-1], f"workflows:{YML}:same-name:{workflows.MORE}: 12 of job m ({YML}) and job n ({YML})")
+
+    def test_what_is_more_than_20_pairs_has_no_exception(self):
+        """20 pairs are 20 findings. 21 are one more, for the rest, and it stays when all of them have an exception."""
+        four, five = ({"name": "Same", "strategy": {"matrix": {"include": [{"a": "x"}] * size}}} for size in (4, 5))
+        found = workflows.pairs_with_same_name(workflows.checks_of(YML, "m", four) + workflows.checks_of(YML, "n", five))
+        self.assertEqual((len(found), workflows.MORE in str(found)), (6 + 10 + 20, False))
+        said = about_names(self.case.red(workflows.MORE, {YML: workflow(with_matrix("m", SAME, lists(a=["x"], b=list(range(7)))))}))
+        rest = f"workflows:{YML}:same-name:{workflows.MORE}: 1 of job m ({YML}) and job m ({YML})"
+        self.assertEqual((len(said), said[-1]), (21, rest))
+        self.assertEqual(about_names(self.case.red("that were used: 20", exceptions(said))), [rest])
+
+    def one_more_pair(self, before, after, new, times=1):
+        """The only pair of before has an exception. After the change just the new one is red."""
+        said = about_names(self.case.red("same-name", {YML: workflow(*before)}))
+        self.assertEqual(len(said), 1)
+        self.case.green(exceptions(said))
+        said = about_names(self.case.red(new, {YML: workflow(*after)}))
+        self.assertEqual(said, [f"workflows:{YML}:same-name:two checks with the same name: {new}"] * times)
+
+    def test_an_exception_for_one_pair_of_a_matrix_covers_no_other(self):
+        first, entry = [{"a": "x", "b": 1}, {"a": "x", "b": 2}, {"a": "y", "b": 1}], {"a": "y", "b": 2}
+        self.one_more_pair([with_matrix("m", SAME, lists(include=first))], [with_matrix("m", SAME, lists(include=[entry, *first]))],
+                           f'Same y ({YML}, job m, {{"a":"y","b":1}}) and Same y ({YML}, job m, {{"a":"y","b":2}})')
+
+    def test_an_exception_for_one_pair_covers_no_other_with_the_same_words(self):
+        entry, one = {"a": "x"}, f'Same x ({YML}, job m, {{"a":"x"}})'
+        self.one_more_pair([with_matrix("m", SAME, lists(include=[entry] * 2))], [with_matrix("m", SAME, lists(include=[entry] * 3))],
+                           f"{one} and {one}", times=2)
+
+    def test_an_exception_for_two_jobs_covers_no_other_pair_of_them(self):
+        first = with_matrix("m", SAME, lists(a=["x", "y"]))
+        self.one_more_pair([first, with_matrix("n", SAME, lists(a=["x", "z"]))], [first, with_matrix("n", SAME, lists(a=["y", "x"]))],
+                           f'Same y ({YML}, job m, {{"a":"y"}}) and Same y ({YML}, job n, {{"a":"y"}})')
 
     def test_matrix_cannot_be_known(self):
         word = CANT + ".github/workflows/tests.yml, job m)"
@@ -237,9 +378,7 @@ class Findings(unittest.TestCase):
     def test_an_old_exception_covers_nothing_new(self):
         word = ONE + ".github/workflows/tests.yml, job a) and Same (.github/workflows/tests.yml, job b)"
         self.case.commit({YML: workflow(named("a", "Same"), named("b", "Same"))})
-        finding = json.dumps(f"workflows:{YML}:same-name:{word}")
-        listing = f"[[finding]]\nid = {finding}\nreason = \"one\"\nuntil = \"{test_workflows.UNTIL}\"\n"
-        self.case.green({".github/workflow-exceptions.toml": listing})
+        self.case.green(exceptions([f"workflows:{YML}:same-name:{word}"]))
         self.case.green({YML: workflow(named("b", "Same"), named("a", "Same"))})
         base = self.case.git("rev-parse", "HEAD")
         self.case.red("job b) and Same (.github/workflows/tests.yml, job c)", {YML: workflow(*(named(key, "Same") for key in "abc"))})

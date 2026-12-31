@@ -194,14 +194,16 @@ class TheCheck(unittest.TestCase):
             with self.subTest(name=name, matrix=matrix, second=second):
                 job = {"name": name} | more | ({} if matrix is None else {"strategy": matrix if isinstance(matrix, str) else {"matrix": matrix}})
                 names, (other,) = workflows.names_of("key", job), workflows.names_of("key", {"name": second})
-                can = None if names is None else [any(workflows.names_match(*pair) for pair in pairs) for pairs in ([(one, other) for one in names], [(other, one) for one in names])]
+                can = None if names is None else [any(workflows.same_name(one, other) for one in names),
+                                                  any(workflows.same_name(other, one) for one in names)]
                 self.assertEqual(can, None if right is None else [right, right])
 
     def test_every_pair_of_names_that_can_be_the_same_is_one_finding(self):
         arch = GOOD.replace("    name: Tests\n", "    name: Build (${{ matrix.arch }})\n    strategy:\n      matrix:\n        arch: [arm64, amd64]\n")
         self.green({YML: arch})
         said = self.red("same name", {".github/workflows/other.yml": other("Build (amd64)")})
-        self.assertIn("same name: Build (amd64) (.github/workflows/other.yml, job tests) and Build (${{ matrix.arch }}) (.github/workflows/tests.yml, job tests)", said)
+        self.assertIn('same name: Build (amd64) (.github/workflows/other.yml, job tests) and '
+                      'Build (amd64) (.github/workflows/tests.yml, job tests, {"arch":"amd64"})', said)
         said = self.red("same name", {".github/workflows/third.yml": other("Build (amd64)")})
         self.assertEqual((said.count("same name: "), said.count("(.github/workflows/third.yml, job tests)")), (3, 2))
         twice = GOOD + GOOD[GOOD.index("  tests:\n"):].replace("  tests:\n", "  more:\n")

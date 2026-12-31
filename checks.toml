@@ -77,10 +77,18 @@ tests = [
     "test_workflows.TheCheck.test_which_names_can_be_the_same", "test_workflows.TheCheck.test_an_old_exception_does_not_cover_a_third_check_with_the_same_name",
     "test_names.Names.test_github_table", "test_names.Names.test_value_table", "test_names.Names.test_include_exclude", "test_names.Names.test_none",
     "test_names.Names.test_no_matrix", "test_names.Names.test_any", "test_names.Names.test_matrix_values", "test_names.Names.test_same_name",
+    "test_names.Names.test_what_nobody_knows_can_be_everything", "test_names.Names.test_blanks_beside_an_empty_value",
+    "test_names.Names.test_a_name_that_is_empty_or_no_text", "test_names.Names.test_too_many_combinations",
+    "test_names.Names.test_a_partly_known_name_is_compared_with_every_other", "test_names.Names.test_large_matrices_are_compared_fast",
     "test_names.Findings.test_two_jobs_one_file", "test_names.Findings.test_two_jobs_two_files", "test_names.Findings.test_three_jobs",
     "test_names.Findings.test_moved_jobs", "test_names.Findings.test_one_matrix", "test_names.Findings.test_matrix_cannot_be_known",
     "test_names.Findings.test_called_workflow_two_jobs", "test_names.Findings.test_called_workflow_green_with_others",
-    "test_names.Findings.test_an_old_exception_covers_nothing_new",
+    "test_names.Findings.test_an_old_exception_covers_nothing_new", "test_names.Findings.test_both_exact_jobs",
+    "test_names.Findings.test_the_order_in_the_file_changes_nothing",
+    "test_names.Findings.test_what_is_more_than_20_pairs_has_no_exception",
+    "test_names.Findings.test_an_exception_for_one_pair_of_a_matrix_covers_no_other",
+    "test_names.Findings.test_an_exception_for_one_pair_covers_no_other_with_the_same_words",
+    "test_names.Findings.test_an_exception_for_two_jobs_covers_no_other_pair_of_them",
 ]
 
 [checks.known-holes]
