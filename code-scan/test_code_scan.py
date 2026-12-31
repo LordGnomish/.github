@@ -17,9 +17,9 @@ RUN = {"tool": {"driver": {"name": "CodeQL"}}, "invocations": [CALL], "results":
 
 class TheRun(Played):
     def test_each_language(self):
-        names = "a.py", "web/x.tsx", ".github/workflows/x.yml", "act/action.yml", "notes.txt", "Makefile"
+        names = "a.py", "src/lib.rs", "web/x.tsx", ".github/workflows/x.yml", "act/action.yml", "notes.txt", "Makefile"
         self.commit(dict.fromkeys(names, ""))
-        heads = "actions: 2", "javascript: 1", "python: 1"
+        heads = "actions: 2", "javascript: 1", "python: 1", "rust: 1"
         self.assertEqual(self.start(), [f"{head} files, 0 findings, 0 seconds" for head in heads])
 
     def test_every_ending_counts(self):
@@ -32,7 +32,7 @@ class TheRun(Played):
 
     def test_a_language_that_is_not_scanned(self):
         languages = dict.fromkeys(("c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx"), "c-cpp")
-        languages |= {"cs": "csharp", "go": "go", "java": "java-kotlin", "kt": "java-kotlin", "rb": "ruby", "rs": "rust", "swift": "swift"}
+        languages |= {"cs": "csharp", "go": "go", "java": "java-kotlin", "kt": "java-kotlin", "rb": "ruby", "swift": "swift"}
         for ending, language in languages.items():
             with self.subTest(ending=ending):
                 self.commit({"a.py": "", f"x.{ending}": "", f"y.{ending}": ""})
