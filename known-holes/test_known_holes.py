@@ -1,12 +1,13 @@
 """Is the check red when it should be? Each look makes a real repository, and starts the script as the action does.
 
 The advisories are invented, but for the one about caddy. osv-scanner is the real one: the tests fetch it once, or OSV_SCANNER is
-the path of a copy.
+the path of a copy. OSV itself is a small server here.
 """
 
 import contextlib
 import datetime
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -40,8 +41,8 @@ def advisory(number, name="holey", kind="crates.io", end=("fixed", "2.0.0"), ver
 
 
 ADVISORIES = {kind: [advisory("TEST-1", name, kind)] for kind, name in NAMES.items()}
-CADDY = {"end": ("fixed", "2.5.0-beta.1"), "aliases": ["CVE-2022-28923", "GHSA-qpm3-vr34-h8w8"]}
-ADVISORIES["Go"] += [advisory("GO-2023-1567", "github.com/caddyserver/caddy/v2", "Go", **CADDY)]
+CADDY = ["CVE-2022-28923", "GHSA-qpm3-vr34-h8w8", "GO-2023-1567"]
+ADVISORIES["Go"] += [advisory(CADDY[2], "github.com/caddyserver/caddy/v2", "Go", end=("fixed", "2.5.0-beta.1"), aliases=CADDY[:2])]
 # Every program of the table, and how osv-scanner calls it. Here this version of each has an invented hole.
 KNOWN = {
     "anchore/grype v0.99.0": ["Go github.com/anchore/grype"],
@@ -64,7 +65,53 @@ RUST += [advisory("TEST-3", "tired-and-holey", aliases=["COPY-3"], **NOBODY), ad
 RUST += [advisory("TEST-4", "renamed", versions=["1.0.0"], aliases=["CVE-4", "CVE-1"]), advisory("COPY-4", "renamed", versions=["1.1.0"], aliases=["CVE-4"])]
 
 
+# What our OSV has about the tags of repositories: the numbers of each hole. About everything else it says nothing.
+ANSWERS = {
+    ("caddyserver/caddy", "v2.4.6"): [CADDY],
+    ("caddyserver/caddy", "v2.5.1"): [CADDY],  # the database for Go says that it is repaired there
+    ("example/fork", "v2.4.6"): [CADDY],
+    ("example/holey", "v1.0.0"): [["CVE-9", "TEST-9"], ["TEST-9", "CVE-9"], ["TEST-10"]],
+    ("Example/Big", "v1.0.0"): [["TEST-11"]],  # it has some names as they are at GitHub
+    ("example/big", "v1.0.0"): [["TEST-12"]],
+}
+ASKED = []
+# What a broken OSV says at /0, /1 and so on: the status, the content, how much more of it is promised, and why that is red.
+BROKEN = "about caddyserver/caddy v2.4.6 is cut off or broken"
+WRONG = [(500, b"{}", 0, "could not be fetched completely"), (200, b"{}", 1, "could not be fetched completely")]
+WRONG += [(200, b"{}", 0, "does not know the holes of caddyserver/caddy v2.4.6 any more")]
+WRONG += [(200, content, 0, BROKEN) for content in (b"", b"<html>", b"[]", b"null", b'{"vulns": null}', b'{"vulns": ["CVE-9"]}')]
+WRONG += [(200, content, 0, BROKEN) for content in (b'{"vulns": [{}]}', b'{"message": "invalid query"}')]
+WRONG += [(200, b'{"vulns": [{"id": "CVE-9"}], "next_page_token": "more"}', 0, BROKEN)]
+
+
+class OurOsv(http.server.BaseHTTPRequestHandler):
+    """It answers like api.osv.dev, and it takes a question only in the right form."""
+
+    def do_POST(self):
+        question = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        name, tag = question["package"]["name"].removeprefix("https://github.com/"), question["version"]
+        ASKED.append((name, tag))
+        right = question == {"package": {"ecosystem": "GIT", "name": f"https://github.com/{name}"}, "version": tag}
+        holes = [{"id": number} | ({"aliases": more} if more else {}) for number, *more in ANSWERS.get((name, tag), [])]
+        status, content, lost = 200 if right else 400, json.dumps({"vulns": holes} if holes else {}).encode(), 0
+        if self.path != "/":
+            status, content, lost, _ = WRONG[int(self.path[1:])]
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(content) + lost))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def log_message(self, *words):
+        """Nothing. What the check says is enough."""
+
+
+SERVER = unittest.enterModuleContext(http.server.ThreadingHTTPServer(("127.0.0.1", 0), OurOsv))
+OSV = f"http://127.0.0.1:{SERVER.server_port}/"
+
+
 def setUpModule():
+    threading.Thread(target=SERVER.serve_forever, daemon=True).start()
+    unittest.addModuleCleanup(SERVER.shutdown)
     for kind, advisories in ADVISORIES.items():
         (PLACE / "database" / kind).mkdir(parents=True)
         with zipfile.ZipFile(PLACE / "database" / kind / "all.zip", "w", zipfile.ZIP_DEFLATED) as pack:
@@ -104,7 +151,9 @@ def entries(*changes):
 
 
 class Repository(unittest.TestCase):
-    def expect(self, reasons, main, change=None, scanner=f"file://{PLACE}/osv-scanner", database=f"file://{PLACE}/database", action=HERE):
+    def expect(
+        self, reasons, main, change=None, scanner=f"file://{PLACE}/osv-scanner", database=f"file://{PLACE}/database", osv=OSV, action=HERE
+    ):
         """Main with these files, or a pull request that changes some or takes them away, is red for exactly these reasons, in this order."""
         with tempfile.TemporaryDirectory(dir=PLACE) as place:
 
@@ -129,7 +178,8 @@ class Repository(unittest.TestCase):
             Path(place, ACTION["path"], "any-folder").mkdir()
             ref = "refs/heads/main" if change is None else "refs/pull/1/merge"
             env = {"PATH": f"{PLACE}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(action), "GITHUB_REF": ref}
-            line, cwd = f"{ACTION['run']} --scanner={scanner} --database={database}", f"{place}/{ACTION['working-directory']}/any-folder"
+            line = f"{ACTION['run']} --scanner={scanner} --database={database} --osv={osv}"
+            cwd = f"{place}/{ACTION['working-directory']}/any-folder"
             done = subprocess.run(["bash", "-c", line], cwd=cwd, env=env, capture_output=True, text=True, check=False)
         found = [line for line in done.stdout.splitlines() if line.startswith("RED: ")]
         self.assertEqual((done.returncode, len(found), done.stderr), (bool(reasons), len(reasons), ""), done.stdout)
@@ -157,6 +207,11 @@ def keepers(*changes):
         lines = [f"{name} = {json.dumps(value) if name != 'last_day' else value}\n" for name, value in fields.items()]
         text += "[[program]]\n" + "".join(lines)
     return {".github/known-holes.toml": text}
+
+
+def together(*lists):
+    """One list with the entries of all these lists."""
+    return {".github/known-holes.toml": "".join(text for one in lists for text in one.values())}
 
 
 class Programs(Repository):
@@ -193,8 +248,7 @@ class Programs(Repository):
     def test_the_order(self):
         files = {"b/Cargo.toml": '[dependencies]\nfine = "1"', "z/Cargo.lock": crate("1.0.0")}
         files["a.sh"] = fetches("mikefarah/yq", "stable") + fetches("caddyserver/caddy", "v2.4.6") + TOOL[FLOW]
-        lists = keepers({"name": "example/old", "last_day": TODAY - datetime.timedelta(days=1)}), entries()
-        files[".github/known-holes.toml"] = "".join(text for one in lists for text in one.values())
+        files |= together(keepers({"name": "example/old", "last_day": TODAY - datetime.timedelta(days=1)}), entries())
         reasons = ["b/Cargo.toml names a library", "The entry for the program example/old is over"]
         reasons += ["a.sh downloads example/tool", "a.sh leaves open which version of mikefarah/yq"]
         reasons += ["The entry TEST-1 for crates.io holey in Cargo.lock is for a hole that is not there"]
@@ -299,6 +353,44 @@ class Programs(Repository):
         self.assertIn("\ncrates.io zizmor 1.2.3 in b.sh has nobody any more who looks after it: CVE-8, TEST-8\n", said)
 
 
+class AskedOsv(Repository):
+    def test_a_hole_that_no_database_has(self):
+        files, keeper = {FLOW: fetches("example/holey", "v1.0.0")}, keepers({"name": "example/holey", "tags": ["v1.0.0"]})
+        red = [f"RED: GIT github.com/example/holey v1.0.0 in {FLOW} has a known hole: {one}" for one in ("CVE-9, TEST-9", "TEST-10")]
+        self.expect(red, files | keeper)
+        hole = {"kind": "GIT", "name": "github.com/example/holey", "lock": FLOW, "versions": ["v1.0.0"]}
+        both = together(keeper, entries(hole | {"number": "TEST-9"}, hole | {"number": "TEST-10"}))
+        self.expect(GREEN, files | both)
+        self.expect(["is new here", *["is for a hole that the base does not have there"] * 2, *red], {}, files | both)
+        ASKED.clear()
+        said = self.expect(GREEN, files | keeper, both)
+        self.assertEqual(ASKED, [("caddyserver/caddy", "v2.4.6"), ("example/holey", "v1.0.0")])  # once for both commits
+        self.assertIn("\nOSV has 1 advisories about caddyserver/caddy v2.4.6\nOSV has 3 advisories about example/holey v1.0.0\n", said)
+
+    def test_a_hole_has_one_sentence(self):
+        tools = ("caddyserver/caddy", "v2.4.6"), ("caddyserver/caddy", "v2.5.1"), ("example/fork", "v2.4.6")
+        holes = "Go github.com/caddyserver/caddy/v2 2.4.6", "GIT github.com/caddyserver/caddy v2.5.1", "GIT github.com/example/fork v2.4.6"
+        reasons = [f"RED: {hole} in a.sh has a known hole: {', '.join(CADDY)}" for hole in holes]
+        self.expect(["nobody looks after it", *reasons], {"a.sh": "".join(fetches(*one) for one in tools)})
+
+    def test_a_name_with_capital_letters(self):
+        reasons = [f"GIT github.com/example/big v1.0.0 in a.sh has a known hole: {number}" for number in ("TEST-11", "TEST-12")]
+        self.expect(reasons, {"a.sh": fetches("Example/Big", "v1.0.0")} | keepers({"name": "example/big", "tags": ["v1.0.0"]}))
+
+    def test_when_nothing_is_asked(self):
+        ASKED.clear()
+        self.expect(["has a known hole"], HOLE, osv="http://127.0.0.1:1/")
+        self.expect(["leaves open"] * 2, {"a.sh": fetches("example/tool", "$TAG") + fetches("example/tool", "")})
+        self.assertEqual(ASKED, [])
+
+    def test_an_osv_that_does_not_answer(self):
+        files = {"a.sh": fetches("caddyserver/caddy", "v2.5.0")}
+        self.expect(["could not be fetched completely"], files, osv="http://127.0.0.1:1/")  # nobody is there
+        for number, (status, content, _, reason) in enumerate(WRONG):
+            with self.subTest(status=status, content=content):
+                self.expect([reason], files, osv=f"{OSV}{number}")
+
+
 class Holes(Repository):
     def test_a_known_hole(self):
         locks = HOLE | {"web/package-lock.json": NPM, "npm-shrinkwrap.json": NPM, "go.mod": GO.format("1.22", "holey"), "old/go.mod": GO.format("1.16", "fine")}
@@ -363,6 +455,7 @@ class Holes(Repository):
 
     def test_another_number_for_the_same_hole(self):
         self.expect(GREEN, HOLE, entries({"number": "CVE-1", "name": "Holey"}))
+        self.expect(GREEN, HOLE | entries({"versions": ["1.0.0", "1.1.0"]}, {"number": "CVE-1"}))  # what one names, the other need not
         old, new = ({"number": number, "name": "renamed", "versions": ["1.0.0", "1.1.0"]} for number in ("TEST-4", "COPY-4"))
         self.expect(GREEN, {"Cargo.lock": crate("1.0.0", "renamed")} | entries(old), {"Cargo.lock": crate("1.1.0", "renamed")} | entries(new))
 
