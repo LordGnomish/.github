@@ -114,7 +114,7 @@ class TheLockFiles(Played):
         names = {f"package-lock.json: {name} 1": where for name, where in places.items()} | {"Cargo.lock: fork 1.0.0": fork}
         reasons = [foreign(name, where) for name, where in names.items()]
         said = ["Cargo.lock: 2 libraries, MIT 1, UNKNOWN 1", "package-lock.json: 13 libraries, MIT 2, UNKNOWN 11", LAST]
-        frozen = ["Cargo.toml: the frozen locked Cargo resolution failed: error: the lock file …"]
+        frozen = ["Cargo.toml: the frozen locked Cargo resolution failed: error: …"]
         self.expect([*reasons, *frozen], files, said=said)
         text = entry(name="fork", licence=f"UNKNOWN, from {fork}")
         for name, where in places.items():
@@ -132,7 +132,7 @@ class TheLockFiles(Played):
                 left = [reason for place, reason in enumerate(reasons) if place != number]
                 said = [*waits, "Cargo.lock: 4 libraries, GPL-3.0-only 1, UNKNOWN 3", LAST]
         ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge strange, and it does not name exactly one package. …",
-                     "Cargo.toml: the frozen locked Cargo resolution failed: error: failed to parse lock file at: …"]
+                     "Cargo.toml: the frozen locked Cargo resolution failed: error: …"]
         for number, licence in enumerate([*(f"UNKNOWN, from {place}" for place in places), "GPL-3.0-only", "UNKNOWN"]):
             with self.subTest(licence=licence):
                 waits = [f"{LIST}: the entry for Cargo.lock strange 1.0.0 UNKNOWN waits until {TODAY}"] * (number == 4)
@@ -428,16 +428,20 @@ class TheRealOne(Played):
 
 
     def test_each_registry_keeps_its_own_identity(self):
-        """The same name and version from two registries are two libraries, through the scanner and through the exceptions."""
+        """The same name and version from two registries are two libraries through the real pinned scanner and exceptions."""
         one, other = "registry+https://example.com/index", "registry+https://other.example/index"
         files = {"Cargo.lock": joined(cargo("strange"), cargo("strange", source=one), cargo("strange", source=other))}
         ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge strange, and it does not name exactly one package. …",
-                     "Cargo.toml: the frozen locked Cargo resolution failed: …"]
+                     "Cargo.toml: the frozen locked Cargo resolution failed: error: …"]
         both = [foreign("Cargo.lock: strange 1.0.0", place) for place in (one, other)]
         said = ["Cargo.lock: 3 libraries, GPL-3.0-only 1, UNKNOWN 2", LAST]
-        self.expect([*both, unlisted("strange"), *ambiguous], files, said=said)
+        real_last = f"osv-scanner {licences.lock_files.VERSION}, SHA-256 {licences.lock_files.CHECKSUM}"
+        real_said = ["Cargo.lock: 3 libraries, GPL-3.0-only 1, UNKNOWN 2", real_last]
+        self.expect([*both, unlisted("strange"), *ambiguous], files, said=real_said,
+                    address=licences.lock_files.ADDRESS, checksum=licences.lock_files.CHECKSUM)
         excused = files | {LIST: entry(licence=f"UNKNOWN, from {one}")}
-        self.expect([both[1], unlisted("strange"), *ambiguous], excused, said=said)
+        self.expect([both[1], unlisted("strange"), *ambiguous], excused, said=real_said,
+                    address=licences.lock_files.ADDRESS, checksum=licences.lock_files.CHECKSUM)
 
 class TheCargoWitnesses(unittest.TestCase):
     """Each point of the Cargo HOLD has a case that is red, and a valid local project stays green."""
@@ -511,3 +515,167 @@ class TheCargoWitnesses(unittest.TestCase):
         finally:
             licences.CARGO_TOOLS, licences.CARGO_TOOLCHAINS = old, folders
         self.assertTrue(any("no pinned cargo" in why for why in self.reasons(found)), found)
+
+    def test_a_fake_vendor_checksum_does_not_excuse_missing_lock(self):
+        tracked = {"vendor/fake/Cargo.toml": self.OURS, "vendor/fake/.cargo-checksum.json": "{}"}
+        found = self.findings({"vendor/fake/Cargo.toml": self.OURS}, {}, tracked)
+        self.assertTrue(any("checksum" in why or "Cargo.lock" in why for why in self.reasons(found)), found)
+
+    def test_a_vendor_checksum_with_tampered_file_is_red(self):
+        import hashlib as _hl
+        pkg_toml = '[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n'
+        meta = json.dumps({"package": self.SUM, "files": {"Cargo.toml": "b" * 64}})
+        tracked = {"vendor/dep/Cargo.toml": pkg_toml, "vendor/dep/.cargo-checksum.json": meta, "vendor/dep/src/lib.rs": ""}
+        found = self.findings({"vendor/dep/Cargo.toml": pkg_toml}, {}, tracked)
+        self.assertTrue(any("digest mismatch" in why for why in self.reasons(found)), found)
+
+    def test_a_vendor_checksum_not_in_any_lock_is_red(self):
+        import hashlib as _hl
+        pkg_toml = '[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n'
+        lib_rs = "pub fn ok() -> u32 { 1 }\n"
+        meta = json.dumps({
+            "package": self.SUM,
+            "files": {
+                "Cargo.toml": _hl.sha256(pkg_toml.encode()).hexdigest(),
+                "src/lib.rs": _hl.sha256(lib_rs.encode()).hexdigest(),
+            },
+        })
+        tracked = {"vendor/dep/Cargo.toml": pkg_toml, "vendor/dep/src/lib.rs": lib_rs, "vendor/dep/.cargo-checksum.json": meta}
+        found = self.findings({"vendor/dep/Cargo.toml": pkg_toml}, {}, tracked)
+        self.assertTrue(any("no tracked Cargo.lock verifies dep 0.1.0" in why for why in self.reasons(found)), found)
+
+    def test_a_verified_vendored_crate_reachable_from_lock_is_green(self):
+        import hashlib as _hl
+        root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = "0.1.0"\n'
+        dep_toml = '[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n'
+        dep_lib = "pub fn ok() -> u32 { 1 }\n"
+        meta = json.dumps({
+            "package": self.SUM,
+            "files": {
+                "Cargo.toml": _hl.sha256(dep_toml.encode()).hexdigest(),
+                "src/lib.rs": _hl.sha256(dep_lib.encode()).hexdigest(),
+            },
+        })
+        lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "dep"\nversion = "0.1.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{self.SUM}"\n\n'
+            '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'
+        )
+        tracked = {
+            "Cargo.toml": root_toml,
+            "Cargo.lock": lock,
+            "src/lib.rs": "",
+            "vendor/dep/Cargo.toml": dep_toml,
+            "vendor/dep/src/lib.rs": dep_lib,
+            "vendor/dep/.cargo-checksum.json": meta,
+        }
+        found = self.findings({"Cargo.toml": root_toml, "vendor/dep/Cargo.toml": dep_toml}, {"Cargo.lock": lock}, tracked)
+        self.assertEqual(found, [])
+
+    def test_uncached_registry_dependency_in_empty_home_fails_closed(self):
+        root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = "0.1.0"\n'
+        lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "dep"\nversion = "0.1.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{self.SUM}"\n\n'
+            '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'
+        )
+        found = self.findings({"Cargo.toml": root_toml}, {"Cargo.lock": lock})
+        self.assertTrue(any("frozen locked Cargo resolution failed" in why for why in self.reasons(found)), found)
+
+    def test_untrusted_cargo_config_fails_closed(self):
+        tracked = {"Cargo.toml": self.OURS, "Cargo.lock": self.LOCK, "src/lib.rs": "", ".cargo/config.toml": "[build]\nrustc-wrapper = \"evil\"\n"}
+        found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK}, tracked)
+        self.assertTrue(any("untrusted Cargo or toolchain config" in why for why in self.reasons(found)), found)
+
+    def test_self_hosted_runner_without_pin_fails_closed(self):
+        old_env = os.environ.get("RUNNER_ENVIRONMENT")
+        os.environ["RUNNER_ENVIRONMENT"] = "self-hosted"
+        try:
+            self.assertIsNone(licences.cargo_tool())
+        finally:
+            if old_env is None:
+                os.environ.pop("RUNNER_ENVIRONMENT", None)
+            else:
+                os.environ["RUNNER_ENVIRONMENT"] = old_env
+
+    def test_cargo_pin_mismatch_fails_closed(self):
+        old_pin = licences.CARGO_PIN_SHA256
+        licences.CARGO_PIN_SHA256 = "0" * 64
+        try:
+            self.assertIsNone(licences.cargo_tool())
+        finally:
+            licences.CARGO_PIN_SHA256 = old_pin
+
+    def test_a_symlink_in_tracked_tree_fails_closed(self):
+        import subprocess as _sp, tempfile as _tf
+        with _tf.TemporaryDirectory() as tmp:
+            env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+            _sp.run(["git", "init", "-q"], cwd=tmp, env=env, check=True)
+            (Path(tmp) / "Cargo.toml").write_text(self.OURS)
+            (Path(tmp) / "Cargo.lock").write_text(self.LOCK)
+            os.symlink("/etc/passwd", Path(tmp) / "link.rs")
+            _sp.run(["git", "add", "."], cwd=tmp, env=env, check=True)
+            _sp.run(["git", "commit", "-q", "-m", "init"], cwd=tmp, env=env, check=True)
+            old_cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                _, problems = licences.audit_tree()
+            finally:
+                os.chdir(old_cwd)
+            self.assertTrue(any("non-regular git entry" in why for _, why in problems), problems)
+
+    def test_oversized_tracked_tree_fails_closed_before_reading(self):
+        old_limit = licences.PROOF_BYTES
+        licences.PROOF_BYTES = 10
+        try:
+            found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK})
+        finally:
+            licences.PROOF_BYTES = old_limit
+        self.assertTrue(any("too many" in why for why in self.reasons(found)), found)
+
+    def test_bounded_output_limit_kills_runaway_process(self):
+        import sys as _sys
+        rc, _, _, exceeded = licences._run_bounded(
+            [_sys.executable, "-c", "import sys; sys.stdout.write('x' * 50000)"],
+            cwd=".", env={"PATH": os.environ["PATH"]}, timeout=10, max_bytes=1024,
+        )
+        self.assertTrue(exceeded)
+        self.assertIsNone(rc)
+
+    def test_empty_or_partial_cargo_metadata_output_fails_closed(self):
+        _, why = licences._parse_metadata(b'{"packages": [], "workspace_members": [], "resolve": {"nodes": []}}', "Cargo.lock", {"package": []})
+        self.assertIsNotNone(why)
+        self.assertIn("empty or partial", why)
+
+    def test_orphan_package_in_cargo_lock_not_resolved_by_cargo_is_red(self):
+        # Directly witness _parse_metadata rejecting an unreferenced Cargo.lock entry even if cargo returned only workspace pkgs.
+        meta = json.dumps({
+            "packages": [{"id": "ours 0.1.0", "name": "ours", "version": "0.1.0", "source": None}],
+            "workspace_members": ["ours 0.1.0"],
+            "resolve": {"nodes": [{"id": "ours 0.1.0", "dependencies": []}]},
+        }).encode()
+        lock_doc = {"package": [
+            {"name": "ours", "version": "0.1.0"},
+            {"name": "orphan", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index"},
+        ]}
+        _, why = licences._parse_metadata(meta, "Cargo.lock", lock_doc)
+        self.assertIsNotNone(why)
+        self.assertIn("unreferenced package orphan 1.0.0", why)
+
+    def test_scanner_omitted_wrong_and_duplicate_outputs_fail_closed(self):
+        stands = {("crates.io", "a", "1.0.0", ""): [("a", "1.0.0", None)]}
+        # Omitted output
+        omitted = list(licences.lock_files.misfits(1, stands, ["1"], []))
+        self.assertTrue(any("says nothing about it" in msg for msg in omitted), omitted)
+        # Wrong/unexpected output
+        wrong_lib = licences.lock_files.Library("b", "1.0.0", ["MIT"], [], None)
+        wrong = list(licences.lock_files.misfits(1, stands, ["1"], [(("crates.io", "b", "1.0.0", ""), wrong_lib)]))
+        self.assertTrue(any("does not stand in it" in msg for msg in wrong), wrong)
+        # Duplicate output
+        good_lib = licences.lock_files.Library("a", "1.0.0", ["MIT"], [], None)
+        dup = list(licences.lock_files.misfits(1, stands, ["1"], [(("crates.io", "a", "1.0.0", ""), good_lib)] * 2))
+        self.assertTrue(any("2 times" in msg for msg in dup), dup)

@@ -32,8 +32,11 @@ import hashlib
 import json
 import os
 import re
+import selectors
+import stat
 import subprocess
 import sys
+import time
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -349,73 +352,324 @@ def lock_problems(lock, doc, excused):
 CARGO_TOOLS = ("/usr/bin/cargo", "/usr/local/bin/cargo")  # pinned places, never the PATH of the caller
 # GitHub's Ubuntu runners keep cargo in the rustup toolchain of the runner user, not in /usr/bin.
 CARGO_TOOLCHAINS = ("/home/runner/.rustup/toolchains", "/usr/local/rustup/toolchains", "/usr/share/rust/.rustup/toolchains")
+CARGO_ALLOWED_PREFIXES = ("/usr/", "/home/runner/.rustup/toolchains/", "/usr/local/rustup/toolchains/", "/usr/share/rust/.rustup/toolchains/")
+CARGO_PIN_SHA256 = None  # optional 64-hex SHA-256 pin for trusted bootstrap verification
+UNTRUSTED_CARGO_CONFIG = re.compile(r"(?:^|/)(?:\.cargo/config(?:\.toml)?|rust-toolchain(?:\.toml)?)$")
 PROOF_FILES = 20000
 PROOF_BYTES = 64 * 1024 * 1024
 PROOF_OUTPUT = 8 * 1024 * 1024
 
 
+def _safe_path(path):
+    """True only for a relative repository path with no traversal, NUL, or .git component."""
+    if not path or path.startswith("/") or "\0" in path:
+        return False
+    parts = path.split("/")
+    return all(part not in ("", ".", "..", ".git") for part in parts)
+
+
+def audit_tree():
+    """Audit git ls-tree -r -z -l --full-tree HEAD before reading any blob.
+
+    Returns (entries, problems) where entries is a list of (path, size) for regular blobs only.
+    Any non-regular entry (symlink, submodule/gitlink, unknown mode), unsafe path, or tree
+    exceeding PROOF_FILES / PROOF_BYTES fails closed before blobs are read.
+    """
+    raw = subprocess.run(["git", "ls-tree", "-r", "-z", "-l", "--full-tree", "HEAD"], check=True, stdout=subprocess.PIPE).stdout
+    entries, problems = [], []
+    total_bytes = 0
+    for item in raw.split(b"\0"):
+        if not item:
+            continue
+        meta, sep, path_bytes = item.partition(b"\t")
+        if not sep:
+            problems.append(("HEAD", "git ls-tree returned a malformed entry"))
+            continue
+        path = path_bytes.decode("utf-8", errors="surrogateescape")
+        if not _safe_path(path):
+            problems.append((path, f"unsafe tracked path {path!r} is not allowed"))
+            continue
+        parts = meta.decode("ascii", errors="replace").split()
+        if len(parts) != 4:
+            problems.append((path, f"git ls-tree metadata for {path} is malformed"))
+            continue
+        mode, kind, _obj, size_text = parts
+        if kind != "blob" or mode not in ("100644", "100755"):
+            problems.append((path, f"{path} is a non-regular git entry ({mode} {kind}), which fails closed"))
+            continue
+        try:
+            size = int(size_text)
+        except ValueError:
+            problems.append((path, f"git ls-tree size for {path} is not a number"))
+            continue
+        if size < 0:
+            problems.append((path, f"git ls-tree size for {path} is negative"))
+            continue
+        entries.append((path, size))
+        total_bytes += size
+    if len(entries) > PROOF_FILES or total_bytes > PROOF_BYTES:
+        problems.append(("HEAD", "the tracked files exceed the size or count bound before reading blobs, so nothing proves the lock file"))
+    return entries, problems
+
+
+def _dir_not_world_writable(path):
+    """Ensure the executable and its parent directories up to root are not world-writable."""
+    cur = path
+    while True:
+        try:
+            st = cur.stat()
+        except OSError:
+            return False
+        if st.st_mode & stat.S_IWOTH:
+            return False
+        if cur.parent == cur:
+            return True
+        cur = cur.parent
+
+
 def cargo_tool():
-    """The pinned cargo, or None. A link is followed, and what it leads to has to be a program."""
+    """The verified pinned cargo, or None. Checks trust prefix, permissions, optional SHA-256 pin, and version."""
+    if os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted" and not CARGO_PIN_SHA256:
+        return None
     places = [Path(place) for place in CARGO_TOOLS]
     for folder in CARGO_TOOLCHAINS:
         places += sorted(Path(folder).glob("*/bin/cargo"))
     for place in places:
         real = place.resolve()
-        if real.is_file() and os.access(real, os.X_OK):
-            return str(real)
+        real_str = str(real)
+        if not any(real_str.startswith(prefix) for prefix in CARGO_ALLOWED_PREFIXES):
+            continue
+        if not (real.is_file() and os.access(real, os.X_OK) and _dir_not_world_writable(real)):
+            continue
+        if CARGO_PIN_SHA256:
+            digest = hashlib.sha256(real.read_bytes()).hexdigest()
+            if digest != CARGO_PIN_SHA256:
+                continue
+        try:
+            ver = subprocess.run(
+                [real_str, "--version"], capture_output=True, text=True, timeout=10,
+                env={"PATH": f"{real.parent}:/usr/bin:/bin", "CARGO_TERM_COLOR": "never"},
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if ver.returncode == 0 and re.match(r"^cargo \d+\.\d+\.\d+", ver.stdout.strip()):
+            return real_str
     return None
 
 
-def frozen_proof(root, tracked, lock, lock_doc):
-    """Does the pinned cargo, offline and with its own empty home, resolve exactly what the lock file says?
+def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT):
+    """Run subprocess with streaming byte bounds at production time; kill immediately if exceeded."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ, "out")
+    sel.register(proc.stderr, selectors.EVENT_READ, "err")
+    bufs = {"out": bytearray(), "err": bytearray()}
+    deadline = time.monotonic() + timeout
+    exceeded = False
+    try:
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                proc.wait()
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            for key, _ in sel.select(timeout=min(remaining, 0.5)):
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    key.fileobj.close()
+                    continue
+                bufs[key.data].extend(chunk)
+                if len(bufs[key.data]) > max_bytes:
+                    exceeded = True
+                    proc.kill()
+                    proc.wait()
+                    return None, bytes(bufs["out"]), bytes(bufs["err"]), True
+        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+        return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), exceeded
+    finally:
+        sel.close()
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
 
-    It gets the tracked files as git has them, and no invented source. It fails closed when there is no pinned cargo,
-    when the files are too many, or when cargo does not end, and its answer counts only when the packages agree."""
+
+def _parse_metadata(out_bytes, lock, lock_doc):
+    """Validate and reconcile cargo metadata JSON against Cargo.lock in both directions."""
+    try:
+        answer = json.loads(out_bytes)
+        pkgs = answer["packages"]
+        ws_members = answer["workspace_members"]
+        resolve = answer.get("resolve")
+        nodes = resolve["nodes"] if isinstance(resolve, dict) else None
+    except (ValueError, KeyError, TypeError):
+        return None, "the frozen Cargo resolution gave no valid package graph, so nothing proves the lock file"
+    if not isinstance(pkgs, list) or not pkgs or not isinstance(ws_members, list) or not ws_members or not isinstance(nodes, list) or not nodes:
+        return None, "the frozen Cargo resolution returned an empty or partial package graph, so nothing proves the lock file"
+    pkg_ids = {one.get("id") for one in pkgs if isinstance(one, dict)}
+    node_ids = {one.get("id") for one in nodes if isinstance(one, dict)}
+    if not set(ws_members).issubset(pkg_ids) or not set(ws_members).issubset(node_ids):
+        return None, "the frozen Cargo resolution omitted workspace members from its resolved graph"
+    resolved = {(one["name"], str(one["version"]), one.get("source")) for one in pkgs if isinstance(one, dict)}
+    if len(resolved) != len(pkgs):
+        return None, "the frozen Cargo resolution gave duplicate or malformed package records"
+    packages = lock_doc.get("package", [])
+    locked_list = [one for one in packages if isinstance(one, dict)]
+    locked = {(one.get("name"), str(one.get("version")), one.get("source")) for one in locked_list}
+    if extra := sorted(resolved - locked, key=str):
+        names = ", ".join(f"{name} {version}" for name, version, _ in extra[:5])
+        return None, f"cargo resolves {names}, and {lock} does not have exactly these packages"
+    # Reconcile locked - resolved: local packages must always be resolved; any excluded external package
+    # must be reachable in Cargo.lock from a workspace member (e.g. target/feature-specific), never an orphan.
+    missing = locked - resolved
+    if missing:
+        missing_local = sorted((n, v) for n, v, s in missing if s is None)
+        if missing_local:
+            names = ", ".join(f"{n} {v}" for n, v in missing_local[:5])
+            return None, f"{lock} has local package {names} not resolved by cargo"
+        # Compute reachability from resolved workspace/local packages through Cargo.lock dependency edges.
+        by_key = {(one.get("name"), str(one.get("version")), one.get("source")): one for one in locked_list}
+        reachable = set(resolved)
+        stack = list(resolved)
+        while stack:
+            cur = by_key.get(stack.pop())
+            if not cur:
+                continue
+            for ref in cur.get("dependencies") or ():
+                if isinstance(ref, str):
+                    target = resolve_edge(ref, locked_list)
+                    if target is not None:
+                        tkey = (target.get("name"), str(target.get("version")), target.get("source"))
+                        if tkey not in reachable:
+                            reachable.add(tkey)
+                            stack.append(tkey)
+        orphans = sorted(missing - reachable, key=str)
+        if orphans:
+            names = ", ".join(f"{name} {version}" for name, version, _ in orphans[:5])
+            return None, f"{lock} has unreferenced package {names} not resolved by cargo"
+    return resolved, None
+
+
+def verify_vendor_crate(path, doc, folder, lock_docs, tracked):
+    """Verify a vendored crate's .cargo-checksum.json, every listed file SHA-256, and matching Cargo.lock entry.
+
+    Returns (matched_lock, key, error). Never excuses a manifest based merely on filename presence.
+    """
+    checksum_path = f"{folder}/.cargo-checksum.json" if folder else ".cargo-checksum.json"
+    if checksum_path not in tracked:
+        return None, None, None  # not claiming to be vendored
+    try:
+        meta = json.loads(as_bytes(tracked[checksum_path]).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, None, f"{checksum_path} is not valid UTF-8 JSON"
+    if not isinstance(meta, dict):
+        return None, None, f"{checksum_path} is not a JSON object"
+    pkg_hash = meta.get("package")
+    files_map = meta.get("files")
+    if not isinstance(pkg_hash, str) or not HEX64.fullmatch(pkg_hash):
+        return None, None, f"{checksum_path} has no valid lowercase SHA-256 package checksum"
+    if not isinstance(files_map, dict) or "Cargo.toml" not in files_map:
+        return None, None, f"{checksum_path} has no valid files inventory covering Cargo.toml"
+    for rel, expected in files_map.items():
+        if not isinstance(rel, str) or not _safe_path(rel) or not isinstance(expected, str) or not HEX64.fullmatch(expected):
+            return None, None, f"{checksum_path} has an invalid file entry {rel!r}"
+        full = f"{folder}/{rel}" if folder else rel
+        if full not in tracked:
+            return None, None, f"{checksum_path} lists {rel}, which is missing from the repository"
+        actual = hashlib.sha256(as_bytes(tracked[full])).hexdigest()
+        if actual != expected:
+            return None, None, f"{checksum_path} digest mismatch for {full}"
+    pkg = doc.get("package")
+    if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str) or not isinstance(pkg.get("version"), str):
+        return None, None, f"{path} has no package name/version for vendor verification"
+    name, version = pkg["name"], pkg["version"]
+    def _lock_rank(item):
+        lf = folder_of(item[0])
+        is_prefix = (lf == "" or folder == lf or folder.startswith(lf + "/"))
+        return (0 if is_prefix else 1, -len(lf), item[0])
+    for lock, ldoc in sorted(lock_docs.items(), key=_lock_rank):
+        for one in ldoc.get("package", []) if isinstance(ldoc, dict) else ():
+            if (isinstance(one, dict) and one.get("name") == name and str(one.get("version")) == version
+                    and one.get("checksum") == pkg_hash and isinstance(one.get("source"), str)):
+                return lock, (name, version, one["source"]), None
+    return None, None, f"{path} has {checksum_path}, but no tracked Cargo.lock verifies {name} {version} with checksum {pkg_hash}"
+
+
+def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
+    """Does the pinned cargo, offline and with its own isolated home, resolve exactly what the lock file says?
+
+    Rejects untrusted tracked Cargo/toolchain configs, checks bounds before writing, streams output with
+    production-time bounds, and reconciles resolved vs locked packages in both directions.
+    """
     tool = cargo_tool()
     if tool is None:
-        return "there is no pinned cargo for the frozen resolution, so nothing proves the lock file"
-    if len(tracked) > PROOF_FILES or sum(len(one) for one in tracked.values()) > PROOF_BYTES:
-        return "the tracked files are too many for the frozen resolution, so nothing proves the lock file"
+        return None, "there is no pinned cargo for the frozen resolution, so nothing proves the lock file"
+    if len(tracked) > PROOF_FILES or sum(len(as_bytes(one)) for one in tracked.values()) > PROOF_BYTES:
+        return None, "the tracked files are too many for the frozen resolution, so nothing proves the lock file"
+    for file in tracked:
+        if not _safe_path(file):
+            return None, f"unsafe tracked path {file!r} is not allowed for the frozen resolution"
+        if UNTRUSTED_CARGO_CONFIG.search(file):
+            return None, f"{file}: untrusted Cargo or toolchain config in repository is not allowed for the frozen resolution"
     with tempfile.TemporaryDirectory(prefix="cargo-proof-") as tmp:
         dest = Path(tmp) / "tree"
         home = Path(tmp) / "home"
-        home.mkdir()
+        cargo_home = home / ".cargo"
+        cargo_home.mkdir(parents=True)
         for file, data in tracked.items():
             target = dest / file
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(as_bytes(data))
         run_at = dest / root if root else dest
         if not (run_at / CARGO).is_file():
-            return "no Cargo.toml at the owning workspace for the frozen resolution"
-        out, err = Path(tmp) / "out", Path(tmp) / "err"
+            return None, "no Cargo.toml at the owning workspace for the frozen resolution"
+        # If verified vendored crates exist for this lock, construct a controlled offline vendor dir in cargo_home.
+        if verified_vendors:
+            vendor_dir = Path(tmp) / "verified-vendor"
+            vendor_dir.mkdir()
+            for vfolder, vname, vver in verified_vendors:
+                src_prefix = f"{vfolder}/" if vfolder else ""
+                vdest = vendor_dir / f"{vname}-{vver}"
+                for file, data in tracked.items():
+                    if file.startswith(src_prefix):
+                        rel = file[len(src_prefix):]
+                        out_f = vdest / rel
+                        out_f.parent.mkdir(parents=True, exist_ok=True)
+                        out_f.write_bytes(as_bytes(data))
+            (cargo_home / "config.toml").write_text(
+                f'[source.crates-io]\nreplace-with = "verified-vendor"\n'
+                f'[source.verified-vendor]\ndirectory = "{vendor_dir}"\n'
+            )
+        env = {
+            "PATH": f"{Path(tool).parent}:/usr/bin:/bin",
+            "HOME": str(home),
+            "CARGO_HOME": str(cargo_home),
+            "CARGO_NET_OFFLINE": "true",
+            "CARGO_TERM_COLOR": "never",
+            "CARGO_BUILD_RUSTC_WRAPPER": "",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER": "",
+            "RUSTC_WRAPPER": "",
+            "RUSTC_WORKSPACE_WRAPPER": "",
+            "HTTP_PROXY": "",
+            "HTTPS_PROXY": "",
+            "NO_PROXY": "*",
+        }
         try:
-            with open(out, "wb") as stdout, open(err, "wb") as stderr:
-                done = subprocess.run(
-                    [tool, "metadata", "--locked", "--offline", "--format-version", "1"],
-                    cwd=run_at, stdout=stdout, stderr=stderr, timeout=60,
-                    env={"PATH": f"{Path(tool).parent}:/usr/bin:/bin", "HOME": str(home), "CARGO_HOME": str(home / ".cargo"),
-                         "CARGO_NET_OFFLINE": "true", "CARGO_TERM_COLOR": "never"},
-                )
+            rc, out_bytes, err_bytes, exceeded = _run_bounded(
+                [tool, "metadata", "--locked", "--offline", "--format-version", "1"],
+                cwd=run_at, env=env, timeout=60, max_bytes=PROOF_OUTPUT,
+            )
         except (OSError, subprocess.TimeoutExpired) as error:
-            return f"the frozen Cargo resolution did not finish ({type(error).__name__})"
-        if out.stat().st_size > PROOF_OUTPUT or err.stat().st_size > PROOF_OUTPUT:
-            return "the frozen Cargo resolution answered too much, so nothing proves the lock file"
-        if done.returncode != 0:
-            lines = [line.strip() for line in err.read_text(errors="replace").splitlines() if line.strip().startswith("error")]
+            return None, f"the frozen Cargo resolution did not finish ({type(error).__name__})"
+        if exceeded:
+            return None, "the frozen Cargo resolution answered too much, so nothing proves the lock file"
+        if rc != 0:
+            lines = [line.strip() for line in err_bytes.decode(errors="replace").splitlines() if line.strip().startswith("error")]
             short = (lines[0] if lines else "cargo metadata failed").replace(f"{dest}/", "")
-            return f"the frozen locked Cargo resolution failed: {short}"
-        try:
-            answer = json.loads(out.read_bytes())
-            resolved = {(one["name"], str(one["version"]), one.get("source")) for one in answer["packages"]}
-        except (ValueError, KeyError, TypeError):
-            return "the frozen Cargo resolution gave no list of packages, so nothing proves the lock file"
-    packages = lock_doc.get("package", [])
-    locked = {(one.get("name"), str(one.get("version")), one.get("source")) for one in packages if isinstance(one, dict)}
-    # Every package that cargo resolves is in the lock file. The lock file may also hold packages for other platforms.
-    if extra := sorted(resolved - locked, key=str):
-        names = ", ".join(f"{name} {version}" for name, version, _ in extra[:5])
-        return f"cargo resolves {names}, and {lock} does not have exactly these packages"
-    return None
+            return None, f"the frozen locked Cargo resolution failed: {short}"
+        return _parse_metadata(out_bytes, lock, lock_doc)
 
 
 def cargo_findings(tomls, locks, excused, tracked=None):
@@ -427,9 +681,30 @@ def cargo_findings(tomls, locks, excused, tracked=None):
     for lock, doc in lock_docs.items():
         yield from lock_problems(lock, doc, excused)
     owned = set()
-    proved = set()
+    proved = {}
+    vendor_candidates = []
+    verified_by_lock = {}
+    # Pre-verify any vendored crates so frozen_proof can mount only verified vendor directories.
     for path, doc in sorted(docs.items()):
-        yield from manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, tracked)
+        folder = folder_of(path)
+        found, _ = owners(path, doc, docs)
+        owner = found[0] if found else folder
+        if lock_name(owner) not in locks:
+            vlock, vkey, verr = verify_vendor_crate(path, doc, folder, lock_docs, tracked)
+            if verr is not None:
+                yield path, verr
+            elif vlock is not None:
+                vendor_candidates.append((path, vlock, vkey))
+                verified_by_lock.setdefault(vlock, []).append((folder, vkey[0], vkey[1]))
+    for path, doc in sorted(docs.items()):
+        yield from manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, tracked, verified_by_lock)
+    # Confirm every verified vendor crate was actually reached by its proved Cargo.lock.
+    # If vlock already failed frozen_proof (proved[vlock] is None), that lock failure is already reported.
+    for path, vlock, vkey in vendor_candidates:
+        if vlock not in proved:
+            yield path, f"{path} is vendored for {vlock}, which has no proved owning workspace"
+        elif proved[vlock] is not None and vkey not in proved[vlock]:
+            yield path, f"{path} is vendored for {vlock}, but frozen resolution did not reach {vkey[0]} {vkey[1]}"
     for lock, doc in lock_docs.items():
         packages = doc.get("package", [])
         if not isinstance(packages, list):
@@ -442,7 +717,7 @@ def cargo_findings(tomls, locks, excused, tracked=None):
                 yield lock, f"{lock} has {name} {version} with no source, and no tracked manifest owns it"
 
 
-def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, tracked):
+def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, tracked, verified_by_lock=None):
     for table in ("patch", "replace"):
         if doc.get(table):
             yield path, f"it has a [{table}] table, and that is not allowed"
@@ -462,8 +737,8 @@ def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, t
         yield path, f"{child} does not replace the {LOCK} of the owning workspace"
         return
     if lock not in locks:
-        vendored = f"{folder}/.cargo-checksum.json" if folder else ".cargo-checksum.json"
-        if vendored not in tracked:
+        checksum_path = f"{folder}/.cargo-checksum.json" if folder else ".cargo-checksum.json"
+        if checksum_path not in tracked:
             yield path, f"the owning workspace of {path} has no {lock}"
         return
     pkg = doc.get("package")
@@ -515,16 +790,28 @@ def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, t
             yield path, f"{lock} does not say that our package depends on {real}"
     # Every owning lock is proved, also one with only local packages, and a workspace root without a package of its own.
     if lock not in proved:
-        proved.add(lock)
-        why = frozen_proof(owner, tracked, lock, ldoc)
+        vendors = (verified_by_lock or {}).get(lock)
+        resolved, why = frozen_proof(owner, tracked, lock, ldoc, verified_vendors=vendors)
+        proved[lock] = resolved
         if why:
             yield path, why
 
 
-def with_cargo(paths, files, locks, entries, base):
-    """Add Cargo findings. An exception excuses a foreign source only when the trusted base already has it."""
+def with_cargo(paths, files, locks, entries, base, tree_entries=None, tree_problems=None):
+    """Add Cargo findings. Audits git tree mode/path/size/count before reading blobs."""
     tomls = {path: content(path) for path in paths if path.rsplit("/", 1)[-1] == "Cargo.toml"}
     cargo_locks = {path: content(path) for path in locks if path.rsplit("/", 1)[-1] == "Cargo.lock"}
+    if not tomls and not cargo_locks:
+        return files
+    if tree_problems:
+        for path, why in tree_problems:
+            data = content(path) if path in paths else b""
+            if path in files:
+                inside, before = files[path]
+                files[path] = inside, f"{before}; {why}"
+            else:
+                files[path] = data, why
+        return files
     tracked = {path: content(path) for path in paths if path and not path.endswith("/")}
     excused = {(what[1], what[2], what[3], what[4][len("UNKNOWN, from "):]) for what in entries
                if what[0] == "library" and isinstance(what[4], str) and what[4].startswith("UNKNOWN, from ")
@@ -536,7 +823,6 @@ def with_cargo(paths, files, locks, entries, base):
         else:
             files[path] = content(path), why
     return files
-
 
 def needs(files, known):
     """Everything that is red without an exception: what the entry has to be for, and the sentence."""
@@ -600,7 +886,8 @@ def main():
     parser.add_argument("--scanner", default=lock_files.ADDRESS, help="only for the tests")
     parser.add_argument("--sha256", default=lock_files.CHECKSUM, help="only for the tests")
     given = parser.parse_args()
-    paths = git("ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD").split("\0")
+    tree_entries, tree_problems = audit_tree()
+    paths = [path for path, _ in tree_entries]
     locks, others = lock_files.sort_files(paths)
     known, red = lock_files.look_at({path: content(path) for path in locks}, LICENCES, given.scanner, given.sha256)
     files = unread(paths, others, [path for path in locks if known.get(path) != []])  # a lock file without a library fixes nothing
@@ -610,7 +897,7 @@ def main():
         red.append(f"{LIST} is not right: {why}")
     # GitHub shows a pull request as if it were merged, so there the base is the first parent. The base of main is main itself.
     base, _ = read_list("HEAD^1" if os.environ.get("GITHUB_REF", "").startswith("refs/pull/") else "HEAD")
-    files = with_cargo(paths, files, locks, entries, base)
+    files = with_cargo(paths, files, locks, entries, base, tree_entries, tree_problems)
     needed = dict(needs(files, known))
     red += judge(needed, entries, base)
     nobody_knows = {("library", lock) for lock in locks if lock not in known}

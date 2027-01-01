@@ -216,14 +216,15 @@ def with_owner(files):
         body = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n'
         if libs:
             body += "\n[dependencies]\n" + "".join(f'{name} = "={version}"\n' for name, version, _ in dict.fromkeys(libs))
-            files[prefix + ".cargo/config.toml"] = ('[source.crates-io]\nreplace-with = "vendored-sources"\n\n'
-                                                    '[source.vendored-sources]\ndirectory = "vendor"\n')
             for name, version, checksum in dict.fromkeys(libs):
                 base = f"{prefix}vendor/{name}"
-                files[f"{base}/Cargo.toml"] = f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'
+                dep_toml = f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'
+                files[f"{base}/Cargo.toml"] = dep_toml
                 files[f"{base}/src/lib.rs"] = ""
-                package = f'"{checksum}"' if isinstance(checksum, str) else "null"
-                files[f"{base}/.cargo-checksum.json"] = '{"files":{},"package":' + package + "}"
+                files[f"{base}/.cargo-checksum.json"] = json.dumps({
+                    "files": {"Cargo.toml": sha256(dep_toml), "src/lib.rs": sha256("")},
+                    "package": checksum if isinstance(checksum, str) else None,
+                })
         files[manifest] = body
         files[prefix + "src/lib.rs"] = ""
     return files

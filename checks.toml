@@ -137,6 +137,20 @@ tests = [
     "test_licences.TheCargoWitnesses.test_a_path_dependency_inside_the_repository_is_checked",
     "test_licences.TheCargoWitnesses.test_without_a_pinned_cargo_the_proof_fails_closed",
     "test_licences.TheRealOne.test_each_registry_keeps_its_own_identity",
+    "test_licences.TheCargoWitnesses.test_a_fake_vendor_checksum_does_not_excuse_missing_lock",
+    "test_licences.TheCargoWitnesses.test_a_vendor_checksum_with_tampered_file_is_red",
+    "test_licences.TheCargoWitnesses.test_a_vendor_checksum_not_in_any_lock_is_red",
+    "test_licences.TheCargoWitnesses.test_a_verified_vendored_crate_reachable_from_lock_is_green",
+    "test_licences.TheCargoWitnesses.test_uncached_registry_dependency_in_empty_home_fails_closed",
+    "test_licences.TheCargoWitnesses.test_untrusted_cargo_config_fails_closed",
+    "test_licences.TheCargoWitnesses.test_self_hosted_runner_without_pin_fails_closed",
+    "test_licences.TheCargoWitnesses.test_cargo_pin_mismatch_fails_closed",
+    "test_licences.TheCargoWitnesses.test_a_symlink_in_tracked_tree_fails_closed",
+    "test_licences.TheCargoWitnesses.test_oversized_tracked_tree_fails_closed_before_reading",
+    "test_licences.TheCargoWitnesses.test_bounded_output_limit_kills_runaway_process",
+    "test_licences.TheCargoWitnesses.test_empty_or_partial_cargo_metadata_output_fails_closed",
+    "test_licences.TheCargoWitnesses.test_orphan_package_in_cargo_lock_not_resolved_by_cargo_is_red",
+    "test_licences.TheCargoWitnesses.test_scanner_omitted_wrong_and_duplicate_outputs_fail_closed",
 ]
 
 [checks.tests-stay]
