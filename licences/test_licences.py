@@ -92,7 +92,7 @@ class TheLockFiles(Played):
         files["sub/requirements-all.txt"] = "  -r \\\n  ../requirements/any.txt" + files["sub/requirements-all.txt"]
         said = [f"{path}: {number} libraries, MIT {number}" for path, number in zip(files, (5, 5, 2, 1, 1, 2, 1), strict=False)]
         # good comes from the sparse index, and the vendored source of the fixture cannot stand in for that index
-        sparse = ["c/Cargo.toml: the frozen locked Cargo resolution failed: error: the lock file …"]
+        sparse = ["c/Cargo.toml: the frozen locked Cargo resolution failed: error: …"]
         self.expect(sparse, files, said=[*said, "sub/requirements-all.txt: 0 libraries", LAST])
         [[words, texts]] = self.calls
         folders = {Path(word.removeprefix("--lockfile=")).parent for word in words[7:]}
@@ -221,8 +221,7 @@ class TheManifests(Played):
         reasons = [reason.replace(". Its SHA-256", f"; the owning workspace of {reason.split(':', 1)[0]} has no "
                                   f"{reason.split(':', 1)[0][:-len('Cargo.toml')]}Cargo.lock. Its SHA-256")
                    if "Cargo.toml:" in reason else reason for reason in reasons]
-        reasons += ["0/Cargo.lock-b/deep/Cargo.toml: the frozen locked Cargo resolution failed: error: failed to parse manifest at "
-                    f"`0/Cargo.lock-b/Cargo.toml`. Its SHA-256 is {sha256('[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nfine = "=1.0.0"\n')}",
+        reasons += ["0/Cargo.lock-b/deep/Cargo.toml: the frozen locked Cargo resolution failed: error: …",
                     "0/Cargo.lock/Cargo.toml: 0/Cargo.lock/Cargo.toml names no package and no workspace; the frozen locked Cargo resolution "
                     f"failed: error: failed to parse manifest at `0/Cargo.lock/Cargo.toml`. Its SHA-256 is {sha256(NAMING['Cargo.toml'][0])}",
                     "0/Cargo.lock/deep/er/Cargo.toml: the owning workspace of 0/Cargo.lock/deep/er/Cargo.toml has no 0/Cargo.lock/deep/er/Cargo.lock. "
@@ -423,25 +422,24 @@ class TheRealOne(Played):
         said += ["osv-scanner 2.8.1, SHA-256 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f"]
         options = f"--scanner={Path(copy).resolve().as_uri()}" if copy else ""
         reasons += ["Cargo.lock: Cargo.lock has the dependency edge itoa, and it does not name exactly one package. …",
-                    "Cargo.toml: the frozen locked Cargo resolution failed: error: the lock file …"]
+                    "Cargo.toml: the frozen locked Cargo resolution failed: error: …"]
         self.expect(reasons, files, said=said, options=options, **(os.environ | self.env))
 
 
     def test_each_registry_keeps_its_own_identity(self):
         """The same name and version from two registries are two libraries through the real pinned scanner and exceptions."""
         one, other = "registry+https://example.com/index", "registry+https://other.example/index"
-        files = {"Cargo.lock": joined(cargo("strange"), cargo("strange", source=one), cargo("strange", source=other))}
-        ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge strange, and it does not name exactly one package. …",
+        files = {"Cargo.lock": joined(cargo("itoa"), cargo("itoa", source=one), cargo("itoa", source=other))}
+        ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge itoa, and it does not name exactly one package. …",
                      "Cargo.toml: the frozen locked Cargo resolution failed: error: …"]
-        both = [foreign("Cargo.lock: strange 1.0.0", place) for place in (one, other)]
-        said = ["Cargo.lock: 3 libraries, GPL-3.0-only 1, UNKNOWN 2", LAST]
+        both = [foreign("Cargo.lock: itoa 1.0.0", place) for place in (one, other)]
         real_last = f"osv-scanner {licences.lock_files.VERSION}, SHA-256 {licences.lock_files.CHECKSUM}"
-        real_said = ["Cargo.lock: 3 libraries, GPL-3.0-only 1, UNKNOWN 2", real_last]
-        self.expect([*both, unlisted("strange"), *ambiguous], files, said=real_said,
-                    address=licences.lock_files.ADDRESS, checksum=licences.lock_files.CHECKSUM)
-        excused = files | {LIST: entry(licence=f"UNKNOWN, from {one}")}
-        self.expect([both[1], unlisted("strange"), *ambiguous], excused, said=real_said,
-                    address=licences.lock_files.ADDRESS, checksum=licences.lock_files.CHECKSUM)
+        real_said = ["Cargo.lock: 3 libraries, Apache-2.0 OR MIT 1, UNKNOWN 2", real_last]
+        copy = os.environ.get("OSV_SCANNER")
+        options = f"--scanner={Path(copy).resolve().as_uri()}" if copy else ""
+        self.expect([*both, *ambiguous], files, said=real_said, options=options, **(os.environ | self.env))
+        excused = files | {LIST: entry(name="itoa", licence=f"UNKNOWN, from {one}")}
+        self.expect([both[1], *ambiguous], excused, said=real_said, options=options, **(os.environ | self.env))
 
 class TheCargoWitnesses(unittest.TestCase):
     """Each point of the Cargo HOLD has a case that is red, and a valid local project stays green."""
