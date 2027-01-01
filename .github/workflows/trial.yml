@@ -1,151 +1,33 @@
-{
- "name": "Trial of code-scan",
- "on": {
-  "push": {
-   "branches": [
-    "trial/code-scan"
-   ]
-  }
- },
- "permissions": {
-  "contents": "read"
- },
- "jobs": {
-  "cave-portal-policy-tests": {
-   "runs-on": "ubuntu-26.04",
-   "timeout-minutes": 5,
-   "steps": [
-    {
-     "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-     "with": {
-      "persist-credentials": false,
-      "repository": "LordGnomish/cave-portal",
-      "ref": "15bace2d095d0f291cebfd28f41a0f0b457c2d71"
-     }
-    },
-    {
-     "name": "Put the repairs in",
-     "run": "set -euo pipefail\nbase64 -d <<< ZGlmZiAtLWdpdCBhL2RlcGxveW1lbnQvbm9faW5saW5lLnB5IGIvZGVwbG95bWVudC9ub19pbmxpbmUucHkKaW5kZXggNjQ2NTYxMC4uYTYwMTBjYiAxMDA2NDQKLS0tIGEvZGVwbG95bWVudC9ub19pbmxpbmUucHkKKysrIGIvZGVwbG95bWVudC9ub19pbmxpbmUucHkKQEAgLTMsNyArMyw3IEBACiBpbXBvcnQgYXJncGFyc2UsIGhhc2hsaWIsIHJlLCBzeXMKIGZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aAogCi1TQ1JJUFQgPSByZS5jb21waWxlKHIiPHNjcmlwdChbXj5dKik+KC4qPyk8L3NjcmlwdD4iLCByZS5ET1RBTEwpCitTQ1JJUFQgPSByZS5jb21waWxlKHIiPHNjcmlwdChbXj5dKik+KC4qPyk8L3NjcmlwdFtePl0qPiIsIHJlLkRPVEFMTCB8IHJlLklHTk9SRUNBU0UpICAjIGFsbCB3YXlzIHRoYXQgYSBicm93c2VyIHRha2VzCiAKIGRlZiBwbGFuX3BhZ2UocGFnZSk6CiAgICAgIiIiR2l2ZXMgYmFjayAobmV3IHBhZ2UgdGV4dCwgc2NyaXB0IHRleHQsIGZpbGUgbmFtZSkgZm9yIG9uZSBmcmVzaGx5IGJ1aWx0IHBhZ2UuIiIiCmRpZmYgLS1naXQgYS9zY3JpcHRzL3Rlc3RfZGVwbG95bWVudF9oZWFkZXJzLnB5IGIvc2NyaXB0cy90ZXN0X2RlcGxveW1lbnRfaGVhZGVycy5weQppbmRleCBkMjc3MTRmLi4zNDQzNGYxIDEwMDY0NAotLS0gYS9zY3JpcHRzL3Rlc3RfZGVwbG95bWVudF9oZWFkZXJzLnB5CisrKyBiL3NjcmlwdHMvdGVzdF9kZXBsb3ltZW50X2hlYWRlcnMucHkKQEAgLTE2Niw3ICsxNjYsNyBAQCBjbGFzcyBIZWFkZXJzKHVuaXR0ZXN0LlRlc3RDYXNlKToKICAgICAgICAgZm9yIG5hbWUsIHBhZ2UgaW4gc2VsZi5wYWdlcy5pdGVtcygpOgogICAgICAgICAgICAgd2l0aCBzZWxmLnN1YlRlc3QobmFtZT1uYW1lKToKICAgICAgICAgICAgICAgICBwYXRoID0gc2VsZi5yb290IC8gbmFtZQotICAgICAgICAgICAgICAgIHBhdGgud3JpdGVfdGV4dChyZS5zdWIocic8c2NyaXB0IHNyYz0iW14iXSoiPjwvc2NyaXB0PicsICc8c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+JywgcGFnZSkpCisgICAgICAgICAgICAgICAgcGF0aC53cml0ZV90ZXh0KHJlLnN1YihyJzxzY3JpcHQgc3JjPSJbXiJdKiI+JywgJzxzY3JpcHQ+YWxlcnQoMSknLCBwYWdlKSkKICAgICAgICAgICAgICAgICBzZWxmLmFzc2VydFJhaXNlcyhWYWx1ZUVycm9yLCBoLmJ1aWxkX2NvbnRyYWN0LCBzZWxmLnJvb3QpCiAgICAgICAgICAgICAgICAgcGF0aC53cml0ZV90ZXh0KHBhZ2UpCiAK > \"$RUNNER_TEMP/repairs.patch\"\ngit apply --index \"$RUNNER_TEMP/repairs.patch\"\ngit diff --cached --stat\ngit -c user.name=x -c user.email=x@example.com commit -q -m \"The repairs, only for this trial\"\n",
-     "shell": "bash",
-     "working-directory": "."
-    },
-    {
-     "run": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_security_gate.py' -v"
-    },
-    {
-     "run": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_deployment_headers.py' -v"
-    },
-    {
-     "run": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_zap_gate.py' -v"
-    }
-   ],
-   "name": "cave-portal: policy-tests"
-  },
-  "cave-portal-build-and-sca": {
-   "runs-on": "ubuntu-26.04",
-   "timeout-minutes": 20,
-   "steps": [
-    {
-     "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-     "with": {
-      "persist-credentials": false,
-      "repository": "LordGnomish/cave-portal",
-      "ref": "15bace2d095d0f291cebfd28f41a0f0b457c2d71"
-     }
-    },
-    {
-     "name": "Put the repairs in",
-     "run": "set -euo pipefail\nbase64 -d <<< ZGlmZiAtLWdpdCBhL2RlcGxveW1lbnQvbm9faW5saW5lLnB5IGIvZGVwbG95bWVudC9ub19pbmxpbmUucHkKaW5kZXggNjQ2NTYxMC4uYTYwMTBjYiAxMDA2NDQKLS0tIGEvZGVwbG95bWVudC9ub19pbmxpbmUucHkKKysrIGIvZGVwbG95bWVudC9ub19pbmxpbmUucHkKQEAgLTMsNyArMyw3IEBACiBpbXBvcnQgYXJncGFyc2UsIGhhc2hsaWIsIHJlLCBzeXMKIGZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aAogCi1TQ1JJUFQgPSByZS5jb21waWxlKHIiPHNjcmlwdChbXj5dKik+KC4qPyk8L3NjcmlwdD4iLCByZS5ET1RBTEwpCitTQ1JJUFQgPSByZS5jb21waWxlKHIiPHNjcmlwdChbXj5dKik+KC4qPyk8L3NjcmlwdFtePl0qPiIsIHJlLkRPVEFMTCB8IHJlLklHTk9SRUNBU0UpICAjIGFsbCB3YXlzIHRoYXQgYSBicm93c2VyIHRha2VzCiAKIGRlZiBwbGFuX3BhZ2UocGFnZSk6CiAgICAgIiIiR2l2ZXMgYmFjayAobmV3IHBhZ2UgdGV4dCwgc2NyaXB0IHRleHQsIGZpbGUgbmFtZSkgZm9yIG9uZSBmcmVzaGx5IGJ1aWx0IHBhZ2UuIiIiCmRpZmYgLS1naXQgYS9zY3JpcHRzL3Rlc3RfZGVwbG95bWVudF9oZWFkZXJzLnB5IGIvc2NyaXB0cy90ZXN0X2RlcGxveW1lbnRfaGVhZGVycy5weQppbmRleCBkMjc3MTRmLi4zNDQzNGYxIDEwMDY0NAotLS0gYS9zY3JpcHRzL3Rlc3RfZGVwbG95bWVudF9oZWFkZXJzLnB5CisrKyBiL3NjcmlwdHMvdGVzdF9kZXBsb3ltZW50X2hlYWRlcnMucHkKQEAgLTE2Niw3ICsxNjYsNyBAQCBjbGFzcyBIZWFkZXJzKHVuaXR0ZXN0LlRlc3RDYXNlKToKICAgICAgICAgZm9yIG5hbWUsIHBhZ2UgaW4gc2VsZi5wYWdlcy5pdGVtcygpOgogICAgICAgICAgICAgd2l0aCBzZWxmLnN1YlRlc3QobmFtZT1uYW1lKToKICAgICAgICAgICAgICAgICBwYXRoID0gc2VsZi5yb290IC8gbmFtZQotICAgICAgICAgICAgICAgIHBhdGgud3JpdGVfdGV4dChyZS5zdWIocic8c2NyaXB0IHNyYz0iW14iXSoiPjwvc2NyaXB0PicsICc8c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+JywgcGFnZSkpCisgICAgICAgICAgICAgICAgcGF0aC53cml0ZV90ZXh0KHJlLnN1YihyJzxzY3JpcHQgc3JjPSJbXiJdKiI+JywgJzxzY3JpcHQ+YWxlcnQoMSknLCBwYWdlKSkKICAgICAgICAgICAgICAgICBzZWxmLmFzc2VydFJhaXNlcyhWYWx1ZUVycm9yLCBoLmJ1aWxkX2NvbnRyYWN0LCBzZWxmLnJvb3QpCiAgICAgICAgICAgICAgICAgcGF0aC53cml0ZV90ZXh0KHBhZ2UpCiAK > \"$RUNNER_TEMP/repairs.patch\"\ngit apply --index \"$RUNNER_TEMP/repairs.patch\"\ngit diff --cached --stat\ngit -c user.name=x -c user.email=x@example.com commit -q -m \"The repairs, only for this trial\"\n",
-     "shell": "bash",
-     "working-directory": "."
-    },
-    {
-     "uses": "actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38",
-     "with": {
-      "node-version": "24.24.0",
-      "package-manager-cache": false
-     }
-    },
-    {
-     "name": "Locked dependency identity, integrity and license inventory",
-     "shell": "bash",
-     "run": "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/cave-evidence\"\ngit rev-parse HEAD | tee \"$RUNNER_TEMP/cave-evidence/source.txt\"\nnode --version | tee \"$RUNNER_TEMP/cave-evidence/node.txt\"\nnpm --version | tee \"$RUNNER_TEMP/cave-evidence/npm.txt\"\nsha256sum package-lock.json | tee \"$RUNNER_TEMP/cave-evidence/lock.sha256\"\npython3 -I scripts/security_gate.py lock package-lock.json \"$RUNNER_TEMP/cave-evidence/dependencies.json\"\n"
-    },
-    {
-     "name": "Locked SCA and source CycloneDX SBOM",
-     "shell": "bash",
-     "run": "set -euo pipefail\nevidence=\"$RUNNER_TEMP/cave-evidence\"\nnpm audit --package-lock-only --audit-level=high --json > \"$evidence/npm-audit.json\"\npython3 -I scripts/security_gate.py make-sbom package-lock.json \"$evidence/source-lock.cdx.json\"\npython3 -I scripts/security_gate.py sbom package-lock.json \"$evidence/sbom-verdict.json\" --sbom \"$evidence/source-lock.cdx.json\"\npython3 -I scripts/security_gate.py source-lock-attestation package-lock.json \"$evidence/source-lock-attestation-verdict.json\" --sbom \"$evidence/source-lock.cdx.json\"\n"
-    },
-    {
-     "name": "Independent Syft source lock SBOM (including development and optional dependencies)",
-     "env": {
-      "SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES": "true",
-      "SYFT_JAVASCRIPT_SEARCH_REMOTE_LICENSES": "false"
-     },
-     "uses": "anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56",
-     "with": {
-      "path": ".",
-      "format": "cyclonedx-json",
-      "output-file": "${{ runner.temp }}/cave-evidence/syft-source.cdx.json",
-      "syft-version": "v1.58.0",
-      "upload-artifact": "false",
-      "upload-release-assets": "false",
-      "dependency-snapshot": "false"
-     }
-    },
-    {
-     "name": "Check that Syft covered locked package identities",
-     "run": "python3 -I scripts/security_gate.py sbom package-lock.json \"$RUNNER_TEMP/cave-evidence/syft-verdict.json\" --sbom \"$RUNNER_TEMP/cave-evidence/syft-source.cdx.json\""
-    },
-    {
-     "name": "Build actual static public research fixture",
-     "shell": "bash",
-     "run": "set -euo pipefail\nnpm ci --ignore-scripts --no-audit --no-fund\nnpm run build\ntest -s build/index.html\nevidence=\"$RUNNER_TEMP/cave-evidence\"\npython3 -I deployment/headers.py generate build \"$evidence/headers.json\"\ntar -czf \"$evidence/portal-fixture.tar.gz\" -C build .\ncd \"$evidence\"\nsha256sum portal-fixture.tar.gz source-lock.cdx.json headers.json > artifact.sha256\n"
-    },
-    {
-     "name": "Validate built-asset CSP and actual browser hydration (not DAST)",
-     "shell": "bash",
-     "run": "set -euo pipefail\nevidence=\"$RUNNER_TEMP/cave-evidence\"\nnpm exec -- playwright install --with-deps chromium\npython3 -I deployment/headers.py serve build \"$evidence/headers.json\" > \"$RUNNER_TEMP/cave-http.log\" 2>&1 &\npid=$!\ntrap 'kill \"$pid\" 2>/dev/null || true' EXIT\nfor i in $(seq 1 30); do\n  if python3 -I deployment/headers.py verify build \"$evidence/headers.json\" > \"$evidence/header-validation.json\" 2>/dev/null; then break; fi\n  sleep 1\ndone\npython3 -I deployment/headers.py verify build \"$evidence/headers.json\" > \"$evidence/header-validation.json\"\nnode scripts/test_csp_browser.mjs | tee \"$evidence/browser-csp.json\"\n"
-    }
-   ],
-   "name": "cave-portal: build-and-sca"
-  },
-  "cave-portal-demo": {
-   "runs-on": "ubuntu-26.04",
-   "timeout-minutes": 20,
-   "steps": [
-    {
-     "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-     "with": {
-      "persist-credentials": false,
-      "repository": "LordGnomish/cave-portal",
-      "ref": "15bace2d095d0f291cebfd28f41a0f0b457c2d71"
-     }
-    },
-    {
-     "name": "Put the repairs in",
-     "run": "set -euo pipefail\nbase64 -d <<< ZGlmZiAtLWdpdCBhL2RlcGxveW1lbnQvbm9faW5saW5lLnB5IGIvZGVwbG95bWVudC9ub19pbmxpbmUucHkKaW5kZXggNjQ2NTYxMC4uYTYwMTBjYiAxMDA2NDQKLS0tIGEvZGVwbG95bWVudC9ub19pbmxpbmUucHkKKysrIGIvZGVwbG95bWVudC9ub19pbmxpbmUucHkKQEAgLTMsNyArMyw3IEBACiBpbXBvcnQgYXJncGFyc2UsIGhhc2hsaWIsIHJlLCBzeXMKIGZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aAogCi1TQ1JJUFQgPSByZS5jb21waWxlKHIiPHNjcmlwdChbXj5dKik+KC4qPyk8L3NjcmlwdD4iLCByZS5ET1RBTEwpCitTQ1JJUFQgPSByZS5jb21waWxlKHIiPHNjcmlwdChbXj5dKik+KC4qPyk8L3NjcmlwdFtePl0qPiIsIHJlLkRPVEFMTCB8IHJlLklHTk9SRUNBU0UpICAjIGFsbCB3YXlzIHRoYXQgYSBicm93c2VyIHRha2VzCiAKIGRlZiBwbGFuX3BhZ2UocGFnZSk6CiAgICAgIiIiR2l2ZXMgYmFjayAobmV3IHBhZ2UgdGV4dCwgc2NyaXB0IHRleHQsIGZpbGUgbmFtZSkgZm9yIG9uZSBmcmVzaGx5IGJ1aWx0IHBhZ2UuIiIiCmRpZmYgLS1naXQgYS9zY3JpcHRzL3Rlc3RfZGVwbG95bWVudF9oZWFkZXJzLnB5IGIvc2NyaXB0cy90ZXN0X2RlcGxveW1lbnRfaGVhZGVycy5weQppbmRleCBkMjc3MTRmLi4zNDQzNGYxIDEwMDY0NAotLS0gYS9zY3JpcHRzL3Rlc3RfZGVwbG95bWVudF9oZWFkZXJzLnB5CisrKyBiL3NjcmlwdHMvdGVzdF9kZXBsb3ltZW50X2hlYWRlcnMucHkKQEAgLTE2Niw3ICsxNjYsNyBAQCBjbGFzcyBIZWFkZXJzKHVuaXR0ZXN0LlRlc3RDYXNlKToKICAgICAgICAgZm9yIG5hbWUsIHBhZ2UgaW4gc2VsZi5wYWdlcy5pdGVtcygpOgogICAgICAgICAgICAgd2l0aCBzZWxmLnN1YlRlc3QobmFtZT1uYW1lKToKICAgICAgICAgICAgICAgICBwYXRoID0gc2VsZi5yb290IC8gbmFtZQotICAgICAgICAgICAgICAgIHBhdGgud3JpdGVfdGV4dChyZS5zdWIocic8c2NyaXB0IHNyYz0iW14iXSoiPjwvc2NyaXB0PicsICc8c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+JywgcGFnZSkpCisgICAgICAgICAgICAgICAgcGF0aC53cml0ZV90ZXh0KHJlLnN1YihyJzxzY3JpcHQgc3JjPSJbXiJdKiI+JywgJzxzY3JpcHQ+YWxlcnQoMSknLCBwYWdlKSkKICAgICAgICAgICAgICAgICBzZWxmLmFzc2VydFJhaXNlcyhWYWx1ZUVycm9yLCBoLmJ1aWxkX2NvbnRyYWN0LCBzZWxmLnJvb3QpCiAgICAgICAgICAgICAgICAgcGF0aC53cml0ZV90ZXh0KHBhZ2UpCiAK > \"$RUNNER_TEMP/repairs.patch\"\ngit apply --index \"$RUNNER_TEMP/repairs.patch\"\ngit diff --cached --stat\ngit -c user.name=x -c user.email=x@example.com commit -q -m \"The repairs, only for this trial\"\n",
-     "shell": "bash",
-     "working-directory": "."
-    },
-    {
-     "name": "Shared synthetic fixture checks",
-     "run": "python3 contracts/reference.py"
-    },
-    {
-     "name": "The second reader of the contract, and 2000 invented answers for it and the panel",
-     "run": "python3 -m unittest discover -s night\npython3 night/compare.py 1 2000\n"
-    },
-    {
-     "name": "Reproducible locked build and tests",
-     "run": "set -euo pipefail\nnode --version\nnpm --version\nsha256sum package-lock.json\nnpm ci --ignore-scripts --no-audit --no-fund\nnpm audit --audit-level=high\nnpm run types\nnpm test\nnpm run build\ntest -f build/index.html\ngrep -q 'Cave' build/index.html\n"
-    },
-    {
-     "name": "Static build browser E2E (local synthetic snapshots only)",
-     "run": "set -euo pipefail\nnpm exec --offline -- playwright install chromium\nnpm run test:e2e\n"
-    }
-   ],
-   "name": "cave-portal: demo"
-  }
- }
-}
+name: Trial of code-scan
+on:
+  push:
+    branches: [trial/code-scan]
+permissions:
+  contents: read
+jobs:
+  question:
+    name: The question about C, on ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B trial/question.py
+  small:
+    name: A small repository, ${{ matrix.case }} (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [same-names]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B trial/last.py ${{ matrix.case }}
