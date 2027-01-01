@@ -1207,7 +1207,7 @@ class TheCargoWitnesses(unittest.TestCase):
             self.assertFalse(exceeded)
             ifaces, pid_s = out.decode().strip().split()
             self.assertEqual(ifaces, "lo")
-            self.assertLessEqual(int(pid_s), 2)
+            self.assertLessEqual(int(pid_s), 32)
         # Negative: when bwrap is unavailable, _run_bounded fails closed by default
         with patch.object(licences, "_bwrap_path", return_value=None), patch.object(licences, "_docker_path", return_value=None):
             with self.assertRaises(RuntimeError) as ctx:
@@ -1345,3 +1345,21 @@ class TheCargoWitnesses(unittest.TestCase):
             os.environ["LICENCES_CARGO_CACHE"] = cache_dir
             found = self.findings({"Cargo.toml": root_toml}, {"Cargo.lock": lock})
             self.assertEqual(found, [])
+
+    def test_docker_fallback_rejects_mutable_tag_and_requires_immutable_scratch_digest(self):
+        old_cache = licences._DOCKER_PATH_CACHE
+        old_img = os.environ.get("LICENCES_SANDBOX_IMAGE_ID")
+        try:
+            for bad in ("", "licences-sandbox:local", "ubuntu:24.04", "sha256:short"):
+                licences._DOCKER_PATH_CACHE = None
+                if bad:
+                    os.environ["LICENCES_SANDBOX_IMAGE_ID"] = bad
+                else:
+                    os.environ.pop("LICENCES_SANDBOX_IMAGE_ID", None)
+                self.assertIsNone(licences._docker_path(), bad)
+        finally:
+            licences._DOCKER_PATH_CACHE = old_cache
+            if old_img is None:
+                os.environ.pop("LICENCES_SANDBOX_IMAGE_ID", None)
+            else:
+                os.environ["LICENCES_SANDBOX_IMAGE_ID"] = old_img

@@ -266,7 +266,7 @@ class Played(unittest.TestCase):
         settings = "[user]\nname = Somebody\nemail = somebody@example.com\n[maintenance]\nauto = false\n"
         (self.place / "settings").write_text(settings)
         self.env = {"PATH": f"{self.place}:{os.environ['PATH']}", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": f"{self.place}/settings"}
-        for key in ("LICENCES_CARGO_BIN", "LICENCES_RUSTC_BIN", "LICENCES_REQUIRE_OS_CONFINEMENT"):
+        for key in ("LICENCES_CARGO_BIN", "LICENCES_RUSTC_BIN", "LICENCES_SANDBOX_IMAGE_ID"):
             if key in os.environ:
                 self.env[key] = os.environ[key]
 

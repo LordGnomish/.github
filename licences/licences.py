@@ -41,6 +41,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import uuid
 from collections import Counter
 from pathlib import Path
 
@@ -583,33 +584,61 @@ def _bwrap_path():
 
 
 def _docker_path():
-    """Return verified docker path with local FROM-scratch image 'licences-sandbox:local', or None."""
+    """Return verified (docker_bin, immutable_scratch_image_id) or None.
+
+    Rejects mutable tags; requires LICENCES_SANDBOX_IMAGE_ID=sha256:<64hex>, verifies zero layers
+    (local-only FROM scratch) and empty RepoDigests with an isolated empty DOCKER_CONFIG, and
+    probes with --pull=never.
+    """
     global _DOCKER_PATH_CACHE
     if _DOCKER_PATH_CACHE is not None:
         return _DOCKER_PATH_CACHE or None
+    img_id = os.environ.get("LICENCES_SANDBOX_IMAGE_ID", "")
+    if not (img_id.startswith("sha256:") and HEX64.fullmatch(img_id[7:])):
+        _DOCKER_PATH_CACHE = ""
+        return None
     for cand in ("/usr/bin/docker", "/usr/local/bin/docker"):
         p = Path(cand)
         if p.is_file() and os.access(p, os.X_OK):
-            try:
-                probe = subprocess.run(
-                    [cand, "run", "--rm", "--network=none", "--read-only", "--cap-drop=ALL",
-                     "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=512m",
-                     "-v", "/usr:/usr:ro", "-v", "/lib:/lib:ro", "-v", "/lib64:/lib64:ro",
-                     "-v", "/bin:/bin:ro", "licences-sandbox:local", "/bin/true"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    timeout=10, check=False,
-                )
-                if probe.returncode == 0:
-                    _DOCKER_PATH_CACHE = cand
-                    return cand
-            except (OSError, subprocess.SubprocessError):
-                pass
+            with tempfile.TemporaryDirectory(prefix="dcfg-probe-") as dcfg:
+                denv = {"PATH": "/usr/bin:/bin", "DOCKER_CONFIG": dcfg}
+                try:
+                    insp = subprocess.run(
+                        [cand, "image", "inspect", "--format", "{{json .RootFS.Layers}}\n{{json .RepoDigests}}", img_id],
+                        env=denv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False,
+                    )
+                    if insp.returncode != 0:
+                        continue
+                    lines = insp.stdout.strip().splitlines()
+                    if len(lines) != 2:
+                        continue
+                    layers = json.loads(lines[0])
+                    digests = json.loads(lines[1])
+                    if layers not in (None, []) or digests not in (None, []):
+                        continue
+                    probe = subprocess.run(
+                        [cand, "run", "--rm", "--init", "--pull=never", "--network=none", "--read-only",
+                         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=64",
+                         "--memory=512m", "--cpus=1",
+                         "-v", "/usr:/usr:ro", "-v", "/lib:/lib:ro", "-v", "/lib64:/lib64:ro",
+                         "-v", "/bin:/bin:ro", img_id, "/bin/true"],
+                        env=denv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=10, check=False,
+                    )
+                    if probe.returncode == 0:
+                        _DOCKER_PATH_CACHE = (cand, img_id)
+                        return _DOCKER_PATH_CACHE
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass
     _DOCKER_PATH_CACHE = ""
     return None
 
 
-def _os_confinement_cmd(cmd, cwd, env, ro_binds=(), rw_bind=None):
-    """Wrap cmd in mandatory OS confinement (bwrap or Docker FROM-scratch: net/pid/ipc/uts/ro-fs + single rw sandbox)."""
+def _os_confinement_cmd(cmd, cwd, env, ro_binds=(), rw_bind=None, dcfg_dir=None):
+    """Wrap cmd in mandatory OS confinement (bwrap or immutable local-only FROM-scratch Docker).
+
+    Returns (full_cmd, spawn_env, docker_cleanup_tuple_or_None).
+    """
     rw_path = str(Path(rw_bind if rw_bind is not None else cwd).resolve())
     cwd_path = str(Path(cwd).resolve())
     bwrap = _bwrap_path()
@@ -638,14 +667,17 @@ def _os_confinement_cmd(cmd, cwd, env, ro_binds=(), rw_bind=None):
             "--",
             *cmd,
         ]
-        return args, env
-    docker = _docker_path()
-    if docker:
+        return args, env, None
+    docker_info = _docker_path()
+    if docker_info:
+        docker_bin, img_id = docker_info
+        cname = f"licences-sbx-{uuid.uuid4().hex[:16]}"
         args = [
-            docker, "run", "--rm", "--init",
+            docker_bin, "run", "--rm", "--init", "--pull=never",
+            "--name", cname,
             "--network=none", "--read-only",
             "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--pids-limit=64", "--memory=512m",
+            "--pids-limit=64", "--memory=512m", "--cpus=1",
             "--user", f"{os.getuid()}:{os.getgid()}",
             "-v", "/usr:/usr:ro",
             "-v", "/lib:/lib:ro",
@@ -662,15 +694,14 @@ def _os_confinement_cmd(cmd, cwd, env, ro_binds=(), rw_bind=None):
         args += ["-v", f"{rw_path}:{rw_path}:rw", "-w", cwd_path]
         for k, v in sorted((env or {}).items()):
             args += ["-e", f"{k}={v}"]
-        args += ["licences-sandbox:local", *cmd]
-        # Docker CLI needs minimal host PATH/HOME to reach the daemon socket, while the container gets ONLY explicit -e env!
-        host_env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/tmp")}
-        return args, host_env
-    raise RuntimeError("mandatory OS confinement (bwrap or Docker FROM-scratch: net/pid/ipc/uts/fs namespaces) is unavailable")
+        args += [img_id, *cmd]
+        host_env = {"PATH": "/usr/bin:/bin", "DOCKER_CONFIG": str(dcfg_dir)}
+        return args, host_env, (docker_bin, cname, host_env)
+    raise RuntimeError("mandatory OS confinement (bwrap or immutable local-only FROM-scratch Docker) is unavailable")
 
 
 def _child_rlimits(timeout):
-    """Apply OS process-group isolation and POSIX rlimits before exec."""
+    """Apply OS process-group isolation and POSIX rlimits before exec. Fails closed on any rlimit error."""
     os.setsid()
     limits = [
         (resource.RLIMIT_CORE, 0),
@@ -684,54 +715,74 @@ def _child_rlimits(timeout):
         resource.setrlimit(kind, (cap, cap))
 
 
-def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(), rw_bind=None):
-    """Run cmd under non-optional bwrap OS confinement (net+pid+ipc+uts+fs) + rlimits + bounded stdout/stderr."""
-    full_cmd, spawn_env = _os_confinement_cmd(cmd, cwd, env, ro_binds=ro_binds, rw_bind=rw_bind)
-    proc = subprocess.Popen(
-        full_cmd, cwd=cwd, env=spawn_env, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        preexec_fn=lambda: _child_rlimits(timeout), close_fds=True,
+def _reap_container(docker_cleanup):
+    """Force-terminate and remove any daemon-managed container outside the local process-group boundary."""
+    if not docker_cleanup:
+        return
+    docker_bin, cname, host_env = docker_cleanup
+    subprocess.run(
+        [docker_bin, "rm", "-f", cname],
+        env=host_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=15, check=False,
     )
-    sel = selectors.DefaultSelector()
-    sel.register(proc.stdout, selectors.EVENT_READ, "out")
-    sel.register(proc.stderr, selectors.EVENT_READ, "err")
-    bufs = {"out": bytearray(), "err": bytearray()}
-    deadline = time.monotonic() + timeout
-    exceeded = False
-    try:
-        while sel.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _kill_group(proc)
-                raise subprocess.TimeoutExpired(cmd, timeout)
-            for key, _ in sel.select(timeout=min(remaining, 0.5)):
-                chunk = os.read(key.fd, 65536)
-                if not chunk:
-                    sel.unregister(key.fileobj)
-                    key.fileobj.close()
-                    continue
-                bufs[key.data].extend(chunk)
-                if len(bufs[key.data]) > max_bytes:
-                    exceeded = True
-                    _kill_group(proc)
-                    return None, bytes(bufs["out"]), bytes(bufs["err"]), True
+
+
+def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(), rw_bind=None):
+    """Run cmd under non-optional OS confinement (bwrap or immutable local-only Docker) + rlimits + bounded stdout/stderr."""
+    with tempfile.TemporaryDirectory(prefix="licences-dcfg-") as dcfg_dir:
+        full_cmd, spawn_env, docker_cleanup = _os_confinement_cmd(
+            cmd, cwd, env, ro_binds=ro_binds, rw_bind=rw_bind, dcfg_dir=dcfg_dir,
+        )
+        proc = subprocess.Popen(
+            full_cmd, cwd=cwd, env=spawn_env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            preexec_fn=lambda: _child_rlimits(timeout), close_fds=True,
+        )
+        sel = selectors.DefaultSelector()
+        sel.register(proc.stdout, selectors.EVENT_READ, "out")
+        sel.register(proc.stderr, selectors.EVENT_READ, "err")
+        bufs = {"out": bytearray(), "err": bytearray()}
+        deadline = time.monotonic() + timeout
+        exceeded = False
         try:
-            proc.wait(timeout=max(0.1, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
+            while sel.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _reap_container(docker_cleanup)
+                    _kill_group(proc)
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                for key, _ in sel.select(timeout=min(remaining, 0.5)):
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        sel.unregister(key.fileobj)
+                        key.fileobj.close()
+                        continue
+                    bufs[key.data].extend(chunk)
+                    if len(bufs[key.data]) > max_bytes:
+                        exceeded = True
+                        _reap_container(docker_cleanup)
+                        _kill_group(proc)
+                        return None, bytes(bufs["out"]), bytes(bufs["err"]), True
+            try:
+                proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                _reap_container(docker_cleanup)
+                _kill_group(proc)
+                raise
+            _kill_group(proc)
+            return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), exceeded
+        except BaseException:
+            _reap_container(docker_cleanup)
             _kill_group(proc)
             raise
-        _kill_group(proc)
-        return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), exceeded
-    except BaseException:
-        _kill_group(proc)
-        raise
-    finally:
-        sel.close()
-        for stream in (proc.stdout, proc.stderr):
-            try:
-                stream.close()
-            except OSError:
-                pass
+        finally:
+            _reap_container(docker_cleanup)
+            sel.close()
+            for stream in (proc.stdout, proc.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def _classify_cargo_error(err_bytes):
@@ -1229,7 +1280,7 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
         remaining_budget = MAX_TOTAL_EXTRACTED
         external_pkgs = [
             one for one in (lock_doc.get("package", []) if isinstance(lock_doc, dict) else ())
-            if isinstance(one, dict) and isinstance(one.get("source"), str)
+            if isinstance(one, dict) and isinstance(one.get("source"), str) and one["source"].startswith(("registry+", "sparse+"))
         ]
         if external_pkgs:
             cache_env = os.environ.get("LICENCES_CARGO_CACHE")
