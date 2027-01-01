@@ -23,21 +23,27 @@ class TheRun(Played):
         self.assertEqual(self.start(), [f"{head} files, 0 findings, 0 seconds" for head in heads])
 
     def test_every_ending_counts(self):
-        for ending in "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx":
+        languages = dict.fromkeys("js mjs cjs jsx ts mts cts tsx".split(), "javascript")
+        languages |= dict.fromkeys("c cc cpp cxx c++ h hh hpp hxx h++".split(), "cpp")
+        for ending, language in languages.items():
             with self.subTest(ending=ending):
                 self.commit({f"web/x.{ending}": ""})
-                self.assertEqual(self.start(), [WEB])
+                self.assertEqual(self.start(), [f"{language}: 1 files, 0 findings, 0 seconds"])
                 self.assertEqual([one["files"] for one in self.asked()], [[f"web/x.{ending}"]] * 2)
                 self.commit({f"web/x.{ending}": None})
 
     def test_a_language_that_is_not_scanned(self):
-        languages = dict.fromkeys(("c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx"), "c-cpp")
-        languages |= {"cs": "csharp", "go": "go", "java": "java-kotlin", "kt": "java-kotlin", "rb": "ruby", "swift": "swift"}
+        languages = {"cs": "csharp", "go": "go", "java": "java-kotlin", "kt": "java-kotlin", "rb": "ruby", "swift": "swift"}
         for ending, language in languages.items():
             with self.subTest(ending=ending):
                 self.commit({"a.py": "", f"x.{ending}": "", f"y.{ending}": ""})
                 self.assertEqual(self.start(), [f"RED: {language}: this check does not scan it, for example x.{ending}", PYTHON])
                 self.commit({f"x.{ending}": None, f"y.{ending}": None})
+
+    def test_c_that_codeql_does_not_read(self):
+        paths = sorted(f"x.{ending}" for ending in "C Cpp inl ipp tpp tcc ino ixx cppm".split())
+        self.commit(dict.fromkeys(paths, ""))
+        self.assertEqual(self.start(), [f"RED: CodeQL has not read {path}" for path in paths] + ["cpp: 9 files, 0 findings, 0 seconds"])
 
     def test_names_that_are_almost_code(self):
         names = ".github/workflows/deep/x.yml", ".github/workflows/x.yml.txt", ".github/x.yml", "workflows/x.yml", "my-action.yml"

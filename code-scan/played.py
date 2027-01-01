@@ -59,6 +59,7 @@ def note(name, path=None, said="", level="none"):
 
 if step == "analyze":
     endings = {"rust": ".rs", "python": ".py", "actions": ".yml .yaml", "javascript": ".js .mjs .cjs .jsx .ts .mts .cts .tsx"}
+    endings |= {"cpp": ".c .cc .cpp .cxx .c++ .h .hh .hpp .hxx .h++"}
     read = [path for path in files if path.endswith(tuple(endings[language].split())) and path not in plan.get("unread", [])]
     notes = [note(f"{language}/diagnostics/successfully-extracted-files", path) for path in read]
     notes += [note(f"{language}/baseline/expected-extracted-files", path) for path in files]

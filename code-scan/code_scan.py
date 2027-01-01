@@ -22,6 +22,9 @@ stands in the base too. That is HEAD^1 for a pull request, and otherwise HEAD. S
 waits until the day that it names, at most 30 days away. After that day it is red when nothing needs it. One entry is for one finding,
 and a second one with the same place stays red.
 
+For C and C++ CodeQL starts no build, and nothing of the repository runs. It sees what gcc compiles without any -D, and it does not
+follow a function that is there twice, like the main of two programs. It says nothing about that, and neither does this check.
+
 A comment or a file with settings hides nothing from this version of CodeQL. Try that again with a new one.
 """
 
@@ -50,9 +53,10 @@ import rust
 
 BUNDLE = "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/codeql-bundle-linux64.tar.gz"
 CHECKSUM = "3305b7323394d5a0e31b1804bdb6869ecb79417d14b8a7d1ae66e5fdc347ff60"
-SCANNED = {"actions", "javascript", "python", "rust"}
+SCANNED = {"actions", "cpp", "javascript", "python", "rust"}
 ENDINGS = {"javascript": ".js .mjs .cjs .jsx .ts .mts .cts .tsx", "python": ".py", "rust": ".rs", "go": ".go", "swift": ".swift"}
-ENDINGS |= {"c-cpp": ".c .cc .cpp .cxx .h .hh .hpp .hxx", "csharp": ".cs", "java-kotlin": ".java .kt", "ruby": ".rb"}
+ENDINGS |= {"csharp": ".cs", "java-kotlin": ".java .kt", "ruby": ".rb"}
+ENDINGS |= {"cpp": ".c .cc .cpp .cxx .c++ .h .hh .hpp .hxx .h++ .inl .ipp .tpp .tcc .ino .ixx .cppm"}
 LANGUAGES = {ending: language for language, endings in ENDINGS.items() for ending in endings.split()}
 WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 # Without these CodeQL stops at a file name with an umlaut, it passes over a JavaScript file with long lines and calls it read, and
@@ -94,7 +98,7 @@ def by_language(files):
     for path in files:
         name = path.rpartition("/")[2]
         is_action = name in ("action.yml", "action.yaml") or WORKFLOW.fullmatch(path)
-        language = "actions" if is_action else LANGUAGES.get(name[name.rfind("."):])
+        language = "actions" if is_action else LANGUAGES.get(name[name.rfind("."):].lower())
         if language:
             groups.setdefault(language, []).append(path)
     return groups
