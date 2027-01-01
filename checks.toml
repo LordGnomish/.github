@@ -171,6 +171,9 @@ tests = [
     "test_licences.TheCargoWitnesses.test_missing_local_package_cannot_be_excused_as_conditional",
     "test_licences.TheCargoWitnesses.test_conditional_dep_version_constraint_and_exact_registry_mismatch_fail_closed",
     "test_licences.TheCargoWitnesses.test_non_optional_os_confinement_fails_closed_by_default_without_env_flag",
+    "test_licences.TheCargoWitnesses.test_toolchain_tree_library_tamper_fails_closed",
+    "test_licences.TheCargoWitnesses.test_cargo_semver_wildcards_and_prerelease_precedence",
+    "test_licences.TheCargoWitnesses.test_caller_end_to_end_verified_archive_cache_positive",
 ]
 
 [checks.tests-stay]

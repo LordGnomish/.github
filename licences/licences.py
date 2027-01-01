@@ -359,6 +359,7 @@ CARGO_PIN_SHA256 = "87e9ff02f95ea17d877e7c4eeb0f365f50fe3827f5afec132131ff3b8031
 RUSTC_ARCHIVE_URL = "https://static.rust-lang.org/dist/rustc-1.85.1-x86_64-unknown-linux-gnu.tar.xz"
 RUSTC_ARCHIVE_SHA256 = "92a5c532b9e87912190128704e0d65825912e3b08a6ee9203c4068d6d1df62c4"
 RUSTC_PIN_SHA256 = "f8d033fd72e878ec60493788c8bffec2e6c154dcab6f0cb4c145af8ada26a7ed"
+TOOLCHAIN_TREE_SHA256 = "e71ff94c27eebac8ad471a2db1ef47c73e60dbdde33e01d62d0eda47d8a2d9f5"
 
 CARGO_TOOLS = (
     "/home/runner/licences-rust-1.85.1/bin/cargo",
@@ -451,6 +452,30 @@ def _dir_not_world_writable(path):
         cur = cur.parent
 
 
+def verify_toolchain_tree(root):
+    """Hash every binary, library, and symlink under root/{bin,lib} and verify against committed TOOLCHAIN_TREE_SHA256."""
+    if not TOOLCHAIN_TREE_SHA256:
+        return False
+    root = Path(root).resolve()
+    h = hashlib.sha256()
+    for sub in ("bin", "lib"):
+        base = root / sub
+        if not base.exists():
+            return False
+        for p in sorted(base.rglob("*"), key=lambda x: x.relative_to(root).as_posix()):
+            rel = p.relative_to(root).as_posix()
+            if p.is_symlink():
+                h.update(f"L\0{rel}\0{os.readlink(p)}\n".encode())
+            elif p.is_file():
+                try:
+                    with open(p, "rb") as f:
+                        fh = hashlib.file_digest(f, "sha256").hexdigest()
+                except OSError:
+                    return False
+                h.update(f"F\0{rel}\0{fh}\n".encode())
+    return h.hexdigest() == TOOLCHAIN_TREE_SHA256
+
+
 def cargo_tool():
     """Return verified (cargo_path, rustc_path) pair, or None.
 
@@ -490,6 +515,8 @@ def cargo_tool():
             continue
         if hashlib.sha256(rustc.read_bytes()).hexdigest() != rustc_pin:
             continue
+        if not verify_toolchain_tree(real.parent.parent):
+            continue
         try:
             ver = subprocess.run(
                 [real_str, "--version"], capture_output=True, text=True, timeout=10,
@@ -525,6 +552,7 @@ def _kill_group(proc):
 
 
 _BWRAP_PATH_CACHE = None
+_DOCKER_PATH_CACHE = None
 
 
 def _bwrap_path():
@@ -554,38 +582,91 @@ def _bwrap_path():
     return None
 
 
-def _os_confinement_cmd(cmd, cwd, ro_binds=(), rw_bind=None):
-    """Wrap cmd in mandatory bubblewrap OS confinement (net, pid, ipc, uts, ro-fs + single rw sandbox)."""
-    bwrap = _bwrap_path()
-    if not bwrap:
-        raise RuntimeError("mandatory OS confinement (bwrap: net/pid/ipc/uts/fs namespaces) is unavailable")
+def _docker_path():
+    """Return verified docker path with local FROM-scratch image 'licences-sandbox:local', or None."""
+    global _DOCKER_PATH_CACHE
+    if _DOCKER_PATH_CACHE is not None:
+        return _DOCKER_PATH_CACHE or None
+    for cand in ("/usr/bin/docker", "/usr/local/bin/docker"):
+        p = Path(cand)
+        if p.is_file() and os.access(p, os.X_OK):
+            try:
+                probe = subprocess.run(
+                    [cand, "run", "--rm", "--network=none", "--read-only", "--cap-drop=ALL",
+                     "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=512m",
+                     "-v", "/usr:/usr:ro", "-v", "/lib:/lib:ro", "-v", "/lib64:/lib64:ro",
+                     "-v", "/bin:/bin:ro", "licences-sandbox:local", "/bin/true"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=10, check=False,
+                )
+                if probe.returncode == 0:
+                    _DOCKER_PATH_CACHE = cand
+                    return cand
+            except (OSError, subprocess.SubprocessError):
+                pass
+    _DOCKER_PATH_CACHE = ""
+    return None
+
+
+def _os_confinement_cmd(cmd, cwd, env, ro_binds=(), rw_bind=None):
+    """Wrap cmd in mandatory OS confinement (bwrap or Docker FROM-scratch: net/pid/ipc/uts/ro-fs + single rw sandbox)."""
     rw_path = str(Path(rw_bind if rw_bind is not None else cwd).resolve())
-    args = [
-        bwrap,
-        "--ro-bind", "/usr", "/usr",
-        "--ro-bind", "/lib", "/lib",
-        "--ro-bind-try", "/lib64", "/lib64",
-        "--ro-bind", "/bin", "/bin",
-        "--ro-bind", "/etc", "/etc",
-        "--proc", "/proc",
-        "--dev", "/dev",
-        "--tmpfs", "/tmp",
-    ]
-    seen_ro = {"/usr", "/lib", "/lib64", "/bin", "/etc"}
-    for rpath in ro_binds:
-        rp = str(Path(rpath).resolve())
-        if rp not in seen_ro:
-            args += ["--ro-bind", rp, rp]
-            seen_ro.add(rp)
-    args += [
-        "--bind", rw_path, rw_path,
-        "--chdir", str(Path(cwd).resolve()),
-        "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-        "--die-with-parent",
-        "--",
-        *cmd,
-    ]
-    return args
+    cwd_path = str(Path(cwd).resolve())
+    bwrap = _bwrap_path()
+    if bwrap:
+        args = [
+            bwrap,
+            "--ro-bind", "/usr", "/usr",
+            "--ro-bind", "/lib", "/lib",
+            "--ro-bind-try", "/lib64", "/lib64",
+            "--ro-bind", "/bin", "/bin",
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--tmpfs", "/tmp",
+        ]
+        seen_ro = {"/usr", "/lib", "/lib64", "/bin"}
+        for rpath in ro_binds:
+            rp = str(Path(rpath).resolve())
+            if rp not in seen_ro:
+                args += ["--ro-bind", rp, rp]
+                seen_ro.add(rp)
+        args += [
+            "--bind", rw_path, rw_path,
+            "--chdir", cwd_path,
+            "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+            "--die-with-parent",
+            "--",
+            *cmd,
+        ]
+        return args, env
+    docker = _docker_path()
+    if docker:
+        args = [
+            docker, "run", "--rm",
+            "--network=none", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--pids-limit=64", "--memory=512m",
+            "--user", f"{os.getuid()}:{os.getgid()}",
+            "-v", "/usr:/usr:ro",
+            "-v", "/lib:/lib:ro",
+            "-v", "/lib64:/lib64:ro",
+            "-v", "/bin:/bin:ro",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+        ]
+        seen_ro = {"/usr", "/lib", "/lib64", "/bin"}
+        for rpath in ro_binds:
+            rp = str(Path(rpath).resolve())
+            if rp not in seen_ro:
+                args += ["-v", f"{rp}:{rp}:ro"]
+                seen_ro.add(rp)
+        args += ["-v", f"{rw_path}:{rw_path}:rw", "-w", cwd_path]
+        for k, v in sorted((env or {}).items()):
+            args += ["-e", f"{k}={v}"]
+        args += ["licences-sandbox:local", *cmd]
+        # Docker CLI needs minimal host PATH/HOME to reach the daemon socket, while the container gets ONLY explicit -e env!
+        host_env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/tmp")}
+        return args, host_env
+    raise RuntimeError("mandatory OS confinement (bwrap or Docker FROM-scratch: net/pid/ipc/uts/fs namespaces) is unavailable")
 
 
 def _child_rlimits(timeout):
@@ -598,19 +679,16 @@ def _child_rlimits(timeout):
         (resource.RLIMIT_NOFILE, 512),
     ]
     for kind, want in limits:
-        try:
-            soft, hard = resource.getrlimit(kind)
-            cap = want if hard == resource.RLIM_INFINITY else min(want, hard)
-            resource.setrlimit(kind, (cap, cap))
-        except (OSError, ValueError):
-            pass
+        soft, hard = resource.getrlimit(kind)
+        cap = want if hard == resource.RLIM_INFINITY else min(want, hard)
+        resource.setrlimit(kind, (cap, cap))
 
 
 def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(), rw_bind=None):
     """Run cmd under non-optional bwrap OS confinement (net+pid+ipc+uts+fs) + rlimits + bounded stdout/stderr."""
-    full_cmd = _os_confinement_cmd(cmd, cwd, ro_binds=ro_binds, rw_bind=rw_bind)
+    full_cmd, spawn_env = _os_confinement_cmd(cmd, cwd, env, ro_binds=ro_binds, rw_bind=rw_bind)
     proc = subprocess.Popen(
-        full_cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        full_cmd, cwd=cwd, env=spawn_env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         preexec_fn=lambda: _child_rlimits(timeout), close_fds=True,
     )
@@ -689,58 +767,103 @@ _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Z
 _REQ_CLAUSE_RE = re.compile(r"^(>=|<=|>|<|=|\^|~)?\s*(\d+|\*)(?:\.(\d+|\*)(?:\.(\d+|\*))?)?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 
+def _parse_pre(pre_str):
+    """Parse SemVer §11 dot-separated prerelease identifiers into comparable tuples."""
+    if pre_str is None:
+        return None
+    parts = pre_str.split(".")
+    if not parts or any(not p for p in parts):
+        return None
+    out = []
+    for p in parts:
+        if p.isdigit():
+            out.append((0, int(p), ""))
+        else:
+            out.append((1, 0, p))
+    return tuple(out)
+
+
+def _cmp_semver(v1, pre1, v2, pre2):
+    """Compare two SemVer 2.0 versions per SemVer §11 (-1, 0, +1)."""
+    if v1 != v2:
+        return -1 if v1 < v2 else 1
+    if pre1 is None and pre2 is None:
+        return 0
+    if pre1 is None:
+        return 1
+    if pre2 is None:
+        return -1
+    if pre1 == pre2:
+        return 0
+    return -1 if pre1 < pre2 else 1
+
+
 def _parse_semver(ver):
-    """Parse X.Y.Z[-pre][+build] -> ((major, minor, patch), pre_str_or_None) or None."""
+    """Parse X.Y.Z[-pre][+build] -> ((major, minor, patch), parsed_pre_or_None) or None."""
     if not isinstance(ver, str):
         return None
     m = _SEMVER_RE.fullmatch(ver.strip())
     if not m:
         return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3))), m.group(4)
+    pre = _parse_pre(m.group(4)) if m.group(4) is not None else None
+    if m.group(4) is not None and pre is None:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))), pre
 
 
 def _semver_clause_matches(ver_tuple, pre, clause):
-    """Evaluate one Cargo SemVer requirement clause against a parsed version."""
+    """Evaluate one Cargo SemVer requirement clause (including wildcards and SemVer §11 prereleases)."""
     c = clause.strip()
-    if not c or c == "*":
+    if not c:
+        return False
+    if c == "*":
         return pre is None
     m = _REQ_CLAUSE_RE.fullmatch(c)
     if not m:
         return False
-    op, s_maj, s_min, s_pat, req_pre = m.groups()
-    if pre is not None and req_pre is None:
-        return False  # pre-release only matches when req explicitly names a pre-release
+    op, s_maj, s_min, s_pat, raw_req_pre = m.groups()
+    req_pre = _parse_pre(raw_req_pre) if raw_req_pre is not None else None
+    if raw_req_pre is not None and req_pre is None:
+        return False
     if s_maj == "*":
-        return True
+        return pre is None and op in (None, "=", "^", "~")
     maj = int(s_maj)
-    has_min = s_min is not None and s_min != "*"
-    has_pat = s_pat is not None and s_pat != "*"
+    is_min_wild = s_min == "*"
+    is_pat_wild = s_pat == "*"
+    has_min = s_min is not None and not is_min_wild
+    has_pat = s_pat is not None and not is_pat_wild
     mn = int(s_min) if has_min else 0
     pt = int(s_pat) if has_pat else 0
     req_v = (maj, mn, pt)
+    if pre is not None:
+        if req_pre is None or ver_tuple != req_v:
+            return False
+    if is_min_wild:
+        return op in (None, "=", "^", "~") and ver_tuple[0] == maj
+    if is_pat_wild:
+        return op in (None, "=", "^", "~") and ver_tuple[:2] == (maj, mn)
     if op == "=":
         if not has_min:
             return ver_tuple[0] == maj
         if not has_pat:
             return ver_tuple[:2] == (maj, mn)
-        return ver_tuple == req_v and (req_pre is None or pre == req_pre)
+        return _cmp_semver(ver_tuple, pre, req_v, req_pre) == 0
     if op == ">=":
-        return ver_tuple >= req_v
+        return _cmp_semver(ver_tuple, pre, req_v, req_pre) >= 0
     if op == ">":
-        return ver_tuple > req_v
+        return _cmp_semver(ver_tuple, pre, req_v, req_pre) > 0
     if op == "<=":
         if not has_min:
             return ver_tuple[0] <= maj
         if not has_pat:
             return ver_tuple[:2] <= (maj, mn)
-        return ver_tuple <= req_v
+        return _cmp_semver(ver_tuple, pre, req_v, req_pre) <= 0
     if op == "<":
-        return ver_tuple < req_v
+        return _cmp_semver(ver_tuple, pre, req_v, req_pre) < 0
     if op == "~":
         if not has_min:
             return ver_tuple[0] == maj
-        return ver_tuple >= req_v and ver_tuple < (maj, mn + 1, 0)
-    # Default / caret (^) requirement per Cargo SemVer rules
+        return _cmp_semver(ver_tuple, pre, req_v, req_pre) >= 0 and ver_tuple < (maj, mn + 1, 0)
     if not has_min:
         return ver_tuple[0] == maj
     if not has_pat:
@@ -753,7 +876,7 @@ def _semver_clause_matches(ver_tuple, pre, clause):
         upper = (0, mn + 1, 0)
     else:
         upper = (0, 0, pt + 1)
-    return ver_tuple >= req_v and ver_tuple < upper
+    return _cmp_semver(ver_tuple, pre, req_v, req_pre) >= 0 and ver_tuple < upper
 
 
 def _semver_matches(version_str, req_str):
@@ -1083,6 +1206,20 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
         run_at = dest / root if root else dest
         if not (run_at / CARGO).is_file():
             return None, "no Cargo.toml at the owning workspace for the frozen resolution"
+        # Preserve downstream manifest/lockfile refusal precision before external archive cache lookup:
+        try:
+            root_doc = tomllib.loads((run_at / CARGO).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None, "the frozen locked Cargo resolution failed (manifest parse failed)"
+        if not isinstance(root_doc, dict) or ("package" not in root_doc and "workspace" not in root_doc):
+            return None, "the frozen locked Cargo resolution failed (manifest parse failed)"
+        if isinstance(lock_doc, dict) and isinstance(lock_doc.get("package"), list):
+            by_name_count = Counter(p.get("name") for p in lock_doc["package"] if isinstance(p, dict) and isinstance(p.get("name"), str))
+            for lp in lock_doc["package"]:
+                if isinstance(lp, dict):
+                    for spec in lp.get("dependencies", ()) or ():
+                        if isinstance(spec, str) and len(spec.split()) == 1 and by_name_count.get(spec, 0) > 1:
+                            return None, "the frozen locked Cargo resolution failed (lockfile rejected)"
         # Map local verified_vendors by (name, version, source) so archive provenance can validate & govern them.
         local_vendors = {}
         for vfolder, vname, vver, vsource, vfiles in (verified_vendors or ()):

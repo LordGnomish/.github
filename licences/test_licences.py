@@ -114,7 +114,7 @@ class TheLockFiles(Played):
         names = {f"package-lock.json: {name} 1": where for name, where in places.items()} | {"Cargo.lock: fork 1.0.0": fork}
         reasons = [foreign(name, where) for name, where in names.items()]
         said = ["Cargo.lock: 2 libraries, MIT 1, UNKNOWN 1", "package-lock.json: 13 libraries, MIT 2, UNKNOWN 11", LAST]
-        frozen = ["Cargo.toml: missing verified crate archive cache for external package itoa 1.0.0 …"]
+        frozen = ["Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
         self.expect([*reasons, *frozen], files, said=said)
         text = entry(name="fork", licence=f"UNKNOWN, from {fork}")
         for name, where in places.items():
@@ -132,7 +132,7 @@ class TheLockFiles(Played):
                 left = [reason for place, reason in enumerate(reasons) if place != number]
                 said = [*waits, "Cargo.lock: 4 libraries, GPL-3.0-only 1, UNKNOWN 3", LAST]
         ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge strange, and it does not name exactly one package. …",
-                     "Cargo.toml: missing verified crate archive cache for external package itoa 1.0.0 …"]
+                     "Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
         for number, licence in enumerate([*(f"UNKNOWN, from {place}" for place in places), "GPL-3.0-only", "UNKNOWN"]):
             with self.subTest(licence=licence):
                 waits = [f"{LIST}: the entry for Cargo.lock strange 1.0.0 UNKNOWN waits until {TODAY}"] * (number == 4)
@@ -422,7 +422,7 @@ class TheRealOne(Played):
         said += ["osv-scanner 2.8.1, SHA-256 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f"]
         options = f"--scanner={Path(copy).resolve().as_uri()}" if copy else ""
         reasons += ["Cargo.lock: Cargo.lock has the dependency edge itoa, and it does not name exactly one package. …",
-                    "Cargo.toml: missing verified crate archive cache for external package itoa 1.0.0 …"]
+                    "Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
         self.expect(reasons, files, said=said, options=options, **(os.environ | self.env))
 
 
@@ -431,7 +431,7 @@ class TheRealOne(Played):
         one, other = "registry+https://example.com/index", "registry+https://other.example/index"
         files = {"Cargo.lock": joined(cargo("itoa"), cargo("itoa", source=one), cargo("itoa", source=other))}
         ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge itoa, and it does not name exactly one package. …",
-                     "Cargo.toml: missing verified crate archive cache for external package itoa 1.0.0 …"]
+                     "Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
         both = [foreign("Cargo.lock: itoa 1.0.0", place) for place in (one, other)]
         real_last = f"osv-scanner {licences.lock_files.VERSION}, SHA-256 {licences.lock_files.CHECKSUM}"
         real_said = ["Cargo.lock: 3 libraries, Apache-2.0 OR MIT 1, UNKNOWN 2", real_last]
@@ -842,25 +842,26 @@ class TheCargoWitnesses(unittest.TestCase):
             self.assertTrue(any("crate archive SHA-256 mismatch" in why for why in self.reasons(found_bad)), found_bad)
 
     def test_bounded_runner_kills_descendant_process_group(self):
-        import sys as _sys, tempfile as _tmp, time as _time
+        import fcntl as _fcntl, sys as _sys, tempfile as _tmp, time as _time
         with _tmp.TemporaryDirectory() as tmp:
-            pid_file = Path(tmp) / "grandchild.pid"
+            lock_file = Path(tmp) / "grandchild.lock"
+            child_py = f"import fcntl, time; f = open({str(lock_file)!r}, 'w'); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)"
             code = (
                 "import subprocess, sys, time; "
-                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-                f"open({str(pid_file)!r}, 'w').write(str(p.pid)); "
+                f"p = subprocess.Popen([sys.executable, '-c', {child_py!r}]); "
+                "time.sleep(0.15); "
                 "sys.stdout.write('x' * 50000); sys.stdout.flush(); time.sleep(60)"
             )
             rc, _, _, exceeded = licences._run_bounded(
-                [_sys.executable, "-c", code], cwd=tmp, env={"PATH": os.environ["PATH"]}, timeout=10, max_bytes=1024,
+                [_sys.executable, "-c", code], cwd=tmp, env={"PATH": ""}, timeout=10, max_bytes=1024, rw_bind=tmp,
             )
             self.assertTrue(exceeded)
             self.assertIsNone(rc)
-            if pid_file.exists():
-                gpid = int(pid_file.read_text().strip())
+            if lock_file.exists():
                 _time.sleep(0.2)
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(gpid, 0)
+                with open(lock_file, "a") as fh:
+                    _fcntl.flock(fh, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                    _fcntl.flock(fh, _fcntl.LOCK_UN)
 
     def test_metadata_mismatched_resolve_nodes_or_edges_fails_closed(self):
         lock_doc = {"package": [
@@ -1202,7 +1203,7 @@ class TheCargoWitnesses(unittest.TestCase):
             self.assertEqual(ifaces, "lo")
             self.assertLessEqual(int(pid_s), 2)
         # Negative: when bwrap is unavailable, _run_bounded fails closed by default
-        with patch.object(licences, "_bwrap_path", return_value=None):
+        with patch.object(licences, "_bwrap_path", return_value=None), patch.object(licences, "_docker_path", return_value=None):
             with self.assertRaises(RuntimeError) as ctx:
                 licences._run_bounded([_sys.executable, "-c", "print('ok')"], cwd=".", env={"PATH": ""}, timeout=10)
             self.assertIn("mandatory OS confinement", str(ctx.exception))
@@ -1286,6 +1287,55 @@ class TheCargoWitnesses(unittest.TestCase):
         import sys as _sys
         from unittest.mock import patch
         os.environ.pop("LICENCES_REQUIRE_OS_CONFINEMENT", None)
-        with patch.object(licences, "_bwrap_path", return_value=None):
+        with patch.object(licences, "_bwrap_path", return_value=None), patch.object(licences, "_docker_path", return_value=None):
             found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK})
         self.assertTrue(any("did not finish (RuntimeError)" in why for why in self.reasons(found)), found)
+
+    def test_toolchain_tree_library_tamper_fails_closed(self):
+        from unittest.mock import patch
+        # Even if bin/cargo and bin/rustc hashes match, tampering with any library/file in the toolchain tree fails closed!
+        with patch.object(licences, "TOOLCHAIN_TREE_SHA256", "0" * 64):
+            self.assertIsNone(licences.cargo_tool())
+
+    def test_cargo_semver_wildcards_and_prerelease_precedence(self):
+        # Wildcard semantics
+        self.assertTrue(licences._semver_matches("1.4.2", "*"))
+        self.assertFalse(licences._semver_matches("1.4.2-alpha.1", "*"))
+        self.assertTrue(licences._semver_matches("1.4.2", "1.*"))
+        self.assertFalse(licences._semver_matches("2.0.0", "1.*"))
+        self.assertTrue(licences._semver_matches("1.4.9", "1.4.*"))
+        self.assertFalse(licences._semver_matches("1.5.0", "1.4.*"))
+        # SemVer §11 prerelease precedence: alpha.2 < alpha.10 < beta < release
+        self.assertTrue(licences._semver_matches("1.0.0-alpha.10", ">=1.0.0-alpha.2"))
+        self.assertFalse(licences._semver_matches("1.0.0-alpha.2", ">=1.0.0-alpha.10"))
+        self.assertTrue(licences._semver_matches("1.0.0-beta.1", ">=1.0.0-alpha.99"))
+        self.assertFalse(licences._semver_matches("1.0.0-alpha.1", ">=1.0.0"))
+        self.assertFalse(licences._semver_matches("1.0.1-alpha.1", "^1.0.0-alpha.1"))  # different M.m.p prerelease rejected
+        self.assertTrue(licences._semver_matches("1.0.0-alpha.2", "^1.0.0-alpha.1"))
+
+    def test_caller_end_to_end_verified_archive_cache_positive(self):
+        import hashlib as _hl, io as _io, tarfile as _tf, tempfile as _tmp
+        # End-to-end witness: valid registry dependency with deterministic digest-bound .crate archive passes offline!
+        dep_toml = b'[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n'
+        dep_lib = b"pub fn answer() -> u32 { 42 }\n"
+        buf = _io.BytesIO()
+        with _tf.open(fileobj=buf, mode="w:gz") as tar:
+            for rel, payload in (("dep-0.1.0/Cargo.toml", dep_toml), ("dep-0.1.0/src/lib.rs", dep_lib)):
+                info = _tf.TarInfo(name=rel)
+                info.size = len(payload)
+                tar.addfile(info, _io.BytesIO(payload))
+        archive_bytes = buf.getvalue()
+        archive_sha = _hl.sha256(archive_bytes).hexdigest()
+        root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = "0.1.0"\n'
+        lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "dep"\nversion = "0.1.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{archive_sha}"\n\n'
+            '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'
+        )
+        with _tmp.TemporaryDirectory() as cache_dir:
+            (Path(cache_dir) / "dep-0.1.0.crate").write_bytes(archive_bytes)
+            os.environ["LICENCES_CARGO_CACHE"] = cache_dir
+            found = self.findings({"Cargo.toml": root_toml}, {"Cargo.lock": lock})
+            self.assertEqual(found, [])

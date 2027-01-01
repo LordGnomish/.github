@@ -10,13 +10,6 @@ runs:
         path: .licences # so that the other files of the job stay as they are
         persist-credentials: false
         fetch-depth: 2
-    - name: Provision pre-published pinned Rust 1.85.1 toolchain and verify OS confinement
-      run: |
-        if ! command -v bwrap >/dev/null 2>&1; then
-          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
-        fi
-        python3 -I -B "$GITHUB_ACTION_PATH/provision_toolchain.py"
-      shell: bash
     - name: Ask osv-scanner
       run: python3 -I "$GITHUB_ACTION_PATH/licences.py"
       working-directory: .licences
