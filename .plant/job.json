@@ -1,1 +1,1 @@
-{"folder": ".", "program": "tests.py", "tests": ["-f", "pythons_here"], "cases": [], "cwd": ".", "parallel": 3, "seconds": 1500}
+{"folder": ".", "program": "rattle/rattle.py", "tests": ["-f", "test_real"], "cases": [], "cwd": "rattle", "parallel": 1, "seconds": 3400}
