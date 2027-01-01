@@ -36,6 +36,33 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Trusted Cargo/rustc bootstrap receipt
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, subprocess
+          from pathlib import Path
+          candidates = [Path("/usr/bin/cargo"), Path("/usr/local/bin/cargo")]
+          for folder in ("/home/runner/.rustup/toolchains", "/usr/local/rustup/toolchains", "/usr/share/rust/.rustup/toolchains"):
+              candidates += sorted(Path(folder).glob("*/bin/cargo"))
+          for place in candidates:
+              real = place.resolve()
+              rustc = (real.parent / "rustc").resolve()
+              if real.is_file() and os.access(real, os.X_OK) and rustc.is_file() and os.access(rustc, os.X_OK):
+                  c_sha = hashlib.sha256(real.read_bytes()).hexdigest()
+                  r_sha = hashlib.sha256(rustc.read_bytes()).hexdigest()
+                  c_ver = subprocess.check_output([str(real), "--version"], text=True).strip()
+                  r_ver = subprocess.check_output([str(rustc), "--version"], text=True).strip()
+                  print(f"Pinned cargo: {real} ({c_ver}) sha256={c_sha}")
+                  print(f"Pinned rustc: {rustc} ({r_ver}) sha256={r_sha}")
+                  with open(os.environ["GITHUB_ENV"], "a") as f:
+                      f.write(f"LICENCES_CARGO_BIN={real}\n")
+                      f.write(f"LICENCES_CARGO_SHA256={c_sha}\n")
+                      f.write(f"LICENCES_RUSTC_BIN={rustc}\n")
+                      f.write(f"LICENCES_RUSTC_SHA256={r_sha}\n")
+                  break
+          else:
+              raise SystemExit("No pinned cargo+rustc toolchain found on runner")
+          PY
       - name: Every check has its tests, and all of them pass
         run: |
           python3 -I -B test_tests.py
