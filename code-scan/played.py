@@ -18,6 +18,8 @@ LIST = ".github/code-scan.toml"
 # Nothing of this computer comes in: no setting of git, and no pull request that these tests run for.
 ENVIRONMENT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+# Every test runs where it is another day than in UTC, because the day of UTC counts.
+ENVIRONMENT["TZ"] = "<+14>-14" if datetime.datetime.now(datetime.UTC).hour >= 10 else "<-12>12"
 CODEQL = r'''#!/usr/bin/env python3
 import json
 import os
@@ -50,22 +52,24 @@ if f"{step} {language}" in plan.get("hangs", []):
     time.sleep(60)
 
 
-def note(name, path=None, said="", level="none"):
-    where = {"locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(path)}}}]} if path else {}
+def note(name, path=None, said="", level="none", line=1):
+    where = {"locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(path)}, "region": {"startLine": line}}}]} if path else {}
     return where | {"descriptor": {"id": name}, "level": level, "message": {"text": said}}
 
 
 if step == "analyze":
     endings = {"rust": ".rs", "python": ".py", "actions": ".yml .yaml", "javascript": ".js .mjs .cjs .jsx .ts .mts .cts .tsx"}
+    endings |= {"cpp": ".c .cc .cpp .cxx .c++ .h .hh .hpp .hxx .h++"}
     read = [path for path in files if path.endswith(tuple(endings[language].split())) and path not in plan.get("unread", [])]
     notes = [note(f"{language}/diagnostics/successfully-extracted-files", path) for path in read]
     notes += [note(f"{language}/baseline/expected-extracted-files", path) for path in files]
     notes += [note("cli/platform"), note(f"{language}/extractor/summary", level="note")]
     notes += [note(*one, level="warning") for one in plan.get("notes", [])]
-    for question in [Path(word) for word in words if word.endswith(".ql")]:  # its name and its sentence, for each of these files
-        assert "codeql/rust-all:" in question.with_name("qlpack.yml").read_text()
-        name, said = re.search(r'@id (\S+).*select \w+, "(.*)"', question.read_text(), re.S).groups()
-        notes += [note(name, path, said) for path in plan.get("lonely", [])]
+    for question in [Path(word) for word in words if word.endswith(".ql")]:  # the one for Rust has one sentence for all of its files
+        assert f'"codeql/{language}-all"' in question.with_name("qlpack.yml").read_text()
+        name, sentence = re.search(r'@id (\S+).*select \w+, (.*)', question.read_text(), re.S).groups()
+        notes += [note(name, path, json.loads(sentence)) for path in plan.get("lonely", [])]
+        notes += [note(name, path, said, line=line) for path, line, said in plan.get("left", [])]
     invocation = {"toolExecutionNotifications": notes, "executionSuccessful": True}
     run = {"tool": {"driver": {"name": "CodeQL"}}, "invocations": [invocation], "results": plan.get("findings", {}).get(language, [])}
     answer = {"version": "2.1.0", "runs": [run]}
@@ -92,12 +96,12 @@ def finding(path="a.py", line=3, rule="py/bad-thing", message="This is bad.", pl
 
 def days(number):
     """The date this many days from today."""
-    return str(datetime.date.today() + datetime.timedelta(days=number))
+    return str(datetime.datetime.now(datetime.UTC).date() + datetime.timedelta(days=number))
 
 
 def entry(kind, *words, wait=10, reason="It has to be."):
     """One entry for the list, with these words for what it is about."""
-    names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",), "unread": ("path",)}
+    names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",), "unread": ("path", "sha256")}
     names |= {"hidden": ("path", "behind"), "runs": ("path", "sha256")}
     texts = [f"{name} = {json.dumps(word)}\n" for name, word in zip((*names[kind], "reason"), (*words, reason), strict=True)]
     return f"[[{kind}]]\n{''.join(texts)}waits_until = {days(wait)}\n"

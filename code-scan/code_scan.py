@@ -17,10 +17,10 @@ repository stand in its .github/code-scan.toml:
     reason = "The job app scans it on a machine with Xcode."
     waits_until = 2027-01-20
 
-[[unread]], [[hidden]] and [[runs]] are for Rust, and rust.py says what they need. An entry counts only when exactly the same one
-stands in the base too. That is HEAD^1 for a pull request, and otherwise HEAD. So it comes first, in a pull request of its own, and
-waits until the day that it names, at most 30 days away. After that day it is red when nothing needs it. One entry is for one finding,
-and a second one with the same place stays red.
+[[unread]], [[hidden]] and [[runs]] are for Rust, and rust.py says what they need. [[hidden]] is for C and C++, too, see cpp.py. An
+entry counts only when exactly the same one stands in the base too. That is HEAD^1 for a pull request, and otherwise HEAD. So it comes
+first, in a pull request of its own, and waits until the day that it names, at most 30 days away. After that day it is red when nothing
+needs it. One entry is for one finding, and a second one with the same place stays red.
 
 A comment or a file with settings hides nothing from this version of CodeQL. Try that again with a new one.
 """
@@ -46,13 +46,15 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # nothing may lie beside the files that checks.toml names
 sys.path.append(str(Path(__file__).resolve().parent))  # python3 -I leaves this folder out
+import cpp
 import rust
 
 BUNDLE = "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/codeql-bundle-linux64.tar.gz"
 CHECKSUM = "3305b7323394d5a0e31b1804bdb6869ecb79417d14b8a7d1ae66e5fdc347ff60"
-SCANNED = {"actions", "javascript", "python", "rust"}
+SCANNED = {"actions", "cpp", "javascript", "python", "rust"}
 ENDINGS = {"javascript": ".js .mjs .cjs .jsx .ts .mts .cts .tsx", "python": ".py", "rust": ".rs", "go": ".go", "swift": ".swift"}
-ENDINGS |= {"c-cpp": ".c .cc .cpp .cxx .h .hh .hpp .hxx", "csharp": ".cs", "java-kotlin": ".java .kt", "ruby": ".rb"}
+ENDINGS |= {"csharp": ".cs", "java-kotlin": ".java .kt", "ruby": ".rb"}
+ENDINGS |= {"cpp": ".c .cc .cpp .cxx .c++ .h .hh .hpp .hxx .h++ .inl .ipp .tpp .tcc .ino .ixx .cppm"}
 LANGUAGES = {ending: language for language, endings in ENDINGS.items() for ending in endings.split()}
 WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 # Without these CodeQL stops at a file name with an umlaut, it passes over a JavaScript file with long lines and calls it read, and
@@ -61,9 +63,10 @@ SETTINGS = {"LC_ALL": "C.UTF-8", "CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FIL
 SETTINGS |= {"CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES": "debug_assertions,-rust_analyzer"}
 LIST = ".github/code-scan.toml"
 MEANS = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}  # what an entry is for
-MEANS |= {"unread": ("path",), "hidden": ("path", "behind"), "runs": ("path", "sha256")}
+MEANS |= {"unread": ("path", "sha256"), "hidden": ("path", "behind"), "runs": ("path", "sha256")}
 MOST_DAYS = 30
 NOTES = "/successfully-extracted-files", "/extraction-warnings", ("/syntax-error", "/parse-error", "/extraction-errors")
+QUESTIONS = {"cpp": cpp.QUESTION, "rust": rust.QUESTION}  # what we ask CodeQL besides, because it does not say it by itself
 NEW = ". The entry for it is new here. It counts as soon as the base has it"
 SECOND = ". Its entry is for one finding, and another one has the same place. Give each of them a line of its own"
 
@@ -89,12 +92,17 @@ def tracked_files():
     return [line.partition("\t")[2] for line in lines if line.startswith("100")]
 
 
+def checksum_of(path):
+    """The SHA-256 of a file of HEAD."""
+    return hashlib.sha256(git("cat-file", "blob", f"HEAD:{path}")).hexdigest()
+
+
 def by_language(files):
     groups = {}
     for path in files:
         name = path.rpartition("/")[2]
         is_action = name in ("action.yml", "action.yaml") or WORKFLOW.fullmatch(path)
-        language = "actions" if is_action else LANGUAGES.get(name[name.rfind("."):])
+        language = "actions" if is_action else LANGUAGES.get(name[name.rfind("."):].lower())
         if language:
             groups.setdefault(language, []).append(path)
     return groups
@@ -153,16 +161,19 @@ class Report:
                 self.needs(f"{path}:{line} CodeQL leaves out what stands behind {behind}", "hidden", path, behind)
         before = len(self.red)
         for path in rust.started(files, source):
-            checksum = hashlib.sha256((source / path).read_bytes()).hexdigest()
+            checksum = checksum_of(path)
             self.needs(f"{path} runs while CodeQL looks, so its answer proves nothing. Its SHA-256 is {checksum}", "runs", path, checksum)
         return len(self.red) == before
 
-    def look_at_answer(self, language, files, read, half, broken, findings):
+    def look_at_answer(self, language, files, read, half, broken, left, findings):
+        for (path, behind), line in sorted(left.items()):
+            self.needs(f"{path}:{line} CodeQL leaves out what stands behind {behind}", "hidden", path, behind)
         for path in [path for path in files if path not in read]:
             why = (half | broken).get(path, "").rpartition(" with message ")[2]
             sentence = f"CodeQL has not read {path}" + (f": {why}" if why else "")
             if language == "rust" and path not in broken:
-                self.needs(sentence, "unread", path)
+                checksum = checksum_of(path)
+                self.needs(f"{sentence}. Its SHA-256 is {checksum}", "unread", path, checksum)
             elif language == "actions" and not WORKFLOW.fullmatch(path):  # an action need not be read
                 self.notes.append(sentence)
             else:
@@ -172,10 +183,11 @@ class Report:
 
     def look_at_entries(self, is_whole):
         """Says which entries nothing needs. When an answer is missing, only those for a language are sure."""
+        today = datetime.datetime.now(datetime.UTC).date()
         for key, entry in self.entries.items():
             if key in self.needed or key[0] != "elsewhere" and not is_whole:
                 continue
-            name, left = f"{LIST}: the entry for {' '.join(key[1:])}", (entry["waits_until"] - datetime.date.today()).days
+            name, left = f"{LIST}: the entry for {' '.join(key[1:])}", (entry["waits_until"] - today).days
             if left < 0:
                 self.add_red(f"{name} is not needed. Delete it")
             elif left > MOST_DAYS:
@@ -225,9 +237,11 @@ def run_codeql(program, language, step, *words):
 
 
 def read_answer(file):
-    """The files that CodeQL has read, those that it has read by half and those with a mistake, each with its reason, and its findings."""
-    def path_of(one):
-        return urllib.parse.unquote(one["locations"][0]["physicalLocation"]["artifactLocation"]["uri"])
+    """The files that CodeQL has read, those that it has read by half and those with a mistake, each with its reason, what it leaves out
+    with its first line, and its findings."""
+    def spot_of(one):
+        spot = one["locations"][0]["physicalLocation"]
+        return urllib.parse.unquote(spot["artifactLocation"]["uri"]), spot.get("region", {}).get("startLine", 1)
     answer = json.loads(file.read_bytes())
     [run] = answer["runs"]
     [call] = run["invocations"]
@@ -236,22 +250,27 @@ def read_answer(file):
     if not is_good or not isinstance(notes, list) or not isinstance(results, list):
         raise ValueError("this is no whole run of CodeQL in SARIF 2.1.0")
     for one in results:
-        key = "finding", one["ruleId"], path_of(one), one.get("partialFingerprints", {}).get("primaryLocationLineHash", "-")
-        line, message = one["locations"][0]["physicalLocation"].get("region", {}).get("startLine", 1), one["message"]["text"]
+        (path, line), message = spot_of(one), one["message"]["text"]
+        key = "finding", one["ruleId"], path, one.get("partialFingerprints", {}).get("primaryLocationLineHash", "-")
         if not all(isinstance(text, str) and text for text in (*key, message)):
             raise ValueError("a finding without a rule, a path or a message")
         findings.append((key, line, message.splitlines()[0]))
-    placed = [(note["descriptor"]["id"], path_of(note), note["message"].get("text", "")) for note in notes if note.get("locations")]
-    good, half, broken = ({path: said for name, path, said in placed if name.endswith(endings)} for endings in NOTES)
-    return good.keys() - (half | broken), half, broken, findings
+    placed = [(note["descriptor"]["id"], *spot_of(note), note["message"].get("text", "")) for note in notes if note.get("locations")]
+    good, half, broken = ({path: said for name, path, _, said in placed if name.endswith(endings)} for endings in NOTES)
+    left = {(path, " ".join(said.split())): line for name, path, line, said in sorted(placed, reverse=True) if name.endswith("/left-out")}
+    return good.keys() - (half | broken), half, broken, left, findings
 
 
 def scan_one(program, language, source, place):
     """What CodeQL says about one language."""
     base, answer = place / f"{language}-base", place / f"{language}.sarif"
     questions = [f"codeql/{language}-queries:codeql-suites/{language}-security-extended.qls"]
-    if language == "rust":
-        questions.append(rust.write_query(place / "ours"))
+    if language in QUESTIONS:
+        questions.append(place / f"{language}-ours" / "question.ql")
+        questions[-1].parent.mkdir()
+        questions[-1].write_text(QUESTIONS[language])
+        about = {"name": f"ours/{language}", "version": "0.0.1", "dependencies": {f"codeql/{language}-all": "*"}}
+        questions[-1].with_name("qlpack.yml").write_text(json.dumps(about))
     try:
         run_codeql(program, language, "create", base, f"--language={language}", "--build-mode=none", f"--source-root={source}")
         run_codeql(program, language, "analyze", base, *questions, "--format=sarif-latest", f"--output={answer}")

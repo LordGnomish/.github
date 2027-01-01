@@ -56,15 +56,19 @@ class WhatIsLeftOut(Played):
         self.assertEqual(self.start(ref=PULL), [red[0] + NEW, red[1], PYTHON, RUST])
 
     def test_a_file_that_was_not_read_or_only_by_half(self):
-        self.commit({"a.rs": ""})
-        half, red = "rust/diagnostics/extraction-warnings", "RED: CodeQL has not read a.rs"
+        self.commit({"a.rs": "one"})
+        one, two = (hashlib.sha256(text).hexdigest() for text in (b"one", b"two"))
+        half, red, end = "rust/diagnostics/extraction-warnings", "RED: CodeQL has not read a.rs", f". Its SHA-256 is {one}"
         plans = [({"unread": ["a.rs"]}, ""), ({"notes": [[half, "a.rs", "half"]]}, ": half"), ({"lonely": ["a.rs"]}, ": no crate has it")]
-        self.assertEqual([self.start(plan) for plan, _ in plans], [[red + why, RUST] for _, why in plans])
-        self.commit({LIST: entry("unread", "a.rs")})
-        self.assertEqual([self.start(plan) for plan, _ in plans], [[used("a.rs"), RUST]] * 3)
-        self.assertEqual(self.start(plans[2][0], ref=PULL), [red + plans[2][1] + NEW, RUST])
+        self.assertEqual([self.start(plan) for plan, _ in plans], [[red + why + end, RUST] for _, why in plans])
+        self.commit({LIST: entry("unread", "a.rs", one)})
+        self.assertEqual([self.start(plan) for plan, _ in plans], [[used(f"a.rs {one}"), RUST]] * 3)
+        self.assertEqual(self.start(plans[2][0], ref=PULL), [red + plans[2][1] + end + NEW, RUST])
         worse = {"notes": [[half, "a.rs"], ["rust/diagnostics/extraction-errors", "a.rs", "it ends too early"]]}
-        self.assertEqual(self.start(worse), [f"{red}: it ends too early", f"{LIST}: the entry for a.rs waits until {days(10)}", RUST])
+        waits = f"{LIST}: the entry for a.rs {one} waits until {days(10)}"
+        self.assertEqual(self.start(worse), [f"{red}: it ends too early", waits, RUST])
+        self.commit({"a.rs": "two"})
+        self.assertEqual(self.start(plans[0][0], ref=PULL), [f"{red}. Its SHA-256 is {two}", waits, RUST])
 
     def test_nothing_is_left_beside_the_program(self):
         shutil.copytree(HERE, self.outside / "here", ignore=shutil.ignore_patterns("__pycache__"))
@@ -76,7 +80,7 @@ class WhatIsLeftOut(Played):
         self.commit({"a.rs": "", "b.py": ""})
         self.start()
         python, _, create, analyze = self.asked()
-        self.assertEqual(analyze["words"][4], str(Path(create["words"][2]).with_name("ours") / "no_crate.ql"))
+        self.assertEqual(analyze["words"][4], str(Path(create["words"][2]).with_name("rust-ours") / "question.ql"))
         self.assertEqual((len(python["words"]), len(create["words"]), len(analyze["words"])), (7, 7, 8))
         name = "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES"
         self.assertEqual({one["environment"][name] for one in self.asked()}, {"debug_assertions,-rust_analyzer"})
@@ -132,7 +136,7 @@ class WhatRuns(Played):
         self.assertEqual(self.start(), [f"RED: {LIST}: the entry for x y is not needed. Delete it", PYTHON])
 
     def test_a_private_repository(self):
-        old = entry("runs", "x", "y", wait=-1) + entry("hidden", "x", "y", wait=-1) + entry("unread", "x", wait=-1)
+        old = "".join(entry(kind, "x", "y", wait=-1) for kind in ("runs", "hidden", "unread"))
         self.commit({"Cargo.toml": "", "build.rs": "#[cfg(web)]", LIST: old + entry("elsewhere", "rust")})
         why = "CodeQL did not look, because this repository is private, and it may only look at public code"
         self.assertEqual(self.start(event='{"repository": {"private": true}}'), [used("rust"), why])

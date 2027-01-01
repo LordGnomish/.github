@@ -1,0 +1,8 @@
+# What the check code-scan of LordGnomish/.github lets through here, and why. Its code_scan.py says how an entry has to look.
+
+[[finding]]
+rule = "py/incomplete-url-substring-sanitization"
+path = "publish-build/played.py"
+place = "6fdb7e01c6c431cd:1"
+reason = "The played gh sorts the calls of its own tests by these words, and it sends nothing anywhere."
+waits_until = 2027-01-20

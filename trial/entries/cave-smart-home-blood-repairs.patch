@@ -1,0 +1,13 @@
+diff --git a/research/hue-runtime-api/test_native_api.py b/research/hue-runtime-api/test_native_api.py
+index de2db6d..3c2e43d 100644
+--- a/research/hue-runtime-api/test_native_api.py
++++ b/research/hue-runtime-api/test_native_api.py
+@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as tmp:
+     key=d/"app.key";key.write_bytes(b"synthetic-key");key.chmod(0o600)
+     openssl("req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=synthetic.test","-addext","subjectAltName=DNS:synthetic.test","-keyout",d/"api.key","-out",d/"api.pem")
+     service_ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);service_ctx.load_cert_chain(d/"api.pem",d/"api.key");configure(service_ctx)
+-    client_ctx=ssl.create_default_context(cafile=str(d/"api.pem"))
++    client_ctx=ssl.create_default_context(cafile=str(d/"api.pem"));client_ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+     run(d,ctx,service_ctx,client_ctx,"native on plus brightness",docs(True),True)
+     run(d,ctx,service_ctx,client_ctx,"native off plus brightness",docs(False),False)
+     malformed=docs(True);malformed[2]=b"{"

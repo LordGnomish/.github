@@ -94,7 +94,7 @@ class TheExceptions(Played):
         self.archive.unlink()  # if it was fetched, one more line would say that it is gone
         private = {"event": '{"repository": {"private": true}}', "sha256": "0" * 64}
         why = "CodeQL did not look, because this repository is private, and it may only look at public code"
-        files = {"actions": ".github/workflows/x.yml", "c-cpp": "x.c", "python": "a.py", "rust": "x.rs"}
+        files = {"actions": ".github/workflows/x.yml", "go": "x.go", "python": "a.py", "rust": "x.rs"}
         red = [f"RED: {language}: this check does not scan it, for example {path}" for language, path in files.items()]
         old = entry("finding", *KEY, wait=-1)
         self.commit(dict.fromkeys(files.values(), "") | {LIST: entry("elsewhere", "python") + old})
@@ -104,8 +104,8 @@ class TheExceptions(Played):
         self.assertEqual(self.start(**private, ref=PULL), [one + NEW for one in (*red[:2], red[3])] + [used("python"), why])
 
     def test_what_stands_first(self):
-        self.commit({"a.py": "", "act/action.yml": "", "x.swift": "", "y.c": "", LIST: entry("finding", *KEY)})
-        lines = ["RED: c-cpp: this check does not scan it, for example y.c", SWIFT, FINDING.replace("bad-thing", "other-thing")]
+        self.commit({"a.py": "", "act/action.yml": "", "x.swift": "", "y.go": "", LIST: entry("finding", *KEY)})
+        lines = ["RED: go: this check does not scan it, for example y.go", SWIFT, FINDING.replace("bad-thing", "other-thing")]
         lines += ["CodeQL has not read act/action.yml", WAITS, "actions: 1 files, 0 findings, 0 seconds", FOUND]
         self.assertEqual(self.start({"findings": {"python": [finding(rule="py/other-thing")]}, "unread": ["act/action.yml"]}), lines)
 

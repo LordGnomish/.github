@@ -5,14 +5,45 @@ on:
 permissions:
   contents: read
 jobs:
-  question:
-    name: C, our own question in ${{ matrix.repository }}
-    runs-on: ubuntu-24.04
+  small:
+    name: A small repository, ${{ matrix.case }} (${{ matrix.machine }})
+    runs-on: ${{ matrix.machine }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        repository: [evcc-blood, cave-smart-home-blood]
+        machine: [ubuntu-24.04]
+        case: [hides, lonely, build-rs, macro, other-script, wrapper, links, gzip, project, c-runs, c-programs, c-conditions, c-gaps]
+        include:
+          - machine: ubuntu-26.04
+            case: c-runs
+          - machine: ubuntu-26.04
+            case: c-conditions
+          - machine: ubuntu-26.04
+            case: lonely
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B trial/last.py ${{ matrix.case }}
+  copies:
+    name: A copy of ${{ matrix.repository }} (${{ matrix.ref }}${{ matrix.patch }})
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04]
+        repository: [cave-smart-home, cave-portal, cave-ios, evcc-rattle, evcc-blood, cave-smart-home-blood, homelab-mcp-rattle, homelab-mcp-blood]
+        ref: [main]
+        patch: [""]
+        include:
+          - {machine: ubuntu-26.04, repository: cave-smart-home-blood, ref: main, patch: ""}
+          - {machine: ubuntu-26.04, repository: evcc-blood, ref: main, patch: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: main, patch: " after the patch"}
+          - {machine: ubuntu-24.04, repository: cave-smart-home-blood, ref: main, patch: " after the patch"}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: refs/pull/155/merge, patch: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: refs/pull/158/merge, patch: ""}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,7 +51,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: LordGnomish/${{ matrix.repository }}
+          ref: ${{ matrix.ref }}
           path: copy
           fetch-depth: 2
           persist-credentials: false
-      - run: python3 -B trial/c_facts5.py
+      - run: python3 -B trial/last.py copy-of-${{ matrix.repository }}${{ matrix.patch }}
+  our-own:
+    name: A copy of .github
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          git clone -q . /tmp/own && mv /tmp/own copy
+          cd copy && git rm -rq trial .github/workflows/trial.yml && git -c user.name=x -c user.email=x@example.com commit -qm x
+          cd .. && python3 -B trial/last.py copy-of-.github

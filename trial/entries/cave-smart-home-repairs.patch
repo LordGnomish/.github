@@ -1,0 +1,81 @@
+diff --git a/deploy/check/then_answers.py b/deploy/check/then_answers.py
+index 9d7d6e0..5dce921 100644
+--- a/deploy/check/then_answers.py
++++ b/deploy/check/then_answers.py
+@@ -138,6 +138,7 @@ def silent(encrypted, sni, host, port):
+         sock = socket.create_connection((LOOP, port), timeout=3)
+         if encrypted:
+             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
++            context.minimum_version = ssl.TLSVersion.TLSv1_2
+             context.check_hostname = False
+             context.verify_mode = ssl.CERT_NONE
+             sock = context.wrap_socket(sock, server_hostname=sni)
+@@ -238,7 +239,9 @@ def main():
+         try:
+             run_program(["/usr/bin/openssl", "x509", "-in", "/etc/caddy/home.crt",
+                          "-out", certificate], timeout=10, capture_output=True, check=True)
+-            TLS = ssl.create_default_context(cafile=certificate)
++            context = ssl.create_default_context(cafile=certificate)
++            context.minimum_version = ssl.TLSVersion.TLSv1_2
++            TLS = context
+         except Exception as error:
+             TLS_ERROR = error
+         for test in tests:
+diff --git a/deploy/check/then_lamps.py b/deploy/check/then_lamps.py
+index 9760bac..5ef058d 100644
+--- a/deploy/check/then_lamps.py
++++ b/deploy/check/then_lamps.py
+@@ -345,7 +345,9 @@ def lamps(folder):
+     global TLS, HEADERS
+     certificates(folder)
+     certificates(folder, "false-")
+-    TLS = ssl.create_default_context(cafile="/etc/caddy/home.crt")
++    context = ssl.create_default_context(cafile="/etc/caddy/home.crt")
++    context.minimum_version = ssl.TLSVersion.TLSv1_2
++    TLS = context
+     session = secrets.token_urlsafe(32)
+     HEADERS = {
+         "Host": NAME,
+diff --git a/deploy/check/then_settled.py b/deploy/check/then_settled.py
+index 32c88e2..2789169 100644
+--- a/deploy/check/then_settled.py
++++ b/deploy/check/then_settled.py
+@@ -152,7 +152,7 @@ def the_start_of_the_machine_waits_for_a_command_at_work():
+     NOTE.write_text(json.dumps({"command": "put", "now": old, "before": None, "to": new, "made": True}))
+     ctl("stop", *PROGRAMS, SETTLE)
+     ctl("reset-failed")
+-    lock = os.open(str(BASE / ".release.lock"), os.O_RDWR | os.O_CREAT, 0o644)
++    lock = os.open(str(BASE / ".release.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+     try:
+         fcntl.flock(lock, fcntl.LOCK_EX)
+         held, looks = the_start_waits_while_the_lock_is_held(new)
+diff --git a/house/tests/link.rs b/house/tests/link.rs
+index cbfbc56..ccc1b96 100644
+--- a/house/tests/link.rs
++++ b/house/tests/link.rs
+@@ -558,8 +558,8 @@ fn debug_shows_only_the_count() {
+     let d = format!("{:?}", l);
+     assert!(d.contains('2'), "the count of living links is in the debug: {d}");
+     let (m1, p1) = (mark(1), person(1));
+-    for secret in [m1.as_str(), p1.as_str(), "mira", "key-", "123456"] {
+-        assert!(!d.contains(secret), "no {secret} in the debug: {d}");
++    for word in [m1.as_str(), p1.as_str(), "mira", "key-", "123456"] {
++        assert!(!d.contains(word), "no {word} in the debug: {d}");
+     }
+     for i in 0..5u64 {
+         l.went_wrong(&mark(2), 3000 + i);
+diff --git a/house/tests/ticket.rs b/house/tests/ticket.rs
+index 6d15503..c8b1467 100644
+--- a/house/tests/ticket.rs
++++ b/house/tests/ticket.rs
+@@ -295,8 +295,8 @@ fn case_debug_count_only(t: &mut Tickets<Opaque>) -> Result<(), String> {
+     want(t.makes(&tix(1), yes("secret-session"), Opaque(8), 10), "make refused".to_owned())?;
+     let two = format!("{t:?}");
+     want(two.contains('2'), format!("debug with two tickets says '{two}'"))?;
+-    for secret in [tix(0), tix(1), "secret-address".to_owned(), "secret-session".to_owned()] {
+-        want(!two.contains(&secret), format!("debug leaks '{secret}': '{two}'"))?;
++    for word in [tix(0), tix(1), "secret-address".to_owned(), "secret-session".to_owned()] {
++        want(!two.contains(&word), format!("debug leaks '{word}': '{two}'"))?;
+     }
+     same_answer(t.signs_in(&tix(0), 20), Some(7))?;
+     let one = format!("{t:?}");

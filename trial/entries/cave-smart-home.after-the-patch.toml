@@ -1,0 +1,98 @@
+# What the check code-scan of LordGnomish/.github lets through here, and why. Its code_scan.py says how an entry has to look.
+# This is for the time after cave-smart-home-repairs.patch. With it these findings are gone, and so are their entries:
+#   py/insecure-protocol deploy/check/then_answers.py b567825725158257:1: the lowest TLS is named
+#   py/insecure-protocol deploy/check/then_answers.py 44e5762cd8b0cc03:1: the lowest TLS is named
+#   py/insecure-protocol deploy/check/then_lamps.py bbdadd68f5cee027:1: the lowest TLS is named
+#   py/overly-permissive-file deploy/check/then_settled.py 57b2209287f6ca11:1: the lock file gets 0o600, as house_release.py makes it
+#   rust/cleartext-logging house/tests/link.rs ff14f8f0bce2ce28:1: the invented words are not called secret any more
+#   rust/cleartext-logging house/tests/ticket.rs 66319d1372a029c5:1: the invented words are not called secret any more
+
+[[finding]]
+rule = "py/overly-permissive-file"
+path = "deploy/check/then_lamps.py"
+place = "807ceebd08323e60:1"
+reason = "Only an invented home and an address get 0o644, because services of other users read them. A key gets 0o600."
+waits_until = 2027-01-20
+
+[[finding]]
+rule = "py/overly-permissive-file"
+path = "deploy/house_release.py"
+place = "ddc36093b3514501:1"
+reason = "The programs and pages of a release hold no secret, and services of other users have to start and read them."
+waits_until = 2027-01-20
+
+[[finding]]
+rule = "py/overly-permissive-file"
+path = "scripts/plain_rust.py"
+place = "c5a5947b31c9935c:1"
+reason = "What it writes is source code of this public repository."
+waits_until = 2027-01-20
+
+[[finding]]
+rule = "rust/log-injection"
+path = "house/tests/program/connections.rs"
+place = "f230af4928c1f65c:1"
+reason = "A test that fails prints what the program has answered that it has started itself."
+waits_until = 2027-01-20
+
+[[finding]]
+rule = "rust/log-injection"
+path = "house/tests/program/door.rs"
+place = "805e3fce2700d38c:1"
+reason = "A test that fails prints what the program has answered that it has started itself."
+waits_until = 2027-01-20
+
+[[finding]]
+rule = "rust/log-injection"
+path = "house/tests/program/door.rs"
+place = "86d8d2dcd3b3aff4:1"
+reason = "A test that fails prints what the program has answered that it has started itself."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "house/src/folder.rs"
+behind = 'cfg(not(all(target_os="linux",target_arch="x86_64")))'
+reason = "It is a compile_error! that stops a build for another machine, and no code that runs."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "house/src/main.rs"
+behind = 'cfg(not(any(test,panic="abort")))'
+reason = "It is a compile_error! that stops a build in which a panic does not end the program, and no code that runs."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "hue-reader/src/main.rs"
+behind = 'cfg(not(any(test,panic="abort")))'
+reason = "It is a compile_error! that stops a build in which a panic does not end the program, and no code that runs."
+waits_until = 2027-01-20
+
+[[unread]]
+path = "answer/src/tests.rs"
+sha256 = "d6a47d3adae8edd7daded9fc8fe0ce064be045ea1bb23d58a0d5fc635f662441"
+reason = "scripts/plain_rust.py makes decisions/src/answer/tests.rs out of it and compares the two, and CodeQL reads that one."
+waits_until = 2027-01-20
+
+[[unread]]
+path = "hue/src/tests.rs"
+sha256 = "f0777bf6ee985c227c943cd7162e8ad4f59f30060a322e6d3cc93a8cf3408cfa"
+reason = "scripts/plain_rust.py makes decisions/src/hue/tests.rs out of it and compares the two, and CodeQL reads that one."
+waits_until = 2027-01-20
+
+[[unread]]
+path = "json/src/tests.rs"
+sha256 = "37d03e8332bc09a20b31c1d216c203d41d53d523bef84f7711589247e258e8e7"
+reason = "scripts/plain_rust.py makes decisions/src/json/tests.rs out of it and compares the two, and CodeQL reads that one."
+waits_until = 2027-01-20
+
+[[unread]]
+path = "json/lines.rs"
+sha256 = "20add886860d951dad488264e990354ff1e7e06526a36421b5316d62142bf9cf"
+reason = "Only Bazel builds it, for tests/test_json_like_python.py, and nothing else starts it."
+waits_until = 2027-01-20
+
+[[unread]]
+path = "examples/hue-answers/tests.rs"
+sha256 = "72bc4ab43b9de7b339b9a241dc2328aa99153af6e0ee4b94bde0cf7b74f5f87b"
+reason = "It is a test that only Bazel builds."
+waits_until = 2027-01-20
