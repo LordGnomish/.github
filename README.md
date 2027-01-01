@@ -16,7 +16,7 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **No test goes away in silence:** `tests-stay/` is red when a pull request loses a test, or when a test gets a new reason to be skipped. Whoever does that on purpose says why in `.github/tests-gone.toml`, in the same pull request.
 
-**Old kinds of keys:** `algorithms/` is red when the code names a kind of key that a large quantum computer could break, RSA or an elliptic curve, and `.github/algorithms.toml` does not say why, how often, who answers for it, and until when. That list has to be a protected file, so a new entry needs two pull requests. A key or a certificate counts wherever it lies, and what nobody can read is red. It reads names and nothing else; the first lines of `algorithms/algorithms.py` say what it does not see.
+**One check is about licences:** `licences/` is red when a library has a licence that is not on its list, when nobody knows its licence, when a lock file has no whole checksum for it, when osv-scanner does not name exactly what stands in the lock file, and when a manifest names a library that its own lock file does not have. An exception stands in `.github/licences.toml`, for one library in one version or for one file as it is, and it comes in before the library or the file does.
 
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.
