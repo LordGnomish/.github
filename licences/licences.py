@@ -524,29 +524,68 @@ def _kill_group(proc):
         raise RuntimeError(f"failed to reap cargo process group {proc.pid}") from error
 
 
-_OS_CONFINEMENT_CACHE = None
+_BWRAP_PATH_CACHE = None
 
 
-def _os_confinement_prefix():
-    """Probe Linux user+network namespace isolation (unshare -r -n). Cached per process."""
-    global _OS_CONFINEMENT_CACHE
-    if _OS_CONFINEMENT_CACHE is not None:
-        return _OS_CONFINEMENT_CACHE
-    unshare = Path("/usr/bin/unshare")
-    if unshare.is_file() and os.access(unshare, os.X_OK):
-        try:
-            probe = subprocess.run(
-                [str(unshare), "-r", "-n", "--", "/bin/true"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=5, check=False,
-            )
-            if probe.returncode == 0:
-                _OS_CONFINEMENT_CACHE = [str(unshare), "-r", "-n", "--"]
-                return _OS_CONFINEMENT_CACHE
-        except (OSError, subprocess.SubprocessError):
-            pass
-    _OS_CONFINEMENT_CACHE = []
-    return _OS_CONFINEMENT_CACHE
+def _bwrap_path():
+    """Return verified /usr/bin/bwrap path (cached per process), or None if unavailable."""
+    global _BWRAP_PATH_CACHE
+    if _BWRAP_PATH_CACHE is not None:
+        return _BWRAP_PATH_CACHE or None
+    for cand in ("/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"):
+        p = Path(cand)
+        if p.is_file() and os.access(p, os.X_OK):
+            try:
+                probe = subprocess.run(
+                    [cand, "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
+                     "--ro-bind-try", "/lib64", "/lib64", "--ro-bind", "/bin", "/bin",
+                     "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+                     "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+                     "--die-with-parent", "--", "/bin/true"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=5, check=False,
+                )
+                if probe.returncode == 0:
+                    _BWRAP_PATH_CACHE = cand
+                    return cand
+            except (OSError, subprocess.SubprocessError):
+                pass
+    _BWRAP_PATH_CACHE = ""
+    return None
+
+
+def _os_confinement_cmd(cmd, cwd, ro_binds=(), rw_bind=None):
+    """Wrap cmd in mandatory bubblewrap OS confinement (net, pid, ipc, uts, ro-fs + single rw sandbox)."""
+    bwrap = _bwrap_path()
+    if not bwrap:
+        raise RuntimeError("mandatory OS confinement (bwrap: net/pid/ipc/uts/fs namespaces) is unavailable")
+    rw_path = str(Path(rw_bind if rw_bind is not None else cwd).resolve())
+    args = [
+        bwrap,
+        "--ro-bind", "/usr", "/usr",
+        "--ro-bind", "/lib", "/lib",
+        "--ro-bind-try", "/lib64", "/lib64",
+        "--ro-bind", "/bin", "/bin",
+        "--ro-bind", "/etc", "/etc",
+        "--proc", "/proc",
+        "--dev", "/dev",
+        "--tmpfs", "/tmp",
+    ]
+    seen_ro = {"/usr", "/lib", "/lib64", "/bin", "/etc"}
+    for rpath in ro_binds:
+        rp = str(Path(rpath).resolve())
+        if rp not in seen_ro:
+            args += ["--ro-bind", rp, rp]
+            seen_ro.add(rp)
+    args += [
+        "--bind", rw_path, rw_path,
+        "--chdir", str(Path(cwd).resolve()),
+        "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+        "--die-with-parent",
+        "--",
+        *cmd,
+    ]
+    return args
 
 
 def _child_rlimits(timeout):
@@ -567,12 +606,9 @@ def _child_rlimits(timeout):
             pass
 
 
-def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT):
-    """Run cmd under OS confinement (user+network namespace + rlimits + process-group reap) with bounded stdout/stderr."""
-    prefix = _os_confinement_prefix()
-    if os.environ.get("LICENCES_REQUIRE_OS_CONFINEMENT") == "1" and not prefix:
-        raise RuntimeError("OS network-namespace confinement (unshare -r -n) is required but unavailable")
-    full_cmd = [*prefix, *cmd]
+def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(), rw_bind=None):
+    """Run cmd under non-optional bwrap OS confinement (net+pid+ipc+uts+fs) + rlimits + bounded stdout/stderr."""
+    full_cmd = _os_confinement_cmd(cmd, cwd, ro_binds=ro_binds, rw_bind=rw_bind)
     proc = subprocess.Popen(
         full_cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -649,21 +685,112 @@ def _resolve_lock_dep_spec(spec, lock_pkg_by_key, lock_by_name):
     return None
 
 
-def _cond_spec_matches_target(dep_name, dep_source, dep_registry, target_key):
-    """Check whether a parent's manifest conditional dep matches a Cargo.lock target (name, version, source)."""
-    tname, _, tsource = target_key
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+_REQ_CLAUSE_RE = re.compile(r"^(>=|<=|>|<|=|\^|~)?\s*(\d+|\*)(?:\.(\d+|\*)(?:\.(\d+|\*))?)?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+def _parse_semver(ver):
+    """Parse X.Y.Z[-pre][+build] -> ((major, minor, patch), pre_str_or_None) or None."""
+    if not isinstance(ver, str):
+        return None
+    m = _SEMVER_RE.fullmatch(ver.strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))), m.group(4)
+
+
+def _semver_clause_matches(ver_tuple, pre, clause):
+    """Evaluate one Cargo SemVer requirement clause against a parsed version."""
+    c = clause.strip()
+    if not c or c == "*":
+        return pre is None
+    m = _REQ_CLAUSE_RE.fullmatch(c)
+    if not m:
+        return False
+    op, s_maj, s_min, s_pat, req_pre = m.groups()
+    if pre is not None and req_pre is None:
+        return False  # pre-release only matches when req explicitly names a pre-release
+    if s_maj == "*":
+        return True
+    maj = int(s_maj)
+    has_min = s_min is not None and s_min != "*"
+    has_pat = s_pat is not None and s_pat != "*"
+    mn = int(s_min) if has_min else 0
+    pt = int(s_pat) if has_pat else 0
+    req_v = (maj, mn, pt)
+    if op == "=":
+        if not has_min:
+            return ver_tuple[0] == maj
+        if not has_pat:
+            return ver_tuple[:2] == (maj, mn)
+        return ver_tuple == req_v and (req_pre is None or pre == req_pre)
+    if op == ">=":
+        return ver_tuple >= req_v
+    if op == ">":
+        return ver_tuple > req_v
+    if op == "<=":
+        if not has_min:
+            return ver_tuple[0] <= maj
+        if not has_pat:
+            return ver_tuple[:2] <= (maj, mn)
+        return ver_tuple <= req_v
+    if op == "<":
+        return ver_tuple < req_v
+    if op == "~":
+        if not has_min:
+            return ver_tuple[0] == maj
+        return ver_tuple >= req_v and ver_tuple < (maj, mn + 1, 0)
+    # Default / caret (^) requirement per Cargo SemVer rules
+    if not has_min:
+        return ver_tuple[0] == maj
+    if not has_pat:
+        if maj > 0:
+            return ver_tuple >= (maj, mn, 0) and ver_tuple < (maj + 1, 0, 0)
+        return ver_tuple >= (0, mn, 0) and ver_tuple < (0, mn + 1, 0)
+    if maj > 0:
+        upper = (maj + 1, 0, 0)
+    elif mn > 0:
+        upper = (0, mn + 1, 0)
+    else:
+        upper = (0, 0, pt + 1)
+    return ver_tuple >= req_v and ver_tuple < upper
+
+
+def _semver_matches(version_str, req_str):
+    """Return True iff version_str satisfies Cargo SemVer requirement req_str (comma-separated AND clauses)."""
+    parsed = _parse_semver(version_str)
+    if parsed is None or not isinstance(req_str, str) or not req_str.strip():
+        return False
+    ver_tuple, pre = parsed
+    clauses = [part.strip() for part in req_str.split(",")]
+    if not clauses or any(not c for c in clauses):
+        return False
+    return all(_semver_clause_matches(ver_tuple, pre, c) for c in clauses)
+
+
+def _cond_spec_matches_target(dep_name, dep_source, dep_registry, dep_req, target_key):
+    """Check whether a parent's manifest conditional dep matches a Cargo.lock target by exact name, registry/source, and SemVer req."""
+    tname, tver, tsource = target_key
     if tname != dep_name:
         return False
+    if tsource is None:
+        return False  # local/workspace packages can NEVER be excused as conditional
     if dep_source is not None:
-        return tsource == dep_source
-    if dep_registry is not None:
-        return isinstance(tsource, str) and dep_registry in tsource
-    # Default manifest dependency without explicit registry/source matches crates.io or workspace/path (None)
-    return tsource is None or tsource in CRATES
+        if tsource != dep_source:
+            return False
+    elif dep_registry is not None:
+        if tsource != dep_registry and tsource != f"registry+{dep_registry}":
+            return False
+    else:
+        if tsource not in CRATES:
+            return False
+    if not _semver_matches(tver, dep_req):
+        return False
+    return True
 
 
 def _parse_metadata(out_bytes, lock, lock_doc):
-    """Validate and reconcile cargo metadata JSON against Cargo.lock by exact (name, version, source) and parent-scoped conditionals."""
+    """Validate and reconcile cargo metadata JSON against Cargo.lock by exact (name, version, source), version reqs, and parent-scoped conditionals."""
     try:
         answer = json.loads(out_bytes)
         pkgs = answer["packages"]
@@ -675,6 +802,7 @@ def _parse_metadata(out_bytes, lock, lock_doc):
     if not isinstance(pkgs, list) or not pkgs or not isinstance(ws_members, list) or not ws_members or not isinstance(nodes, list) or not nodes:
         return None, "the frozen Cargo resolution returned an empty or partial package graph, so nothing proves the lock file"
     pkg_by_id = {}
+    seen_identities = set()
     parent_conditionals = {}
     for one in pkgs:
         if not isinstance(one, dict) or not isinstance(one.get("id"), str) or not isinstance(one.get("name"), str):
@@ -682,12 +810,15 @@ def _parse_metadata(out_bytes, lock, lock_doc):
         if one["id"] in pkg_by_id:
             return None, "the frozen Cargo resolution gave duplicate package IDs"
         pkey = (one["name"], str(one["version"]), one.get("source"))
+        if pkey in seen_identities:
+            return None, f"the frozen Cargo resolution gave duplicate resolved package identity {pkey[0]} {pkey[1]}"
+        seen_identities.add(pkey)
         pkg_by_id[one["id"]] = pkey
         conds = []
         for dep in one.get("dependencies") or ():
             if isinstance(dep, dict) and isinstance(dep.get("name"), str):
                 if dep.get("target") is not None or dep.get("optional") is True:
-                    conds.append((dep["name"], dep.get("source"), dep.get("registry")))
+                    conds.append((dep["name"], dep.get("source"), dep.get("registry"), dep.get("req")))
         parent_conditionals[pkey] = conds
     node_by_id = {}
     for node in nodes:
@@ -736,9 +867,12 @@ def _parse_metadata(out_bytes, lock, lock_doc):
     resolved = set(pkg_by_id.values())
     missing = set(lock_pkg_by_key) - resolved
     if missing:
-        # Parent-scoped & exact source/version reconciliation:
-        # An excluded locked package U is justified ONLY if reachable from a resolved parent P
-        # via a lock edge P -> C where P ITSELF declared C (matching name + source/registry) as target/optional.
+        # Missing local/workspace packages (source is None) are NEVER excused as conditional
+        missing_local = sorted([k for k in missing if k[2] is None], key=str)
+        if missing_local:
+            names = ", ".join(f"{name} {version}" for name, version, _ in missing_local[:5])
+            return None, f"{lock} has missing local package {names} not resolved by cargo"
+        # Parent-scoped + exact registry/source + Cargo SemVer version constraint reconciliation
         explained = set()
         stack = []
         for pkey in resolved:
@@ -747,7 +881,7 @@ def _parse_metadata(out_bytes, lock, lock_doc):
                 continue
             for tkey in lock_edges.get(pkey, ()):
                 if tkey in missing and tkey not in explained:
-                    if any(_cond_spec_matches_target(dn, ds, dr, tkey) for dn, ds, dr in pconds):
+                    if any(_cond_spec_matches_target(dn, ds, dr, dq, tkey) for dn, ds, dr, dq in pconds):
                         explained.add(tkey)
                         stack.append(tkey)
         while stack:
@@ -1039,9 +1173,12 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
             "NO_PROXY": "*",
         }
         try:
+            toolchain_root = str(Path(tool).resolve().parent.parent)
+            rustc_root = str(Path(rustc_tool).resolve().parent.parent)
             rc, out_bytes, err_bytes, exceeded = _run_bounded(
                 [tool, "metadata", "--locked", "--offline", "--format-version", "1"],
                 cwd=run_at, env=env, timeout=60, max_bytes=PROOF_OUTPUT,
+                ro_binds=(toolchain_root, rustc_root), rw_bind=tmp,
             )
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             return None, f"the frozen Cargo resolution did not finish ({type(error).__name__})"

@@ -167,6 +167,10 @@ tests = [
     "test_licences.TheCargoWitnesses.test_aggregate_extraction_budget_and_oversized_archive_fail_closed",
     "test_licences.TheCargoWitnesses.test_conditional_dep_on_wrong_parent_or_wrong_source_fails_closed",
     "test_licences.TheCargoWitnesses.test_os_confinement_isolates_network_namespace_and_fails_closed_when_required",
+    "test_licences.TheCargoWitnesses.test_duplicate_resolved_package_identity_fails_closed",
+    "test_licences.TheCargoWitnesses.test_missing_local_package_cannot_be_excused_as_conditional",
+    "test_licences.TheCargoWitnesses.test_conditional_dep_version_constraint_and_exact_registry_mismatch_fail_closed",
+    "test_licences.TheCargoWitnesses.test_non_optional_os_confinement_fails_closed_by_default_without_env_flag",
 ]
 
 [checks.tests-stay]

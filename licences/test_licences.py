@@ -114,7 +114,7 @@ class TheLockFiles(Played):
         names = {f"package-lock.json: {name} 1": where for name, where in places.items()} | {"Cargo.lock: fork 1.0.0": fork}
         reasons = [foreign(name, where) for name, where in names.items()]
         said = ["Cargo.lock: 2 libraries, MIT 1, UNKNOWN 1", "package-lock.json: 13 libraries, MIT 2, UNKNOWN 11", LAST]
-        frozen = ["Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
+        frozen = ["Cargo.toml: missing verified crate archive cache for external package itoa 1.0.0 …"]
         self.expect([*reasons, *frozen], files, said=said)
         text = entry(name="fork", licence=f"UNKNOWN, from {fork}")
         for name, where in places.items():
@@ -132,7 +132,7 @@ class TheLockFiles(Played):
                 left = [reason for place, reason in enumerate(reasons) if place != number]
                 said = [*waits, "Cargo.lock: 4 libraries, GPL-3.0-only 1, UNKNOWN 3", LAST]
         ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge strange, and it does not name exactly one package. …",
-                     "Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
+                     "Cargo.toml: missing verified crate archive cache for external package itoa 1.0.0 …"]
         for number, licence in enumerate([*(f"UNKNOWN, from {place}" for place in places), "GPL-3.0-only", "UNKNOWN"]):
             with self.subTest(licence=licence):
                 waits = [f"{LIST}: the entry for Cargo.lock strange 1.0.0 UNKNOWN waits until {TODAY}"] * (number == 4)
@@ -422,7 +422,7 @@ class TheRealOne(Played):
         said += ["osv-scanner 2.8.1, SHA-256 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f"]
         options = f"--scanner={Path(copy).resolve().as_uri()}" if copy else ""
         reasons += ["Cargo.lock: Cargo.lock has the dependency edge itoa, and it does not name exactly one package. …",
-                    "Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
+                    "Cargo.toml: missing verified crate archive cache for external package itoa 1.0.0 …"]
         self.expect(reasons, files, said=said, options=options, **(os.environ | self.env))
 
 
@@ -431,7 +431,7 @@ class TheRealOne(Played):
         one, other = "registry+https://example.com/index", "registry+https://other.example/index"
         files = {"Cargo.lock": joined(cargo("itoa"), cargo("itoa", source=one), cargo("itoa", source=other))}
         ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge itoa, and it does not name exactly one package. …",
-                     "Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
+                     "Cargo.toml: missing verified crate archive cache for external package itoa 1.0.0 …"]
         both = [foreign("Cargo.lock: itoa 1.0.0", place) for place in (one, other)]
         real_last = f"osv-scanner {licences.lock_files.VERSION}, SHA-256 {licences.lock_files.CHECKSUM}"
         real_said = ["Cargo.lock: 3 libraries, Apache-2.0 OR MIT 1, UNKNOWN 2", real_last]
@@ -934,10 +934,10 @@ class TheCargoWitnesses(unittest.TestCase):
         os.environ["CANARY_SECRET"] = "must-never-leak"
         captured = {}
         real_run = licences._run_bounded
-        def spy(cmd, cwd, env, timeout=60, max_bytes=licences.PROOF_OUTPUT):
+        def spy(cmd, cwd, env, timeout=60, max_bytes=licences.PROOF_OUTPUT, **kw):
             captured["cmd"] = cmd
             captured["env"] = dict(env)
-            return real_run(cmd, cwd, env, timeout=timeout, max_bytes=max_bytes)
+            return real_run(cmd, cwd, env, timeout=timeout, max_bytes=max_bytes, **kw)
         try:
             with patch.object(licences, "_run_bounded", side_effect=spy):
                 found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK})
@@ -1154,7 +1154,7 @@ class TheCargoWitnesses(unittest.TestCase):
         meta = json.dumps({
             "packages": [
                 {"id": "a 0.1.0", "name": "a", "version": "0.1.0", "source": None,
-                 "dependencies": [{"name": "winapi", "optional": True, "target": None, "source": None}]},
+                 "dependencies": [{"name": "winapi", "optional": True, "target": None, "source": None, "req": "^0.3.9"}]},
                 {"id": "b 0.1.0", "name": "b", "version": "0.1.0", "source": None, "dependencies": []},
             ],
             "workspace_members": ["a 0.1.0", "b 0.1.0"],
@@ -1188,20 +1188,104 @@ class TheCargoWitnesses(unittest.TestCase):
         self.assertEqual(len(res), 2)
 
     def test_os_confinement_isolates_network_namespace_and_fails_closed_when_required(self):
-        import sys as _sys
+        import sys as _sys, tempfile as _tmp
         from unittest.mock import patch
-        # Positive: when unshare -r -n is available, child runs inside an isolated network namespace (only lo)
-        if licences._os_confinement_prefix():
+        # Positive: bwrap isolates network (only lo), PID namespace (pid <= 2), and filesystem (read-only /etc)
+        with _tmp.TemporaryDirectory() as tmp:
             rc, out, err, exceeded = licences._run_bounded(
-                [_sys.executable, "-c", "import socket; print(','.join(sorted(name for _, name in socket.if_nameindex())))"],
-                cwd=".", env={"PATH": ""}, timeout=10,
+                [_sys.executable, "-c", "import os, socket; print(','.join(sorted(n for _, n in socket.if_nameindex())), os.getpid())"],
+                cwd=tmp, env={"PATH": ""}, timeout=10, rw_bind=tmp,
             )
             self.assertEqual(rc, 0, err)
             self.assertFalse(exceeded)
-            self.assertEqual(out.decode().strip(), "lo")
-        # Negative: when LICENCES_REQUIRE_OS_CONFINEMENT=1 and namespace isolation is unavailable, fail closed!
-        os.environ["LICENCES_REQUIRE_OS_CONFINEMENT"] = "1"
-        with patch.object(licences, "_os_confinement_prefix", return_value=[]):
+            ifaces, pid_s = out.decode().strip().split()
+            self.assertEqual(ifaces, "lo")
+            self.assertLessEqual(int(pid_s), 2)
+        # Negative: when bwrap is unavailable, _run_bounded fails closed by default
+        with patch.object(licences, "_bwrap_path", return_value=None):
             with self.assertRaises(RuntimeError) as ctx:
                 licences._run_bounded([_sys.executable, "-c", "print('ok')"], cwd=".", env={"PATH": ""}, timeout=10)
-            self.assertIn("OS network-namespace confinement", str(ctx.exception))
+            self.assertIn("mandatory OS confinement", str(ctx.exception))
+
+    def test_duplicate_resolved_package_identity_fails_closed(self):
+        meta = json.dumps({
+            "packages": [
+                {"id": "ours-1", "name": "ours", "version": "0.1.0", "source": None, "dependencies": []},
+                {"id": "ours-2", "name": "ours", "version": "0.1.0", "source": None, "dependencies": []},
+            ],
+            "workspace_members": ["ours-1"],
+            "resolve": {"nodes": [{"id": "ours-1", "dependencies": []}, {"id": "ours-2", "dependencies": []}]},
+        }).encode()
+        lock_doc = {"package": [{"name": "ours", "version": "0.1.0"}]}
+        _, why = licences._parse_metadata(meta, "Cargo.lock", lock_doc)
+        self.assertIsNotNone(why)
+        self.assertIn("duplicate resolved package identity", why)
+
+    def test_missing_local_package_cannot_be_excused_as_conditional(self):
+        meta = json.dumps({
+            "packages": [
+                {"id": "ours 0.1.0", "name": "ours", "version": "0.1.0", "source": None,
+                 "dependencies": [{"name": "local_member", "optional": True, "target": None, "source": None, "req": "^0.1.0"}]},
+            ],
+            "workspace_members": ["ours 0.1.0"],
+            "resolve": {"nodes": [{"id": "ours 0.1.0", "dependencies": []}]},
+        }).encode()
+        lock_doc = {"package": [
+            {"name": "ours", "version": "0.1.0", "dependencies": ["local_member"]},
+            {"name": "local_member", "version": "0.1.0"},
+        ]}
+        _, why = licences._parse_metadata(meta, "Cargo.lock", lock_doc)
+        self.assertIsNotNone(why)
+        self.assertIn("missing local package local_member 0.1.0", why)
+
+    def test_conditional_dep_version_constraint_and_exact_registry_mismatch_fail_closed(self):
+        # 1) Version constraint mismatch: manifest declares optional ^0.3.9, lock has 0.4.0 -> RED
+        meta_ver = json.dumps({
+            "packages": [
+                {"id": "a 0.1.0", "name": "a", "version": "0.1.0", "source": None,
+                 "dependencies": [{"name": "winapi", "optional": True, "target": None, "source": None, "req": "^0.3.9"}]},
+            ],
+            "workspace_members": ["a 0.1.0"],
+            "resolve": {"nodes": [{"id": "a 0.1.0", "dependencies": []}]},
+        }).encode()
+        lock_bad_ver = {"package": [
+            {"name": "a", "version": "0.1.0", "dependencies": ["winapi"]},
+            {"name": "winapi", "version": "0.4.0", "source": "registry+https://github.com/rust-lang/crates.io-index"},
+        ]}
+        _, why1 = licences._parse_metadata(meta_ver, "Cargo.lock", lock_bad_ver)
+        self.assertIsNotNone(why1)
+        self.assertIn("unreferenced package winapi 0.4.0", why1)
+        # 2) Substring registry spoof rejected: manifest declares registry https://reg.example/index,
+        #    lock has registry+https://evil.example/?x=https://reg.example/index -> RED (exact match required)
+        meta_reg = json.dumps({
+            "packages": [
+                {"id": "a 0.1.0", "name": "a", "version": "0.1.0", "source": None,
+                 "dependencies": [{"name": "priv", "optional": True, "target": None, "source": None,
+                                   "registry": "https://reg.example/index", "req": "^1.0.0"}]},
+            ],
+            "workspace_members": ["a 0.1.0"],
+            "resolve": {"nodes": [{"id": "a 0.1.0", "dependencies": []}]},
+        }).encode()
+        lock_spoof_reg = {"package": [
+            {"name": "a", "version": "0.1.0", "dependencies": ["priv"]},
+            {"name": "priv", "version": "1.2.0", "source": "registry+https://evil.example/?x=https://reg.example/index"},
+        ]}
+        _, why2 = licences._parse_metadata(meta_reg, "Cargo.lock", lock_spoof_reg)
+        self.assertIsNotNone(why2)
+        self.assertIn("unreferenced package priv 1.2.0", why2)
+        # 3) Positive: exact registry + SemVer match -> GREEN
+        lock_exact_reg = {"package": [
+            {"name": "a", "version": "0.1.0", "dependencies": ["priv"]},
+            {"name": "priv", "version": "1.2.0", "source": "registry+https://reg.example/index"},
+        ]}
+        res, why3 = licences._parse_metadata(meta_reg, "Cargo.lock", lock_exact_reg)
+        self.assertIsNone(why3)
+        self.assertEqual(len(res), 1)
+
+    def test_non_optional_os_confinement_fails_closed_by_default_without_env_flag(self):
+        import sys as _sys
+        from unittest.mock import patch
+        os.environ.pop("LICENCES_REQUIRE_OS_CONFINEMENT", None)
+        with patch.object(licences, "_bwrap_path", return_value=None):
+            found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK})
+        self.assertTrue(any("did not finish (RuntimeError)" in why for why in self.reasons(found)), found)
