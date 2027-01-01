@@ -446,7 +446,7 @@ class TheCargoWitnesses(unittest.TestCase):
 
     def setUp(self):
         self._old_pins = (licences.CARGO_PIN_SHA256, licences.RUSTC_PIN_SHA256)
-        self._old_env = {k: os.environ.get(k) for k in ("LICENCES_CARGO_BIN", "LICENCES_RUSTC_BIN", "LICENCES_CARGO_CACHE", "RUNNER_ENVIRONMENT")}
+        self._old_env = {k: os.environ.get(k) for k in ("LICENCES_CARGO_BIN", "LICENCES_RUSTC_BIN", "LICENCES_CARGO_CACHE", "RUNNER_ENVIRONMENT", "LICENCES_REQUIRE_OS_CONFINEMENT")}
 
     def tearDown(self):
         licences.CARGO_PIN_SHA256, licences.RUSTC_PIN_SHA256 = self._old_pins
@@ -556,12 +556,20 @@ class TheCargoWitnesses(unittest.TestCase):
         self.assertTrue(any("no tracked Cargo.lock verifies dep 0.1.0" in why for why in self.reasons(found)), found)
 
     def test_a_verified_vendored_crate_reachable_from_lock_is_green(self):
-        import hashlib as _hl
+        import hashlib as _hl, io as _io, tarfile as _tf, tempfile as _tmp
         root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = "0.1.0"\n'
         dep_toml = '[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n'
         dep_lib = "pub fn ok() -> u32 { 1 }\n"
+        buf = _io.BytesIO()
+        with _tf.open(fileobj=buf, mode="w:gz") as tar:
+            for name, payload in (("dep-0.1.0/Cargo.toml", dep_toml.encode()), ("dep-0.1.0/src/lib.rs", dep_lib.encode())):
+                info = _tf.TarInfo(name=name)
+                info.size = len(payload)
+                tar.addfile(info, _io.BytesIO(payload))
+        archive_bytes = buf.getvalue()
+        archive_sha = _hl.sha256(archive_bytes).hexdigest()
         meta = json.dumps({
-            "package": self.SUM,
+            "package": archive_sha,
             "files": {
                 "Cargo.toml": _hl.sha256(dep_toml.encode()).hexdigest(),
                 "src/lib.rs": _hl.sha256(dep_lib.encode()).hexdigest(),
@@ -571,7 +579,7 @@ class TheCargoWitnesses(unittest.TestCase):
             'version = 3\n\n'
             '[[package]]\nname = "dep"\nversion = "0.1.0"\n'
             'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
-            f'checksum = "{self.SUM}"\n\n'
+            f'checksum = "{archive_sha}"\n\n'
             '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'
         )
         tracked = {
@@ -582,8 +590,11 @@ class TheCargoWitnesses(unittest.TestCase):
             "vendor/dep/src/lib.rs": dep_lib,
             "vendor/dep/.cargo-checksum.json": meta,
         }
-        found = self.findings({"Cargo.toml": root_toml, "vendor/dep/Cargo.toml": dep_toml}, {"Cargo.lock": lock}, tracked)
-        self.assertEqual(found, [])
+        with _tmp.TemporaryDirectory() as cache_dir:
+            (Path(cache_dir) / "dep-0.1.0.crate").write_bytes(archive_bytes)
+            os.environ["LICENCES_CARGO_CACHE"] = cache_dir
+            found = self.findings({"Cargo.toml": root_toml, "vendor/dep/Cargo.toml": dep_toml}, {"Cargo.lock": lock}, tracked)
+            self.assertEqual(found, [])
 
     def test_uncached_registry_dependency_in_empty_home_fails_closed(self):
         root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = "0.1.0"\n'
@@ -595,7 +606,7 @@ class TheCargoWitnesses(unittest.TestCase):
             '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'
         )
         found = self.findings({"Cargo.toml": root_toml}, {"Cargo.lock": lock})
-        self.assertTrue(any("frozen locked Cargo resolution failed" in why for why in self.reasons(found)), found)
+        self.assertTrue(any("missing verified crate archive" in why for why in self.reasons(found)), found)
 
     def test_untrusted_cargo_config_fails_closed(self):
         tracked = {"Cargo.toml": self.OURS, "Cargo.lock": self.LOCK, "src/lib.rs": "", ".cargo/config.toml": "[build]\nrustc-wrapper = \"evil\"\n"}
@@ -1082,3 +1093,115 @@ class TheCargoWitnesses(unittest.TestCase):
             os.environ["LICENCES_CARGO_CACHE"] = cache_dir
             found = self.findings({"Cargo.toml": root_toml}, {"Cargo.lock": lock})
             self.assertEqual(found, [])
+
+    def test_local_vendor_without_verified_archive_fails_closed(self):
+        import hashlib as _hl
+        os.environ.pop("LICENCES_CARGO_CACHE", None)
+        root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = "0.1.0"\n'
+        dep_toml = '[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n'
+        dep_lib = "pub fn ok() -> u32 { 1 }\n"
+        meta = json.dumps({
+            "package": self.SUM,
+            "files": {
+                "Cargo.toml": _hl.sha256(dep_toml.encode()).hexdigest(),
+                "src/lib.rs": _hl.sha256(dep_lib.encode()).hexdigest(),
+            },
+        })
+        lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "dep"\nversion = "0.1.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{self.SUM}"\n\n'
+            '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'
+        )
+        tracked = {
+            "Cargo.toml": root_toml, "Cargo.lock": lock, "src/lib.rs": "",
+            "vendor/dep/Cargo.toml": dep_toml, "vendor/dep/src/lib.rs": dep_lib,
+            "vendor/dep/.cargo-checksum.json": meta,
+        }
+        found = self.findings({"Cargo.toml": root_toml, "vendor/dep/Cargo.toml": dep_toml}, {"Cargo.lock": lock}, tracked)
+        self.assertTrue(any("missing verified crate archive" in why for why in self.reasons(found)), found)
+
+    def test_aggregate_extraction_budget_and_oversized_archive_fail_closed(self):
+        import hashlib as _hl, io as _io, tarfile as _tf, tempfile as _tmp
+        with _tmp.TemporaryDirectory() as d:
+            big = Path(d) / "big-0.1.0.crate"
+            big.write_bytes(b"A" * 512)
+            # Pre-allocation lstat size bound rejects before reading
+            data, err = licences.read_bounded_file(big, 128)
+            self.assertIsNone(data)
+            self.assertIn("exceeds compressed size bound", err or "")
+            # Symlink archive rejected before opening
+            sym = Path(d) / "sym.crate"
+            sym.symlink_to(big)
+            data, err = licences.read_bounded_file(sym, 1024)
+            self.assertIsNone(data)
+            self.assertIn("not a regular file", err or "")
+            # Aggregate extraction budget enforced across crates
+            buf = _io.BytesIO()
+            with _tf.open(fileobj=buf, mode="w:gz") as tar:
+                payload = b'[package]\nname = "dep"\nversion = "0.1.0"\n' + b"#" * 200
+                info = _tf.TarInfo(name="dep-0.1.0/Cargo.toml")
+                info.size = len(payload)
+                tar.addfile(info, _io.BytesIO(payload))
+            arch = buf.getvalue()
+            sha = _hl.sha256(arch).hexdigest()
+            _, err = licences.verify_crate_archive(arch, sha, "dep", "0.1.0", remaining_budget=100)
+            self.assertIn("exceeds expanded size bound", err or "")
+
+    def test_conditional_dep_on_wrong_parent_or_wrong_source_fails_closed(self):
+        # Parent A declares optional 'winapi', but Parent B (NOT A) references 'winapi' in Cargo.lock -> RED!
+        meta = json.dumps({
+            "packages": [
+                {"id": "a 0.1.0", "name": "a", "version": "0.1.0", "source": None,
+                 "dependencies": [{"name": "winapi", "optional": True, "target": None, "source": None}]},
+                {"id": "b 0.1.0", "name": "b", "version": "0.1.0", "source": None, "dependencies": []},
+            ],
+            "workspace_members": ["a 0.1.0", "b 0.1.0"],
+            "resolve": {"nodes": [{"id": "a 0.1.0", "dependencies": []}, {"id": "b 0.1.0", "dependencies": []}]},
+        }).encode()
+        lock_wrong_parent = {"package": [
+            {"name": "a", "version": "0.1.0", "dependencies": []},
+            {"name": "b", "version": "0.1.0", "dependencies": ["winapi"]},
+            {"name": "winapi", "version": "0.3.9", "source": "registry+https://github.com/rust-lang/crates.io-index"},
+        ]}
+        _, why = licences._parse_metadata(meta, "Cargo.lock", lock_wrong_parent)
+        self.assertIsNotNone(why)
+        self.assertIn("unreferenced package winapi 0.3.9", why)
+        # Parent A declares optional crates.io 'winapi', but Cargo.lock attaches a foreign-registry 'winapi' -> RED!
+        lock_wrong_source = {"package": [
+            {"name": "a", "version": "0.1.0", "dependencies": ["winapi"]},
+            {"name": "b", "version": "0.1.0", "dependencies": []},
+            {"name": "winapi", "version": "0.3.9", "source": "registry+https://evil.example/index"},
+        ]}
+        _, why2 = licences._parse_metadata(meta, "Cargo.lock", lock_wrong_source)
+        self.assertIsNotNone(why2)
+        self.assertIn("unreferenced package winapi 0.3.9", why2)
+        # Positive: Parent A itself references crates.io 'winapi' matching its optional declaration -> GREEN!
+        lock_right = {"package": [
+            {"name": "a", "version": "0.1.0", "dependencies": ["winapi"]},
+            {"name": "b", "version": "0.1.0", "dependencies": []},
+            {"name": "winapi", "version": "0.3.9", "source": "registry+https://github.com/rust-lang/crates.io-index"},
+        ]}
+        res, why3 = licences._parse_metadata(meta, "Cargo.lock", lock_right)
+        self.assertIsNone(why3)
+        self.assertEqual(len(res), 2)
+
+    def test_os_confinement_isolates_network_namespace_and_fails_closed_when_required(self):
+        import sys as _sys
+        from unittest.mock import patch
+        # Positive: when unshare -r -n is available, child runs inside an isolated network namespace (only lo)
+        if licences._os_confinement_prefix():
+            rc, out, err, exceeded = licences._run_bounded(
+                [_sys.executable, "-c", "import socket; print(','.join(sorted(name for _, name in socket.if_nameindex())))"],
+                cwd=".", env={"PATH": ""}, timeout=10,
+            )
+            self.assertEqual(rc, 0, err)
+            self.assertFalse(exceeded)
+            self.assertEqual(out.decode().strip(), "lo")
+        # Negative: when LICENCES_REQUIRE_OS_CONFINEMENT=1 and namespace isolation is unavailable, fail closed!
+        os.environ["LICENCES_REQUIRE_OS_CONFINEMENT"] = "1"
+        with patch.object(licences, "_os_confinement_prefix", return_value=[]):
+            with self.assertRaises(RuntimeError) as ctx:
+                licences._run_bounded([_sys.executable, "-c", "print('ok')"], cwd=".", env={"PATH": ""}, timeout=10)
+            self.assertIn("OS network-namespace confinement", str(ctx.exception))

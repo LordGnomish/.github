@@ -14,7 +14,7 @@ COMMIT, OTHER = "0123456789" * 4, "9876543210" * 4
 EXAMPLE = "/repos/LordGnomish/example"
 RULES, COMPARE = f"{EXAMPLE}/rules/branches/main", f"/repos/LordGnomish/.github/compare/{COMMIT}...main"
 NEWEST = "git/ref/heads/main"
-OURS, TESTS = ["size","secrets","workflows","known-holes","licences","tests-stay","documents","gates"], ".github/workflows/tests.yml"
+OURS, TESTS = ["size", "secrets", "workflows", "known-holes", "licences", "tests-stay", "documents", "gates"], ".github/workflows/tests.yml"
 UBUNTU, OWN = "ubuntu-24.04", "[self-hosted, linux]"
 WORKFLOW = "on:\n  push:\n  pull_request:\njobs:\n  first: {runs-on: MACHINE}\n"
 WORKFLOW += "  second:\n    runs-on: MACHINE\n  tests:\n    runs-on: MACHINE\n"
@@ -493,3 +493,362 @@ class TheMachines(Case):
         main = {gates.GATES: alone, gates.LIST: LISTED + entry(gates.GATES, alone)}
         self.expect(["runs-on: [self-hosted]"], {}, main, private=True)
         self.expect([], {}, {gates.GATES: caller(OWN)}, private=True)
+
+    def test_an_external_workflow_call_for_pull_requests(self):
+        path = ".github/workflows/reuse.yml"
+        remote = "LordGnomish/example/.github/workflows/reuse.yml@" + COMMIT
+        for on in "pull_request", "workflow_call":
+            change = {path: f"on: {on}\njobs:\n  x:\n    uses: {remote}\n"}
+            reason = f"{path!r} job 'x' runs for pull requests, but calls a workflow from somewhere else"
+            self.expect([reason], change, {gates.GATES: caller(OWN)}, private=True)
+            self.expect([], change)
+        local = {path: "on: pull_request\njobs:\n  x:\n    uses: ./.github/workflows/tests.yml\n"}
+        self.expect([], local, {gates.GATES: caller(OWN)}, private=True)
+        push = {path: f"on: push\njobs:\n  x:\n    uses: {remote}\n"}
+        self.expect([], push, {gates.GATES: caller(OWN)}, private=True)
+
+    def test_a_job_for_pull_requests_runs_on_the_machines_of_the_caller(self):
+        for machine in UBUNTU, "self-hosted", "[linux, self-hosted]", "[self-hosted, linux, box]", '"${{ matrix.os }}"':
+            change = {TESTS: WORKFLOW.replace("runs-on: MACHINE", f"runs-on: {machine}", 1)}
+            self.expect([f"{TESTS!r} job 'first' runs for pull requests, but not on {OWN}"], change, {gates.GATES: caller(OWN)}, private=True)
+            self.expect([], change)
+
+    def test_a_job_that_no_pull_request_can_start_may_run_somewhere_else(self):
+        for on, reasons in ("push", []), ("[push, workflow_dispatch]", []), ("[push, pull_request]", ["job 'x' runs"]), ("{workflow_call: {}}", ["job 'x' runs"]):
+            more = {".github/workflows/more.yml": f"on: {on}\njobs: {{x: {{runs-on: [self-hosted, linux, deploy]}}, y: {{uses: ./.github/workflows/tests.yml}}}}\n"}
+            self.expect(reasons, more, {gates.GATES: caller(OWN)}, private=True)
+
+    def test_the_machines_are_those_of_the_base(self):
+        box = "[self-hosted, linux, box]"
+        main, change = {gates.GATES: caller(OWN)}, {gates.GATES: caller(box), TESTS: WORKFLOW}
+        red = [f"gates.yml is not caller.yml of {COMMIT}", *(f"job '{job}' runs for pull requests" for job in ("first", "second", "tests"))]
+        self.expect(red, change, main, private=True)
+        self.expect([], change, main | {gates.LIST: LISTED + entry(gates.GATES, caller(box))}, private=True)
+        self.expect([*red, "is over"], change, main | {gates.LIST: LISTED + entry(gates.GATES, caller(box), days=-1)}, private=True)
+
+
+class TheAnswers(Case):
+    def test_github_answers_with_an_error(self):
+        for address, status in (COMPARE, 500), (RULES, 403), (RULES, 404), (f"{EXAMPLE}/{NEWEST}", 404):
+            GitHub.answers = {COMPARE: {"status": "ahead"}, RULES: rules(*OURS, "tests"), address: status}
+            self.expect([f"no whole answer to {address}"], {})
+
+    def test_github_answers_with_half_of_an_answer(self):
+        whole = json.dumps(rules(*OURS, "tests")).encode()
+        for half in whole[:-9], whole + b" ~", b"", b'{"message": "later"}', b"null", b'[{"type": "required_status_checks"}]':
+            GitHub.answers[RULES] = half
+            self.expect([f"no whole answer to {RULES}"], {})
+        GitHub.answers |= {RULES: rules(*OURS, "tests"), COMPARE: b"{}"}
+        self.expect([f"no whole answer to {COMPARE}"], {})
+        GitHub.answers |= {COMPARE: {"status": "ahead"}, f"{EXAMPLE}/{NEWEST}": {"object": None}}
+        self.expect([f"no whole answer to {EXAMPLE}/{NEWEST}"], {})
+
+    def test_the_next_page_counts_and_has_to_come(self):
+        GitHub.answers[RULES] = rules(*OURS) + [{"type": "deletion"}] * 98 + rules("tests", "more")
+        self.expect(["ask for ['more'], but no workflow has them"], {})
+        GitHub.answers[RULES, 2] = 500
+        self.expect(["page=2: <HTTPError 500"], {})
+
+    def test_github_answers_with_no_rule(self):
+        for answer in [], rules():
+            GitHub.answers[RULES] = answer
+            self.expect([f"do not ask for {sorted(OURS)}"], {})
+
+    def test_main_has_to_ask_for_its_newest_commit(self):
+        answer = rules(*OURS, "tests")
+        for value in False, None, "true":
+            answer[1]["parameters"]["strict_required_status_checks_policy"] = value
+            GitHub.answers[RULES] = answer
+            self.expect(["let in a branch without the newest main"], {})
+        GitHub.answers[RULES] = answer + rules()  # one that asks for it, but for no job
+        self.expect(["let in a branch without the newest main"], {})
+        GitHub.answers[RULES] = answer
+        del answer[1]["parameters"]["strict_required_status_checks_policy"]
+        self.expect(["let in a branch without the newest main"], {})
+        for more in rules("tests"), [{"type": "deletion"}] * 100:  # one rule that asks for it is enough, also on another page, because it holds for all
+            GitHub.answers[RULES] = answer + rules("tests") + more
+            self.expect([], {})
+
+    def test_a_question_without_the_token(self):
+        self.expect(["HTTPError 401"] * 2, GITHUB_TOKEN="")
+        self.expect(["HTTPError 401"], {}, GITHUB_TOKEN="")
+
+    def test_a_real_run_asks_only_github(self):
+        for change, times in (None, 2), ({}, 1):
+            self.expect(["a real run asks only https://api.github.com, and not http://127.0.0.1"] * times, change, GITHUB_ACTIONS="true")
+
+
+class TheRun(Case):
+    def test_the_action_in_github(self):
+        action = (HERE / "action.yml").read_text()
+        with tempfile.TemporaryDirectory() as place, tempfile.TemporaryDirectory() as tools:
+            # Python must not take this json.py, and the files of the commit count, not those in the folder. There they have other ends of lines
+            number = make(place, {}, {"json.py": "raise SystemExit\n", ".gitattributes": "* text eol=crlf\n", "tests.py": "new\n"})
+            GitHub.answers[f"{EXAMPLE}/{NEWEST}"] = {"object": {"sha": number}}
+            subprocess.run(["git", "clone", "-q", f"--depth={re.search('fetch-depth: (.*)', action)[1]}", f"file://{place}", f"{tools}/work"], check=True)
+            Path(tools, "python3").symlink_to(sys.executable)
+            Path(tools, COMMIT).mkdir()
+            Path(tools, COMMIT, "gates").symlink_to(HERE)
+            outside = {name: value for name, value in os.environ.items() if not name.startswith("GITHUB_")}
+            github = self.variables(place, {}, False, number) | {"GITHUB_ACTION_PATH": f"{tools}/{COMMIT}/gates", "PATH": f"{tools}:{os.environ['PATH']}", "PYTHONPATH": ".", "TMPDIR": tools}
+            done = subprocess.run(["bash", "-c", re.search("run: (.*)", action)[1]], cwd=f"{tools}/work", env=outside | github, capture_output=True, text=True, check=False)
+            self.assertEqual((done.stderr, len(os.listdir(tools))), ("", 3))  # nothing stays behind
+        self.compare([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], bool(done.returncode), done.stdout)
+        self.assertIn("persist-credentials: false", action)
+
+    def test_a_pull_request_into_another_branch_and_other_events(self):
+        for change, variables in ({}, {"GITHUB_BASE_REF": "other"}), (None, {"GITHUB_REF": "refs/heads/main-old"}), (None, {"GITHUB_REF": "refs/tags/main"}):
+            self.expect(["this is only for main and for a pull request into it"], change, **variables)
+
+    def test_the_commit_that_lies_here_is_the_one_of_the_event(self):
+        for change in None, {"tests.py": "new\n"}:  # that file is protected, but when this is wrong nothing else is looked at
+            for value in "", OTHER, OTHER[:12], lambda right: right[:12]:
+                self.expect(["the event is about another commit: '"], change, GITHUB_SHA=value)
+        self.expect([], GITHUB_EVENT_NAME="schedule")
+        self.expect([], {"HEAD": "a file with this name\n"})
+
+    def test_main_itself_has_a_push_and_the_run_of_every_day(self):
+        def pull(**more):
+            return lambda event: event | {"number": 7, "pull_request": {"base": {"ref": "main", "sha": OTHER}, "head": {"sha": OTHER}} | more}
+        self.expect([], event=pull(merged=True), GITHUB_EVENT_NAME="pull_request")  # its text was changed after it was in
+        for name, merged in ("pull_request", False), ("pull_request", "true"), ("pull_request_target", True), ("workflow_dispatch", True), ("", True):
+            self.expect([f"main is looked at after a push and every day, and not for {name!r}"], event=pull(merged=merged), GITHUB_EVENT_NAME=name)
+        self.expect(["do not say which pull request this is: KeyError"], GITHUB_EVENT_NAME="pull_request")
+
+    def test_the_event_is_about_this_pull_request(self):
+        def pull(**more):
+            return lambda event: event | {"pull_request": event["pull_request"] | more}
+        for event in (lambda event: event | {"number": 8}), pull(base={"ref": "other", "sha": OTHER}), pull(head={"sha": OTHER}):
+            self.expect(["the event is about another pull request, another head or another base"], {}, event=event)
+        self.expect(["the event is about another pull request, another head or another base"], {}, GITHUB_EVENT_NAME="pull_request_target")
+        odd = None, "", [], OTHER[:12], f"\n::error::{OTHER}"
+        for event in (lambda event: []), (lambda event: {"pull_request": event["pull_request"]}), pull(head={}), *(pull(head={"sha": value}) for value in odd):
+            self.expect(["do not say which pull request this is"], {}, event=event)
+        for place in "/not/there", "checks.toml", "odd":  # the last one is no text at all, and nothing of it may come out
+            self.expect(["do not say which pull request this is"], {"odd": "invented \udcff"}, GITHUB_EVENT_PATH=place)
+
+    def test_what_lies_here_is_put_together_out_of_main_and_the_head(self):
+        def out_of(*parents):
+            """The same files, put together out of other commits."""
+            return ["-c", "alias.x=!git reset --hard $(git commit-tree 'HEAD^{tree}' -m x " + " ".join(f"-p {one}" for one in parents) + ")", "x"]
+        for parents in (), ("HEAD^1",), ("HEAD^1", "HEAD^2", "HEAD"):
+            self.expect(["do not say which pull request this is: ValueError"], {"tests.py": "new\n"}, git=out_of(*parents))
+        self.expect(["the event is about another pull request, another head or another base"], {}, git=out_of("HEAD^2", "HEAD^1"))
+        self.expect(["it is put together with PARENT, and main is at"], {}, git=out_of("HEAD", "HEAD^2"))
+
+    def test_a_pull_request_that_was_turned_to_main(self):
+        """GitHub goes on showing it put together with the branch where it was before. In there nobody protects tests.py."""
+        change, before = {"tests.py": "new\n"}, {gates.LIST: 'files = ["scanner.toml"]\n'}
+        self.expect(["it is put together with PARENT, and main is at"], change, before=before)
+        self.expect(["it is put together with PARENT, and main is at"], change, before=before,
+                    event=lambda event: event | {"pull_request": event["pull_request"] | {"base": {"ref": "main", "sha": "PARENT"}}})
+        self.expect([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], change)
+
+    def test_only_the_newest_main_counts(self):
+        red = f"it is put together with PARENT, and main is at {OTHER}. Push a commit that has the newest main in it"
+        for value in "e" * 40, OTHER, None, []:  # after a push the event can still have the old main, and what it says does not count
+            def says(event, value=value):
+                return event | {"pull_request": event["pull_request"] | {"base": {"ref": "main", "sha": value}}}
+            self.expect([], {}, event=says)
+            self.expect([red], {"tests.py": "new\n"}, event=says, newest=OTHER)
+        self.expect([red], {}, newest=OTHER)
+
+    def test_github_names_no_newest_main(self):
+        for answer in 404, {"object": {"sha": None}}, {"object": {"sha": OTHER[:12]}}, {"object": {"sha": f"{OTHER}\n::error::x"}}, {"object": []}:
+            GitHub.answers[f"{EXAMPLE}/{NEWEST}"] = answer
+            self.expect([f"GitHub gives no whole answer to {EXAMPLE}/{NEWEST}"], {})
+
+    def test_what_git_replace_has_put_there_does_not_count(self):
+        change = {"tests.py": "new\n"}
+        self.expect([TwoSteps.CHANGED + hashlib.sha256(b"new\n").hexdigest()], change, git=["replace", "HEAD^{tree}", "HEAD^1^{tree}"])
+        with_main = "x=!git replace HEAD $(git commit-tree 'HEAD^{tree}' -m x -p HEAD^1^ -p HEAD^2)"  # the same commit, as if it came out of main
+        self.expect(["it is put together with PARENT, and main is at"], change, before={"README.md": "x\n"}, git=["-c", f"alias.{with_main}", "x"])
+
+    def test_another_yq_does_not_start(self):
+        gates.yq.cache_clear()
+        self.addCleanup(lambda: (gates.yq.cache_clear(), gates.yq()))  # the other tests get the right one again
+        with mock.patch.object(gates.urllib.request, "urlopen", return_value=io.BytesIO(b"another program")), self.assertRaisesRegex(gates.Bad, "another checksum"):
+            gates.yq()
+
+    def test_caller_yml_calls_every_check_and_filters_nothing(self):
+        found = json.loads(subprocess.run([gates.yq(), "-o=json"], input=(HERE / "caller.yml").read_bytes(), capture_output=True, check=True).stdout)
+        self.assertEqual(re.findall(r"uses: (?!LordGnomish/\.github/[a-z-]+@COMMIT\n|[\w/-]+@[0-9a-f]{40} # v).*", (HERE / "caller.yml").read_text()), [])
+        self.assertEqual(found["on"], {"pull_request": {"branches": ["main"], "types": ["opened", "synchronize", "reopened", "edited"]}, "push": {"branches": ["main"]}, "schedule": [{"cron": "41 3 * * *"}]})
+        self.assertEqual((found["permissions"], list(found["jobs"])), ({"contents": "read"}, OURS))
+        named = set(tomllib.loads((HERE.parent / "checks.toml").read_text())["checks"]) - {"publish-build"}  # a step that checks nothing
+        self.assertEqual(sorted(OURS), sorted(named))  # a new check comes in here, too
+        for name, job in found["jobs"].items():
+            self.assertEqual((job["runs-on"], job["steps"][-1]["uses"], job.keys() - {"runs-on", "env", "steps"}), ("MACHINE", f"LordGnomish/.github/{name}@COMMIT", set()))
+        steps = {name: [step.get("if") or step.get("with") for step in job["steps"]] for name, job in found["jobs"].items()}
+        self.assertEqual(steps["size"], ["github.event_name == 'pull_request'"])
+        self.assertEqual(steps["secrets"], [{"persist-credentials": False, "fetch-depth": 0}, None])
+        self.assertEqual([found["jobs"][name]["env"] for name in ("workflows", "gates")], [{"GH_TOKEN": "${{ github.token }}"}, {"GITHUB_TOKEN": "${{ github.token }}"}])
+
+
+class TwoSteps(Case):
+    CHANGED = "'tests.py' is protected and has changed. It is now: "
+
+    def test_a_protected_file_that_is_changed_without_an_entry(self):
+        self.expect([self.CHANGED + hashlib.sha256(b"new\n").hexdigest()], {"tests.py": "new\n"})
+        self.expect(["'scanner.toml' is protected"], {"scanner.toml": "ignore = 'all'\n"})  # it was not there
+
+    def test_a_protected_file_with_an_entry_for_another_content(self):
+        for wrong in entry("tests.py", "other\n"), entry("tests.py", None), entry("scanner.toml", "new\n"):
+            self.expect([self.CHANGED], {"tests.py": "new\n"}, {gates.LIST: LISTED + wrong})
+
+    def test_a_protected_file_with_an_entry_that_stands_only_in_the_pull_request(self):
+        self.expect([self.CHANGED, "entry 1 of .github/protected.toml was used"], {"tests.py": "new\n", gates.LIST: LISTED + entry("tests.py", "new\n")})
+
+    def test_a_protected_file_with_an_entry_that_is_over(self):
+        self.expect([self.CHANGED], {"tests.py": "new\n", gates.LIST: LISTED}, {gates.LIST: LISTED + entry("tests.py", "new\n", days=-1)})
+
+    def test_a_protected_file_that_is_deleted(self): self.expect([self.CHANGED + "gone"], {"tests.py": None})
+
+    def test_a_protected_file_that_is_moved(self): self.expect([self.CHANGED + "gone"], {"tests.py": None, "new/tests.py": "old\n"})
+
+    def test_a_protected_file_that_is_replaced_by_a_link_or_a_folder(self):
+        allowed = {gates.LIST: LISTED + entry("tests.py", "same.py") + entry("tests.py", None)}
+        for change in {"tests.py": Path("same.py"), "same.py": "old\n"}, {"tests.py": None, "tests.py/__main__.py": "old\n"}:
+            self.expect([self.CHANGED + "a link or a folder", "names 'tests.py', but git has no file"], change | {gates.LIST: LISTED}, allowed)
+
+    def test_the_list_is_deleted_together_with_the_change(self):
+        for text, left in (None, ["tests.py", "scanner.toml"]), ('files = ["scanner.toml"]\n', ["tests.py"]):
+            reasons = [self.CHANGED, *(f"{path!r} has left" for path in left)]
+            if text is None:
+                reasons.append("there is no .github/protected.toml")
+            self.expect(reasons, {"tests.py": "new\n", gates.LIST: text})
+
+    def test_an_empty_list_protects_nothing(self):
+        good, empty, itself = 'files = ["tests.py"]\n', "files = []\n", f'files = ["{gates.LIST}"]\n'
+        nothing = ".github/protected.toml protects nothing"
+        self.expect([nothing], main={gates.LIST: empty})
+        self.expect([nothing], main={gates.LIST: itself})
+        self.expect([], {gates.LIST: good}, main={gates.LIST: empty})
+        reasons = [self.CHANGED, "'tests.py' has left", "'scanner.toml' has left", nothing]
+        self.expect(reasons, {"tests.py": "new\n", gates.LIST: empty})
+        self.expect([nothing], {gates.LIST: empty}, main={gates.LIST: None})
+
+    def test_a_path_leaves_the_list_only_with_free_in_the_base(self):
+        without = 'files = ["scanner.toml"]\n'
+        free = entry("tests.py", None).replace('sha256 = "gone"', 'sha256 = "free"')
+        over = entry("tests.py", None, days=-1).replace('sha256 = "gone"', 'sha256 = "free"')
+        left = "'tests.py' has left the files"
+        self.expect([left], {gates.LIST: without})
+        self.expect([left, "entry 1 of .github/protected.toml was used"], {gates.LIST: without + free})
+        self.expect([left], {gates.LIST: without}, {gates.LIST: LISTED + over})
+        self.expect([], {gates.LIST: without}, {gates.LIST: LISTED + free})
+
+    def test_a_free_entry_is_used_as_soon_as_its_path_leaves(self):
+        without = 'files = ["scanner.toml"]\n'
+        free = entry("tests.py", None).replace('sha256 = "gone"', 'sha256 = "free"')
+        main = {gates.LIST: LISTED + free}
+        self.expect(["entry 1 of .github/protected.toml was used"], {gates.LIST: without + free}, main)
+        self.expect([], {gates.LIST: without}, main)
+
+    def test_entries_that_do_not_allow_a_change_stay_allowed(self):
+        entries = entry("tests.py", "new\n") + entry("tests.py", "another\n") + entry("scanner.toml", "old\n")
+        self.expect([], None, {gates.LIST: LISTED + entries})
+
+    def test_a_protected_file_keeps_its_mode(self):
+        for path, old in (("tests.py", "old\n"), ("new.py", None)):
+            listed = f'files = ["{path}"]\n'
+            main = {gates.LIST: listed}
+            if old is not None:
+                main[path] = ("100644", old)
+            mode = f"{path!r} has mode 100755, but it has to be 100644"
+            reasons = [mode] if old is not None else [mode, f"{path!r} is protected and has changed"]
+            self.expect(reasons, {path: ("100755", old or "new\n")}, main)
+            allowed = main | {gates.LIST: listed + entry(path, "new\n")}
+            self.expect([mode], {path: ("100755", "new\n"), gates.LIST: listed}, allowed)
+
+    def test_the_two_steps(self):
+        one, more = LISTED + entry("tests.py", "some other day\n"), entry("scanner.toml", "some other day\n")
+        for path, new, days in ("tests.py", "new\n", 60), ("tests.py", None, 0), ("scanner.toml", "new\n", 1):
+            first, second = {gates.LIST: one + entry(path, new, days) + more}, {path: new, gates.LIST: one + more}
+            self.expect([], first)
+            self.expect([], {"README.md": "it still waits\n"}, first)
+            self.expect([], second, first)
+
+    def test_an_entry_that_was_used_or_is_over_until_it_is_deleted(self):
+        for days, reason in (60, "entry 1 of .github/protected.toml was used"), (-1, "entry 1 of .github/protected.toml is over"):
+            main = {gates.LIST: LISTED + entry("tests.py", "old\n", days)}
+            self.expect([reason], None, main)
+            self.expect([], {gates.LIST: LISTED}, main)
+        self.expect(["entry 1 of .github/protected.toml was used"], {"tests.py": "new\n"}, {gates.LIST: LISTED + entry("tests.py", "new\n")})
+
+    def test_an_entry_that_is_not_right(self):
+        good, needs = entry("tests.py", "new\n"), "needs path, sha256, reason, last_day, and nothing else"
+        bad = {good.replace(line, ""): needs for line in good.splitlines()[1:]} | {good + "more = 1\n": needs, good.replace("It has to be.", " "): needs}
+        bad |= {re.sub("(last_day.*)", r"\1T00:00:00", good): needs, good.replace('sha256 = "', 'sha256 = "0'): "has a sha256 that is no SHA-256"}
+        bad |= {entry("tests.py", "new\n", days=61): "has a last day that is more than 60 days away"}
+        everything = {gates.LIST: LISTED + "".join(bad)}
+        self.expect([f"entry {number} of {gates.LIST} {why}" for number, why in enumerate(bad.values(), 1)], everything)
+        self.expect([self.CHANGED], {"tests.py": "new\n", gates.LIST: LISTED}, everything)  # and none of them allows anything
+
+    def test_a_list_that_cannot_be_read_can_be_repaired(self):
+        for text in "files = [", "files = 'tests.py'", "files = [1]", "file = ['tests.py']":
+            self.expect([".github/protected.toml"], None, {gates.LIST: text})
+            self.expect([], {gates.LIST: LISTED}, {gates.LIST: text})
+        self.expect([f"'{name}' has changed, but first the list" for name in ("new.py", "tests.py")], {gates.LIST: LISTED, "tests.py": "new\n", "new.py": ""}, {gates.LIST: "files = ["})
+
+    def test_a_name_in_the_list_that_would_protect_nothing(self):
+        wrong = ["folder", "folder/", "/tests.py", "./tests.py", "folder/../tests.py"]
+        listed = f"files = {json.dumps(wrong)}\n"
+        self.expect([f"names '{name}', but git has no file" for name in wrong], {}, {gates.LIST: listed, "folder/a": "a\n"})
+
+    def test_a_list_that_names_itself_can_still_change(self):
+        itself = f'files = ["{gates.LIST}", "tests.py"]\n'
+        self.expect([], {gates.LIST: itself + entry("tests.py", "new\n")}, {gates.LIST: itself})
+
+    def test_the_list_itself_has_to_be_an_ordinary_file(self):
+        empty = {gates.LIST: "files = []\n"}
+        changes = (
+            {gates.LIST: ("120000", LISTED)},
+            {gates.LIST: ("100755", LISTED)},
+            {gates.LIST: None, f"{gates.LIST}/inside": "x\n"},
+        )
+        for change in changes:
+            self.expect(["has to be an ordinary file with mode 100644"], change, empty)
+
+    def test_the_list_has_to_be_there(self):
+        self.expect(["there is no .github/protected.toml"], None, {gates.LIST: None})
+
+    def test_a_first_pull_request_can_bring_the_list(self):
+        self.expect([], {gates.LIST: LISTED}, {gates.LIST: None})
+
+    def test_a_path_twice_in_files_is_red(self):
+        listed = 'files = ["tests.py", "tests.py", "scanner.toml"]\n'
+        self.expect(["names 'tests.py' more than once in files"], {}, {gates.LIST: listed})
+
+    def test_an_entry_for_a_path_that_is_not_in_files(self):
+        for path, content in ("other.py", "new\n"), ("checks.toml", CHECKS + "# later\n"):
+            self.expect(["is not in files"], {gates.LIST: LISTED + entry(path, content)})
+
+    def test_the_same_entry_twice_is_red(self):
+        listed = LISTED + entry("tests.py", "new\n") * 2
+        self.expect(["entries 1 and 2 of .github/protected.toml have the same path and sha256"], {gates.LIST: listed})
+
+
+class TheSharedRepository(Case):
+    def shared(self, reasons, checks, main=()):
+        GitHub.answers[f"/repos/{gates.SHARED}/rules/branches/main"] = rules(*OURS, "tests")
+        self.expect(reasons, {"checks.toml": checks, gates.LIST: LISTED}, main, GITHUB_REPOSITORY=gates.SHARED)
+
+    def test_a_check_that_is_gone_from_checks_toml(self):
+        less = CHECKS.partition("[checks.b]")[0]
+        self.shared(["'checks.toml' has lost ['b', 'b/test_b.T.test_1']. It is now: "], less)
+        self.shared(["'checks.toml' has lost ['a', 'a/test_a.T.test_1', 'a/test_a.T.test_2', 'b', 'b/test_b.T.test_1']. It is now: gone"], None)
+        self.shared(["'checks.toml' has lost ['a', "], "[checks")
+        self.shared([], less, {gates.LIST: LISTED + entry("checks.toml", less)})
+        self.expect([], {"checks.toml": less})  # another repository can have a file with this name
+
+    def test_one_test_that_is_gone_from_checks_toml(self):
+        self.shared(["'checks.toml' has lost ['a/test_a.T.test_2']"], CHECKS.replace(', "test_a.T.test_2"', ""))
+        self.shared(["'checks.toml' has lost ['a/test_a.T.test_2']"], CHECKS.replace("test_a.T.test_2", "test_a.T.test_3"))
+
+    def test_checks_toml_with_more(self): self.shared([], CHECKS + '[checks.c]\ntests = ["test_c.T.test_1"]\n')
+
+    def test_an_entry_for_checks_toml_need_not_be_in_files(self):
+        GitHub.answers[f"/repos/{gates.SHARED}/rules/branches/main"] = rules(*OURS, "tests")
+        listed = LISTED + entry("checks.toml", CHECKS + "# later\n")
+        self.expect([], None, {gates.LIST: listed}, GITHUB_REPOSITORY=gates.SHARED)

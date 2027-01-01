@@ -163,6 +163,10 @@ tests = [
     "test_licences.TheCargoWitnesses.test_crate_archive_bounds_reject_bomb_links_traversal_and_duplicates",
     "test_licences.TheCargoWitnesses.test_unaccounted_non_target_lock_package_fails_closed",
     "test_licences.TheCargoWitnesses.test_actual_resolved_multi_package_verified_archive_graph_positive",
+    "test_licences.TheCargoWitnesses.test_local_vendor_without_verified_archive_fails_closed",
+    "test_licences.TheCargoWitnesses.test_aggregate_extraction_budget_and_oversized_archive_fail_closed",
+    "test_licences.TheCargoWitnesses.test_conditional_dep_on_wrong_parent_or_wrong_source_fails_closed",
+    "test_licences.TheCargoWitnesses.test_os_confinement_isolates_network_namespace_and_fails_closed_when_required",
 ]
 
 [checks.tests-stay]
