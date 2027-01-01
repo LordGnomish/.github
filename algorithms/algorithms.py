@@ -43,7 +43,8 @@ ALSO = {"P-256": ["nistP256"], "P-384": ["nistP384"], "P-521": ["nistP521"], "se
         "RSA": [r"RSA\d+", "RSAPSS", "RSASSA", "RSAES", "genrsa"], "X25519": [r"Noise_[\w+-]*_25519"], "X448": [r"Noise_[\w+-]*_448"]}
 
 RUN = re.compile(r"Noise_[\w+-]+|[\w-]+", re.IGNORECASE)  # Noise writes a pair of an old and a new kind with a +
-SAFE = re.compile(r"ML[-_]?KEM|(ML|SLH|FN)[-_]?DSA|Kyber|Dilithium|SNTRUP|SPHINCS", re.IGNORECASE)
+SAFE = re.compile(r"(?:ML[-_]?KEM|Kyber)(?:[-_]?(?:512|768|1024))?|(?:ML|SLH|FN)[-_]?DSA|Dilithium|SNTRUP(?:761)?|SPHINCS", re.IGNORECASE)
+# Blank only the post-quantum piece where it stands. A classical name beside it still counts; a mixed name is no excuse by itself and needs its reviewed entry.
 # A name is a whole word, also inside of a longer one: newX25519, RSAKey, EcdsaP256. In NAMES the longer of two stands first: ECDHE, ECDH.
 FORMS = "|".join(f"({'|'.join([name.replace('-', '[-_]?'), *ALSO.get(name, [])])})" for name in NAMES)  # a group for each name
 WORD = re.compile(rf"(?:(?<![^\W_])|(?<=[^\W_A-Z])(?=[A-Z]))(?ai:{FORMS})(?:(?![^\W_])|(?=[A-Z][^\W\d_A-Z])|(?<=[a-z])(?=[A-Z]))")
@@ -121,7 +122,8 @@ def names_in(path, raw):
             text = without(text, comment, quotes)
     found = {}
     for number, line in enumerate(text.split("\n"), 1):
-        for hit in WORD.finditer(" ".join(run for run in RUN.findall(line) if not SAFE.search(run))):
+        # A post-quantum-looking piece hides only itself, not a classical name in the same token.
+        for hit in WORD.finditer(" ".join(SAFE.sub(" ", run) for run in RUN.findall(line))):
             found.setdefault(NAMES[hit.lastindex - 1], number)
     return found
 

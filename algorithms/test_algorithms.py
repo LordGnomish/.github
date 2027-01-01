@@ -92,23 +92,26 @@ class Names(Repository):
         self.finds({f"{name}-{number}.json": (word, {name}) for name, text in words.items() for number, word in enumerate(text.split())})
 
     def test_other_words_that_do_not_count(self):
-        # A number alone is no key, and a pair of an old and a new kind is safe in a name of Noise, too.
+        # A number alone is no key. Noise names still expose their classical component.
         self.finds({"a.json": ("wg_25519 25519 sha3_448 genrsakey RSA2048x es256kx nistp2560 mynoise_xx_25519", []),
-                    "b.json": ("Noise_XXhfs_25519+Kyber1024_ChaChaPoly_BLAKE2s Noise_XXhfs_448+ML-KEM-1024_AESGCM_SHA512", [])})
+                    "b.json": ("Noise_XXhfs_25519+Kyber1024_ChaChaPoly_BLAKE2s", {"X25519"}),
+                    "c.json": ("Noise_XXhfs_448+ML-KEM-1024_AESGCM_SHA512", {"X448"})})
 
     def test_safe_names_do_not_count(self):
-        self.finds({"s1.json": ("X25519MLKEM768 mlkem768x25519-sha256 ML-DSA-65", []),
-                    "s2.json": ("X25519MLKEM768:X25519", {"X25519"}),
-                    "s3.json": ("X25519, MLKEM768", {"X25519"}),
-                    "plus.json": ("X25519+MLKEM768", {"X25519"}),
-                    "s4.json": ("ml_dsa MlDsa65 SLH-DSA SecP256r1MLKEM768", []),
-                    "s5.json": ("sntrup761x25519-sha512@openssh.com", []),
-                    # In these the old name is a whole word, so only the safe one beside it keeps it away.
-                    "s6.json": ("P256_MLKEM768 x25519-ml-kem rsa-mldsa44 rsa_slhdsa RSA-FNDSA FN-DSA", []),
-                    "s7.json": ("X25519Kyber768 ed25519_dilithium2 sntrup761-x25519 SPHINCS-RSA", [])})
+        # Pure PQ names do not identify a classical algorithm. Mixed names identify
+        # each classical component; a separately reviewed context can permit its use.
+        examples = {
+            "X25519MLKEM768": {"X25519"}, "mlkem768x25519-sha256": {"X25519"}, "ML-DSA-65": set(),
+            "X25519MLKEM768:X25519": {"X25519"}, "X25519, MLKEM768": {"X25519"},
+            "X25519+MLKEM768": {"X25519"}, "ml_dsa": set(), "MlDsa65": set(), "SLH-DSA": set(),
+            "SecP256r1MLKEM768": {"secp256r1"}, "sntrup761x25519-sha512@openssh.com": {"X25519"},
+            "P256_MLKEM768": {"P-256"}, "x25519-ml-kem": {"X25519"}, "rsa-mldsa44": {"RSA"},
+            "rsa_slhdsa": {"RSA"}, "RSA-FNDSA": {"RSA"}, "FN-DSA": set(),
+            "X25519Kyber768": {"X25519"}, "ed25519_dilithium2": {"Ed25519"},
+            "sntrup761-x25519": {"X25519"}, "SPHINCS-RSA": {"RSA"},
+        }
+        self.finds({f"mixed-{number}.json": (text, names) for number, (text, names) in enumerate(examples.items())})
 
-
-class Files(Repository):
     def test_which_files(self):
         ignored = """docs/B.TXT a.md a.markdown a.rst a.adoc notice-more LICENSE Licence-MIT COPYING
             x/package-lock.json a.lock a.lockb a.lockfile go.sum a.lock.json a-lock.yaml npm-shrinkwrap.json Package.resolved
