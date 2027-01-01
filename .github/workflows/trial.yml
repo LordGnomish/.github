@@ -5,6 +5,19 @@ on:
 permissions:
   contents: read
 jobs:
+  question:
+    name: The question about C, on ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B trial/question.py
   small:
     name: A small repository, ${{ matrix.case }} (${{ matrix.machine }})
     runs-on: ${{ matrix.machine }}
@@ -13,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [ubuntu-24.04]
-        case: [hides, lonely, build-rs, macro, other-script, wrapper, links, gzip, project, c-runs, c-programs, c-conditions, c-gaps]
+        case: [hides, lonely, build-rs, macro, other-script, wrapper, links, gzip, project, c-runs, c-programs, c-conditions, c-gaps, capitals]
         include:
           - machine: ubuntu-26.04
             case: c-runs
@@ -27,23 +40,31 @@ jobs:
           persist-credentials: false
       - run: python3 -B trial/last.py ${{ matrix.case }}
   copies:
-    name: A copy of ${{ matrix.repository }} (${{ matrix.ref }}${{ matrix.patch }})
+    name: A copy of ${{ matrix.repository }} (${{ matrix.ref }}${{ matrix.more }}${{ matrix.part }}) ${{ matrix.machine }}
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 60
+    env:
+      PART: ${{ matrix.part }}
     strategy:
       fail-fast: false
       matrix:
         machine: [ubuntu-24.04]
         repository: [cave-smart-home, cave-portal, cave-ios, evcc-rattle, evcc-blood, cave-smart-home-blood, homelab-mcp-rattle, homelab-mcp-blood]
         ref: [main]
-        patch: [""]
+        more: [""]
+        part: [""]
         include:
-          - {machine: ubuntu-26.04, repository: cave-smart-home-blood, ref: main, patch: ""}
-          - {machine: ubuntu-26.04, repository: evcc-blood, ref: main, patch: ""}
-          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: main, patch: " after the patch"}
-          - {machine: ubuntu-24.04, repository: cave-smart-home-blood, ref: main, patch: " after the patch"}
-          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: refs/pull/155/merge, patch: ""}
-          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: refs/pull/158/merge, patch: ""}
+          - {machine: ubuntu-26.04, repository: cave-smart-home-blood, ref: main, more: "", part: ""}
+          - {machine: ubuntu-26.04, repository: evcc-blood, ref: main, more: "", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: main, more: "after the patch", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home-blood, ref: main, more: "after the patch", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-portal, ref: main, more: "after the patch", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: refs/pull/155/merge, more: "", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: refs/pull/158/merge, more: "", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home-blood, ref: main, more: "without entries", part: trial/part4}
+          - {machine: ubuntu-24.04, repository: evcc-blood, ref: main, more: "without entries", part: trial/part4}
+          - {machine: ubuntu-26.04, repository: cave-smart-home-blood, ref: main, more: "without entries", part: trial/part4}
+          - {machine: ubuntu-26.04, repository: evcc-blood, ref: main, more: "without entries", part: trial/part4}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,7 +76,7 @@ jobs:
           path: copy
           fetch-depth: 2
           persist-credentials: false
-      - run: python3 -B trial/last.py copy-of-${{ matrix.repository }}${{ matrix.patch }}
+      - run: python3 -B trial/last.py copy-of-${{ matrix.repository }} "${{ matrix.more }}"
   our-own:
     name: A copy of .github
     runs-on: ubuntu-24.04

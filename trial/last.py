@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CHECK = HERE.parent / "code-scan" / "code_scan.py"
+CHECK = HERE.parent / os.environ.get("PART", "") / "code-scan" / "code_scan.py"
 MARKS = Path("/tmp/marks")
 LIST = ".github/code-scan.toml"
 PULL = "refs/pull/1/merge"
@@ -28,7 +28,7 @@ PROJECT = json.dumps({"sysroot": "tools", "sysroot_src": "tools/lib", "crates": 
 
 def entry(kind, *words):
     names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",), "unread": ("path", "sha256"), "hidden": ("path", "behind"), "runs": ("path", "sha256")}[kind]
-    day = datetime.date.today() + datetime.timedelta(days=10)
+    day = datetime.datetime.now(datetime.UTC).date() + datetime.timedelta(days=10)
     return f"[[{kind}]]\n" + "".join(f"{name} = {json.dumps(word)}\n" for name, word in zip(names, words)) + f'reason = "Only a trial."\nwaits_until = {day}\n'
 
 
@@ -73,6 +73,7 @@ CASES = {
     "c-conditions": [({"a.c": hole("a") + "#ifdef NOT_THERE\nint x;\n#else\nint y;\n#endif\n#if defined(__linux__) && \\\n    !defined(NOT_THERE)\nint z;\n#elif defined(OTHER)\nint o;\n#else\nint e;\n#endif\n#if 0\n#ifdef INSIDE\nint i;\n#endif\n#endif\n#if defined(A) && \\\n    defined(B)\nint m;\n#endif\n"}, None),
                      ({LIST: entry("hidden", "a.c", "#ifdef NOT_THERE") + entry("hidden", "a.c", "#if 0") + entry("hidden", "a.c", "#ifdef INSIDE")}, None)],
     "c-gaps": [({"a.c": '#include "used.h"\n#include <not/there.h>\n' + hole("a"), "used.h": "int f(void);\n", "unused.h": "int g(void);\n", "x.C": "int c;\n", "y.inl": "int i;\n", "syntax.c": "int f( {\n", "\u00fc b.cpp": "int u;\n"}, None)],
+    "capitals": [({"a.PY": "import os\nimport sys\nos.system(sys.argv[1])\n", "b.JS": "", "c.TS": "", "d.RS": "fn main() {}\n", "e.C": "", ".github/workflows/f.YML": ""}, None)],
     "links": [({"Cargo.toml": CARGO, "src/main.rs": HOLE, "notes.txt": BUILD, "build.rs": "-> notes.txt", "settings/config.toml": WRAPPER, ".cargo": "-> settings", "wrapper.sh": SCRIPT.replace("NAME", "wrapper") + 'exec "$@"\n'}, None)],
     "gzip": [({"gzip.py": 'open("/tmp/ran-gzip", "w")\n', "struct.py": 'open("/tmp/ran-struct", "w")\n', "a.py": "print(1)\n", "b.py": "print(\n"}, None)],
     "project": [({"src/main.rs": HOLE, "rust-project.json": PROJECT, "tools/libexec/rust-analyzer-proc-macro-srv": SCRIPT.replace("NAME", "server"), "tools/bin/rustc": SCRIPT.replace("NAME", "rustc") + 'exec rustc "$@"\n',
@@ -108,10 +109,12 @@ if name.startswith("copy-of-"):
     folder, repository = HERE.parent / "copy", name.removeprefix("copy-of-")
     subprocess.run(["git", "-C", folder, "log", "-1", "--format=%H %cI"], check=True)
     wanted, patch = repository, None
-    if len(sys.argv) > 2:  # the time after the patch
+    if "after the patch" in sys.argv[2:]:
         wanted, patch = f"{repository}.after-the-patch", HERE / "entries" / f"{repository}-repairs.patch"
         subprocess.run(["git", "-C", folder, "apply", "--index", patch], check=True)
     entries = HERE / "entries" / f"{wanted}.toml"
+    if "without entries" in sys.argv[2:]:
+        entries = HERE / "nothing"
     commit(folder, {LIST: entries.read_text()} if entries.exists() else {})
     print(f"=== a pull request that brings the entries{' and the patch' if patch else ''}", flush=True)
     check(folder, PULL)

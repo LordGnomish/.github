@@ -1,0 +1,26 @@
+diff --git a/deployment/no_inline.py b/deployment/no_inline.py
+index 6465610..a6010cb 100644
+--- a/deployment/no_inline.py
++++ b/deployment/no_inline.py
+@@ -3,7 +3,7 @@
+ import argparse, hashlib, re, sys
+ from pathlib import Path
+ 
+-SCRIPT = re.compile(r"<script([^>]*)>(.*?)</script>", re.DOTALL)
++SCRIPT = re.compile(r"<script([^>]*)>(.*?)</script[^>]*>", re.DOTALL | re.IGNORECASE)  # all ways that a browser takes
+ 
+ def plan_page(page):
+     """Gives back (new page text, script text, file name) for one freshly built page."""
+diff --git a/scripts/test_deployment_headers.py b/scripts/test_deployment_headers.py
+index d27714f..34434f1 100644
+--- a/scripts/test_deployment_headers.py
++++ b/scripts/test_deployment_headers.py
+@@ -166,7 +166,7 @@ class Headers(unittest.TestCase):
+         for name, page in self.pages.items():
+             with self.subTest(name=name):
+                 path = self.root / name
+-                path.write_text(re.sub(r'<script src="[^"]*"></script>', '<script>alert(1)</script>', page))
++                path.write_text(re.sub(r'<script src="[^"]*">', '<script>alert(1)', page))
+                 self.assertRaises(ValueError, h.build_contract, self.root)
+                 path.write_text(page)
+ 

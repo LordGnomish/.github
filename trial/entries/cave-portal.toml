@@ -1,0 +1,15 @@
+# What the check code-scan of LordGnomish/.github lets through here, and why. Its code_scan.py says how an entry has to look.
+
+[[finding]]
+rule = "py/bad-tag-filter"
+path = "deployment/no_inline.py"
+place = "fdaede1ab83b43f:1"
+reason = "It only moves the one script of a page that we have built, and headers.py refuses every page that still has one in it."
+waits_until = 2027-01-20
+
+[[finding]]
+rule = "py/bad-tag-filter"
+path = "scripts/test_deployment_headers.py"
+place = "46b181dbbe06be01:1"
+reason = "The test puts a script into its own page, to see that headers.py refuses it."
+waits_until = 2027-01-20

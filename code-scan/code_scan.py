@@ -92,11 +92,6 @@ def tracked_files():
     return [line.partition("\t")[2] for line in lines if line.startswith("100")]
 
 
-def checksum_of(path):
-    """The SHA-256 of a file of HEAD."""
-    return hashlib.sha256(git("cat-file", "blob", f"HEAD:{path}")).hexdigest()
-
-
 def by_language(files):
     groups = {}
     for path in files:
@@ -154,26 +149,32 @@ class Report:
             self.notes.append(f"{LIST}: the entry for {' '.join(key[1:])} is used: {self.entries[key]['reason']}")
         self.needed.add(key)
 
+    def needs_for_this_content(self, sentence, kind, path):
+        """The same for an entry that has the checksum of the file, so a changed file needs a new one."""
+        checksum = hashlib.sha256(git("cat-file", "blob", f"HEAD:{path}")).hexdigest()
+        self.needs(f"{sentence}. Its SHA-256 is {checksum}", kind, path, checksum)
+
+    def is_left_out(self, path, line, behind):
+        self.needs(f"{path}:{line} CodeQL leaves out what stands behind {behind}", "hidden", path, behind)
+
     def look_at_rust(self, files, source):
         """Red is code that CodeQL leaves out, and what would run while it looks. Says whether CodeQL may start."""
         for path in [path for path in files if path.endswith(".rs")]:
             for behind, line in rust.hidden((source / path).read_bytes().decode(errors="replace")).items():
-                self.needs(f"{path}:{line} CodeQL leaves out what stands behind {behind}", "hidden", path, behind)
+                self.is_left_out(path, line, behind)
         before = len(self.red)
         for path in rust.started(files, source):
-            checksum = checksum_of(path)
-            self.needs(f"{path} runs while CodeQL looks, so its answer proves nothing. Its SHA-256 is {checksum}", "runs", path, checksum)
+            self.needs_for_this_content(f"{path} runs while CodeQL looks, so its answer proves nothing", "runs", path)
         return len(self.red) == before
 
     def look_at_answer(self, language, files, read, half, broken, left, findings):
         for (path, behind), line in sorted(left.items()):
-            self.needs(f"{path}:{line} CodeQL leaves out what stands behind {behind}", "hidden", path, behind)
+            self.is_left_out(path, line, behind)
         for path in [path for path in files if path not in read]:
             why = (half | broken).get(path, "").rpartition(" with message ")[2]
             sentence = f"CodeQL has not read {path}" + (f": {why}" if why else "")
             if language == "rust" and path not in broken:
-                checksum = checksum_of(path)
-                self.needs(f"{sentence}. Its SHA-256 is {checksum}", "unread", path, checksum)
+                self.needs_for_this_content(sentence, "unread", path)
             elif language == "actions" and not WORKFLOW.fullmatch(path):  # an action need not be read
                 self.notes.append(sentence)
             else:

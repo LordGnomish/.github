@@ -1,8 +1,8 @@
 """What is special about C and C++: CodeQL sees only one build, and it does not follow a function that is there twice.
 
 It starts no build, and nothing of the repository runs. It sees what gcc compiles without any -D, and leaves out without a word what
-stands behind another #if, #ifdef or #else. And it never looks into a function that several files have: with two programs in a
-repository no finding can come out of a main. Each of them needs an entry, as the red sentence says it:
+stands behind another #if, #ifdef or #else. And it follows no value through a function that several files have: with two programs in a
+repository it finds nothing that comes in through a main. Each of them needs an entry, as the red sentence says it:
 
     [[hidden]]
     path = "src/clock.c"
