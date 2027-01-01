@@ -49,10 +49,10 @@ jobs:
     steps:
       - uses: LordGnomish/.github/tests-stay@COMMIT
 
-  documents:
+  algorithms:
     runs-on: MACHINE
     steps:
-      - uses: LordGnomish/.github/documents@COMMIT
+      - uses: LordGnomish/.github/algorithms@COMMIT
 
   gates:
     runs-on: MACHINE
