@@ -16,7 +16,7 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **No test goes away in silence:** `tests-stay/` is red when a pull request loses a test, or when a test gets a new reason to be skipped. Whoever does that on purpose says why in `.github/tests-gone.toml`, in the same pull request.
 
-**`code-scan/` lets CodeQL read all code of a repository.** It is red for every finding that `.github/code-scan.toml` does not excuse, and also when CodeQL has not read everything.
+**Code in Rattle:** `rattle/` is only for a repository that has some, so it is not in `gates/caller.yml`. Such a repository calls it in a workflow of its own, in a job with 60 minutes that may only read. The check compiles and proves every crate, runs the tests, and plants a mistake for each `ensures`, which the prover has to refuse. Of `requires` and `#[total]` it only compares the number, and no mistake shows that one of them refuses anything. `tests/native.tests` in that repository names what has to be there. The first lines of `rattle/rattle.py` say how that list looks and what green means.
 
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.
