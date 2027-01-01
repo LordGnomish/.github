@@ -311,8 +311,6 @@ def problems(name, spec):
         found.append("a test is expected to fail")
     if result["failures"] or result["errors"]:
         found.append("its tests do not pass")
-    if not found:
-        print(f"{name}: each of these has run:", *result["ran"], sep="\n    ")
     return found
 
 
