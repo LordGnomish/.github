@@ -49,6 +49,11 @@ jobs:
     steps:
       - uses: LordGnomish/.github/tests-stay@COMMIT
 
+  planted:
+    runs-on: MACHINE
+    steps:
+      - uses: LordGnomish/.github/planted@COMMIT
+
   gates:
     runs-on: MACHINE
     env:
