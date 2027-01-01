@@ -347,6 +347,8 @@ def lock_problems(lock, doc, excused):
 
 
 CARGO_TOOLS = ("/usr/bin/cargo", "/usr/local/bin/cargo")  # pinned places, never the PATH of the caller
+# GitHub's Ubuntu runners keep cargo in the rustup toolchain of the runner user, not in /usr/bin.
+CARGO_TOOLCHAINS = ("/home/runner/.rustup/toolchains", "/usr/local/rustup/toolchains", "/usr/share/rust/.rustup/toolchains")
 PROOF_FILES = 20000
 PROOF_BYTES = 64 * 1024 * 1024
 PROOF_OUTPUT = 8 * 1024 * 1024
@@ -354,8 +356,11 @@ PROOF_OUTPUT = 8 * 1024 * 1024
 
 def cargo_tool():
     """The pinned cargo, or None. A link is followed, and what it leads to has to be a program."""
-    for place in CARGO_TOOLS:
-        real = Path(place).resolve()
+    places = [Path(place) for place in CARGO_TOOLS]
+    for folder in CARGO_TOOLCHAINS:
+        places += sorted(Path(folder).glob("*/bin/cargo"))
+    for place in places:
+        real = place.resolve()
         if real.is_file() and os.access(real, os.X_OK):
             return str(real)
     return None
