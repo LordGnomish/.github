@@ -1,6 +1,7 @@
 """Is the check red when it should be, and for exactly this reason? played.py says how the played osv-scanner is told what to do."""
 
 import datetime
+import unittest
 import json
 import os
 import shutil
@@ -8,7 +9,9 @@ import socket
 import threading
 from pathlib import Path
 
-from played import HERE, LIST, SCANNER, TODAY, Played, cargo, day, entry, npm, sha256
+import licences
+import manifests
+from played import HERE, LIST, SCANNER, TODAY, Played, cargo, day, entry, joined, npm, sha256
 
 GOOD = "Apache-2.0,MIT,MIT-0,BSD-2-Clause,BSD-3-Clause,ISC,Zlib,0BSD,CC0-1.0,Unlicense,Unicode-3.0,BSL-1.0,MPL-2.0"
 WORDS = ["scan", "source", "--all-packages", "--allow-no-lockfiles", f"--licenses={GOOD}", "--format=json", "--verbosity=info"]
@@ -81,14 +84,16 @@ class TheLockFiles(Played):
         text += "Big_and..Small == 1.0 \\\n    --hash=sha256:a \\\n    --hash=sha256:b  # via\n"
         text += "more[a, b]==2.0+cpu ; python_version > '3' --hash=sha256:a\n"
         copies = dict.fromkeys(("a/package-lock.json", "b/npm-shrinkwrap.json"), json.dumps({"packages": web}))
-        copies |= {"c/Cargo.lock": cargo("fine") + cargo("good", source="sparse+https://index.crates.io/"), "constraints.txt": PIP}
+        copies |= {"c/Cargo.lock": joined(cargo("fine"), cargo("good", source="sparse+https://index.crates.io/")), "constraints.txt": PIP}
         copies |= {"dev-requirements.txt": f"\n-c ./constraints.txt\n-e .\n-e own/part[more]\n{PIP}\n{PIP}", "requirements.txt": text}
         copies |= {"requirements/any.txt": PIP, "sub/requirements-all.txt": "\n--pre -r ../requirements.txt\n--editable ../own"}
         files = dict(copies)  # only a -r at the beginning of a line is not in a copy: osv-scanner would look there for the file behind it
         files["dev-requirements.txt"] = "-r requirements.txt" + files["dev-requirements.txt"]
         files["sub/requirements-all.txt"] = "  -r \\\n  ../requirements/any.txt" + files["sub/requirements-all.txt"]
         said = [f"{path}: {number} libraries, MIT {number}" for path, number in zip(files, (5, 5, 2, 1, 1, 2, 1), strict=False)]
-        self.expect([], files, said=[*said, "sub/requirements-all.txt: 0 libraries", LAST])
+        # good comes from the sparse index, and the vendored source of the fixture cannot stand in for that index
+        sparse = ["c/Cargo.toml: the frozen locked Cargo resolution failed: error: the lock file …"]
+        self.expect(sparse, files, said=[*said, "sub/requirements-all.txt: 0 libraries", LAST])
         [[words, texts]] = self.calls
         folders = {Path(word.removeprefix("--lockfile=")).parent for word in words[7:]}
         self.assertEqual((words[:7], len(folders), texts), (WORDS, 8, [*copies.values()]))
@@ -105,27 +110,35 @@ class TheLockFiles(Played):
         web["node_modules/a/node_modules/own"] = {"version": "1", "inBundle": True, "resolved": "z"}
         places |= {"inside": places["any"], "own": "z"} | dict.fromkeys(("part", "top"), "the lock file has no address")
         fork = f"git+https://example.com/fork?branch={OTHER}#{COMMIT}"
-        files = {"Cargo.lock": cargo("fine") + cargo("fork", source=fork), "package-lock.json": json.dumps({"packages": web})}
+        files = {"Cargo.lock": joined(cargo("fine"), cargo("fork", source=fork)), "package-lock.json": json.dumps({"packages": web})}
         names = {f"package-lock.json: {name} 1": where for name, where in places.items()} | {"Cargo.lock: fork 1.0.0": fork}
         reasons = [foreign(name, where) for name, where in names.items()]
         said = ["Cargo.lock: 2 libraries, MIT 1, UNKNOWN 1", "package-lock.json: 13 libraries, MIT 2, UNKNOWN 11", LAST]
-        self.expect(reasons, files, said=said)
+        frozen = ["Cargo.toml: the frozen locked Cargo resolution failed: error: the lock file …"]
+        self.expect([*reasons, *frozen], files, said=said)
         text = entry(name="fork", licence=f"UNKNOWN, from {fork}")
         for name, where in places.items():
             text += entry(lock="package-lock.json", name=name, version="1", licence=f"UNKNOWN, from {where}")
-        self.expect([], files | {LIST: text}, said=said)
+        self.expect(frozen, files | {LIST: text}, said=said)
 
     def test_an_entry_for_another_place(self):
         """One name and one version from four places are four libraries. An entry is for one of them, and one without a place for none."""
         places = "registry+https://example.com/index", *(f"git+https://example.com/fork#{commit}" for commit in (COMMIT, OTHER))
-        files = {"Cargo.lock": cargo("strange") + "".join(cargo("strange", source=place) for place in places)}
+        files = {"Cargo.lock": joined(cargo("strange"), *(cargo("strange", source=place) for place in places))}
         reasons = [*(foreign("Cargo.lock: strange 1.0.0", place) for place in places), unlisted("strange")]
         for number, licence in enumerate([*(f"UNKNOWN, from {place}" for place in places), "GPL-3.0-only", "UNKNOWN"]):
             with self.subTest(licence=licence):
                 waits = [f"{LIST}: the entry for Cargo.lock strange 1.0.0 UNKNOWN waits until {TODAY}"] * (number == 4)
                 left = [reason for place, reason in enumerate(reasons) if place != number]
                 said = [*waits, "Cargo.lock: 4 libraries, GPL-3.0-only 1, UNKNOWN 3", LAST]
-                self.expect(left, files | {LIST: entry(licence=licence)}, said=said)
+        ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge strange, and it does not name exactly one package. …",
+                     "Cargo.toml: the frozen locked Cargo resolution failed: error: failed to parse lock file at: …"]
+        for number, licence in enumerate([*(f"UNKNOWN, from {place}" for place in places), "GPL-3.0-only", "UNKNOWN"]):
+            with self.subTest(licence=licence):
+                waits = [f"{LIST}: the entry for Cargo.lock strange 1.0.0 UNKNOWN waits until {TODAY}"] * (number == 4)
+                left = [reason for place, reason in enumerate(reasons) if place != number]
+                said = [*waits, "Cargo.lock: 4 libraries, GPL-3.0-only 1, UNKNOWN 3", LAST]
+                self.expect([*left, *ambiguous], files | {LIST: entry(licence=licence)}, said=said)
 
     def test_one_library_and_none(self):
         files = FINE | {"a/Cargo.lock": cargo(), "b/Cargo.lock": "", "requirements.txt": "# nothing"}
@@ -148,7 +161,12 @@ class TheLockFiles(Played):
         files = {f"{number}/Cargo.lock": text for number, text in enumerate([*crates, "a = " + "[" * 5000])}
         files |= {f"{number}/package-lock.json": text for number, text in enumerate(webs)}
         files |= {"requirements.txt": b"\xff", "a/requirements.txt": f"# coding: utf-7\n{PIP}"}  # for pip +AAo- is a new line there
-        self.expect([f"{path} cannot be read: …" for path in files], files | FINE, said=[ONE, LAST])
+        unreadable = [f"{path} cannot be read: …" for path in files]
+        # the Cargo check reads the same lock files again, and an inventory that is no list of records is red there too
+        unreadable += [f"{number}/Cargo.lock: nobody can read {number}/Cargo.lock (…" for number in (0, 1, 7)]
+        unreadable += [f"{number}/Cargo.lock: {number}/Cargo.lock has a package list that is no list of records. …" for number in (2, 3)]
+        unreadable += [f"{number}/Cargo.lock: {number}/Cargo.lock has a package that is no record with a name and a version as text. …" for number in (4, 6)]
+        self.expect(unreadable, files | FINE, said=[ONE, LAST])
 
     def test_requirements_that_leave_something_open(self):
         lines = ["six", "six>=1.0", "six==1.*", "six==v1.0", "six==1.0,<2", "six===1.0", "six==1.0 1", "six @ https://example.com", "./own"]
@@ -176,11 +194,16 @@ class TheManifests(Played):
         files |= {"Package.swift": '  // .package(url: "any")\n.package(path: "any"), url: Any', "Gemfile": "source 'any'\n# gem 'any'"}
         files |= {"MODULE.bazel": "module(name = 'any')\n# bazel_dep(name = 'any')", "Pipfile": "[packages]\n# any\n\n[any]\na = '3'"}
         files |= {"composer.json": '{"require": {"php": "8", "ext-any": "*"}, "a/b": "1"}', "requirements.in": "# why\n\n"}
-        self.expect([], files, said=["no lock file, and no manifest that names a library"], address=NOWHERE)
+        self.expect(["Cargo.toml: the owning workspace of Cargo.toml has no Cargo.lock. …"], files,
+                    said=["no lock file, and no manifest that names a library"], address=NOWHERE)
 
     def test_a_manifest_that_names_a_library(self):
         files = {f"{number}/{name}": text for name, texts in NAMING.items() for number, text in enumerate(texts)}
-        self.expect([unlocked(path, text) for path, text in files.items()], files, said=[], address=NOWHERE)
+        reasons = [unlocked(path, text) for path, text in files.items()]
+        # The Cargo reasons keep their full SHA-256, and say in addition that the owning workspace has no lock file.
+        reasons = [reason.replace(". Its SHA-256", f"; the owning workspace of {path} has no {path[:-len('Cargo.toml')]}Cargo.lock. Its SHA-256")
+                   if path.endswith("Cargo.toml") else reason for path, reason in zip(files, reasons)]
+        self.expect(reasons, files, said=[], address=NOWHERE)
 
     def test_which_lock_file_is_enough(self):
         """One beside the manifest, and for some kinds one above it. Never one below it, or in a folder with nearly the same name."""
@@ -195,6 +218,17 @@ class TheManifests(Played):
                 files |= dict.fromkeys(paths, text) | dict.fromkeys(locks, read.get(lock, PIP if lock.endswith(".txt") else "any"))
                 reasons += [unlocked(path, text) for path in paths[2 if lock in above.split() else 1 :]]
                 entries += [entry("file", path=path, sha256=sha256("any")) for path in locks if files[path] == "any"]
+        reasons = [reason.replace(". Its SHA-256", f"; the owning workspace of {reason.split(':', 1)[0]} has no "
+                                  f"{reason.split(':', 1)[0][:-len('Cargo.toml')]}Cargo.lock. Its SHA-256")
+                   if "Cargo.toml:" in reason else reason for reason in reasons]
+        reasons += ["0/Cargo.lock-b/deep/Cargo.toml: the frozen locked Cargo resolution failed: error: failed to parse manifest at "
+                    f"`0/Cargo.lock-b/Cargo.toml`. Its SHA-256 is {sha256('[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nfine = "=1.0.0"\n')}",
+                    "0/Cargo.lock/Cargo.toml: 0/Cargo.lock/Cargo.toml names no package and no workspace; the frozen locked Cargo resolution "
+                    f"failed: error: failed to parse manifest at `0/Cargo.lock/Cargo.toml`. Its SHA-256 is {sha256(NAMING['Cargo.toml'][0])}",
+                    "0/Cargo.lock/deep/er/Cargo.toml: the owning workspace of 0/Cargo.lock/deep/er/Cargo.toml has no 0/Cargo.lock/deep/er/Cargo.lock. "
+                    f"Its SHA-256 is {sha256(NAMING['Cargo.toml'][0])}",
+                    "0/Cargo.lock/Cargo.lock: 0/Cargo.lock/Cargo.lock has ours 0.1.0 with no source, and no tracked manifest owns it. "
+                    f"Its SHA-256 is {sha256(cargo('fine'))}"]
         self.expect(reasons, files | {LIST: "".join(entries)})
 
     def test_a_lock_file_that_is_not_enough(self):
@@ -204,14 +238,24 @@ class TheManifests(Played):
         reasons = [unlocked(path, files[path]) for path in ("Cargo.toml", "a/a-requirements.in", "pyproject.toml")]
         files |= {"bad/Cargo.lock": "[[", "bad/Cargo.toml": NAMING["Cargo.toml"][0]}
         said = ["Cargo.lock: 0 libraries", *(f"{path}: 1 libraries, MIT 1" for path in ("a/requirements.txt", "constraints.txt")), LAST]
-        self.expect([*reasons, "bad/Cargo.lock cannot be read: …"], files, said=said)
+        reasons = [reason.replace(". Its SHA-256", "; Cargo.toml names no package and no workspace; the frozen locked Cargo resolution failed: "
+                                  f"error: failed to parse manifest at `Cargo.toml`. Its SHA-256")
+                   if reason.startswith("Cargo.toml:") else reason for reason in reasons]
+        more = [f"bad/Cargo.lock: nobody can read bad/Cargo.lock (TOMLDecodeError: Invalid initial character for a key part (at end of document)). "
+                f"Its SHA-256 is {sha256('[[')}",
+                f"bad/Cargo.toml: bad/Cargo.toml names no package and no workspace. Its SHA-256 is {sha256(NAMING['Cargo.toml'][0])}",
+                f"Cargo.lock: Cargo.lock has ours 0.1.0 with no source, and no tracked manifest owns it. Its SHA-256 is {sha256(cargo())}"]
+        self.expect([*reasons, "bad/Cargo.lock cannot be read: …", *more], files, said=said)
 
     def test_a_manifest_that_nobody_can_read(self):
         """With a lock file for it nobody has to, and that can lie at the top."""
         texts = {"Cargo.toml": ["[[", "a = " + "[" * 5000], "package.json": ["{", "[]", "[" * 99999], "Gemfile": [b"\xff"]}
         files = {f"{number}/{name}": text for name, some in texts.items() for number, text in enumerate(some)}
         self.expect([f"{path}: nobody can read which libraries it names (…" for path in files], files, said=[], address=NOWHERE)
-        self.expect([], FINE | {"Cargo.toml": "[[", "deep/er/Cargo.toml": "[["}, said=[ONE, LAST])
+        # A lock file beside it does not make an unreadable Cargo.toml readable, and then nothing owns the package ours.
+        malformed = [f"{path}: nobody can read which libraries it names (…" for path in ("Cargo.toml", "deep/er/Cargo.toml")]
+        malformed += ["Cargo.lock: Cargo.lock has ours 0.1.0 with no source, and no tracked manifest owns it. …"]
+        self.expect(malformed, FINE | {"Cargo.toml": "[[", "deep/er/Cargo.toml": "[["}, said=[ONE, LAST])
 
 
 class TheAnswer(Played):
@@ -349,7 +393,7 @@ class TheExceptions(Played):
         reasons += [f"{LIST}: the entry for Cargo.lock in31 1.0.0 GPL-3.0-only may wait for 30 days at most"]
         said = [f"{LIST}: the entry for Cargo.lock in{number} 1.0.0 GPL-3.0-only waits until {day(number)}" for number in (0, 30)]
         files = {"Cargo.lock": cargo("strange", "half-good"), "bad/Cargo.lock": "[[", LIST: text}
-        self.expect(reasons, files, said=[*said, "Cargo.lock: 2 libraries, GPL-3.0-only 2, MIT 1", LAST])
+        self.expect([*reasons, "bad/Cargo.lock: nobody can read bad/Cargo.lock (…"], files, said=[*said, "Cargo.lock: 2 libraries, GPL-3.0-only 2, MIT 1", LAST])
 
     def test_a_list_that_is_not_right(self):
         changes = {"more": "x"}, {"reason": None}, {"reason": " "}, {"version": 1}, {"licence": ""}
@@ -370,7 +414,7 @@ class TheRealOne(Played):
         copy = os.environ.get("OSV_SCANNER")
         places = [f"git+https://example.com/itoa#{COMMIT}", f"git+ssh://git@example.com/ms.git#{COMMIT}"]
         web = {"node_modules/ms": npm("ms", version="2.1.3"), "node_modules/a/node_modules/ms": {"version": "2.1.3", "resolved": places[1]}}
-        files = {"Cargo.lock": cargo("itoa", "wasmtime", "webpki-roots") + cargo("itoa", source=places[0])}
+        files = {"Cargo.lock": joined(cargo("itoa", "wasmtime", "webpki-roots"), cargo("itoa", source=places[0]))}
         files |= {"package-lock.json": json.dumps({"packages": web}), "requirements.txt": "Six==1.16.0 --hash=sha256:a"}
         reasons = [unlisted("wasmtime", "Apache-2.0 WITH LLVM-exception"), unlisted("webpki-roots", "CDLA-Permissive-2.0")]
         reasons += [foreign("Cargo.lock: itoa 1.0.0", places[0]), foreign("package-lock.json: ms 2.1.3", places[1])]
@@ -378,4 +422,92 @@ class TheRealOne(Played):
         said += ["package-lock.json: 2 libraries, MIT 1, UNKNOWN 1", "requirements.txt: 1 libraries, MIT 1"]
         said += ["osv-scanner 2.8.1, SHA-256 57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f"]
         options = f"--scanner={Path(copy).resolve().as_uri()}" if copy else ""
+        reasons += ["Cargo.lock: Cargo.lock has the dependency edge itoa, and it does not name exactly one package. …",
+                    "Cargo.toml: the frozen locked Cargo resolution failed: error: the lock file …"]
         self.expect(reasons, files, said=said, options=options, **(os.environ | self.env))
+
+
+    def test_each_registry_keeps_its_own_identity(self):
+        """The same name and version from two registries are two libraries, through the scanner and through the exceptions."""
+        one, other = "registry+https://example.com/index", "registry+https://other.example/index"
+        files = {"Cargo.lock": joined(cargo("strange"), cargo("strange", source=one), cargo("strange", source=other))}
+        ambiguous = ["Cargo.lock: Cargo.lock has the dependency edge strange, and it does not name exactly one package. …",
+                     "Cargo.toml: the frozen locked Cargo resolution failed: …"]
+        both = [foreign("Cargo.lock: strange 1.0.0", place) for place in (one, other)]
+        said = ["Cargo.lock: 3 libraries, GPL-3.0-only 1, UNKNOWN 2", LAST]
+        self.expect([*both, unlisted("strange"), *ambiguous], files, said=said)
+        excused = files | {LIST: entry(licence=f"UNKNOWN, from {one}")}
+        self.expect([both[1], unlisted("strange"), *ambiguous], excused, said=said)
+
+class TheCargoWitnesses(unittest.TestCase):
+    """Each point of the Cargo HOLD has a case that is red, and a valid local project stays green."""
+
+    OURS = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n'
+    LOCK = '[[package]]\nname = "ours"\nversion = "0.1.0"\n'
+    SUM = "a" * 64
+
+    def findings(self, tomls, locks, tracked=None):
+        files = {**tomls, **locks, "src/lib.rs": ""} if tracked is None else tracked
+        return list(licences.cargo_findings(tomls, locks, set(), files))
+
+    def reasons(self, found):
+        return [why for _, why in found]
+
+    def test_a_valid_local_project_is_green(self):
+        found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK})
+        self.assertEqual(found, [])
+
+    def test_an_unreadable_manifest_is_red(self):
+        found = self.findings({"Cargo.toml": "[["}, {"Cargo.lock": self.LOCK})
+        self.assertTrue(any("nobody can read Cargo.toml" in why for why in self.reasons(found)), found)
+
+    def test_an_unreadable_lock_is_red(self):
+        found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": "[["})
+        self.assertTrue(any("nobody can read Cargo.lock" in why for why in self.reasons(found)), found)
+
+    def test_a_malformed_manifest_beside_a_lock_is_red(self):
+        found = list(manifests.without_lock({"Cargo.toml": "[["}, ["Cargo.lock"]))
+        self.assertTrue(any("nobody can read which libraries it names" in why for _, why in found), found)
+
+    def test_an_inventory_that_is_no_list_is_red(self):
+        found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": "package = 5\n"})
+        self.assertTrue(any("package list that is no list of records" in why for why in self.reasons(found)), found)
+
+    def test_a_package_that_is_no_record_is_red(self):
+        found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": "package = [5]\n"})
+        self.assertTrue(any("no record with a name and a version" in why for why in self.reasons(found)), found)
+
+    def test_a_crates_io_package_without_a_checksum_is_red(self):
+        lock = self.LOCK + '\n[[package]]\nname = "fine"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": lock})
+        self.assertTrue(any("checksum of fine 1.0.0" in why for why in self.reasons(found)), found)
+
+    def test_a_package_named_ours_without_a_manifest_is_red(self):
+        found = self.findings({}, {"Cargo.lock": self.LOCK})
+        self.assertTrue(any("ours 0.1.0 with no source, and no tracked manifest owns it" in why for why in self.reasons(found)), found)
+
+    def test_a_manifest_without_its_owning_lock_is_red(self):
+        found = self.findings({"Cargo.toml": self.OURS}, {})
+        self.assertTrue(any("has no Cargo.lock" in why for why in self.reasons(found)), found)
+
+    def test_a_path_dependency_that_leaves_the_repository_is_red(self):
+        toml = self.OURS + '\n[dependencies]\naway = { path = "../away" }\n'
+        found = self.findings({"Cargo.toml": toml}, {"Cargo.lock": self.LOCK})
+        self.assertTrue(any("path dependency away" in why for why in self.reasons(found)), found)
+
+    def test_a_path_dependency_inside_the_repository_is_checked(self):
+        toml = self.OURS + '\n[dependencies]\npart = { path = "part" }\n'
+        part = '[package]\nname = "part"\nversion = "0.1.0"\nedition = "2021"\n'
+        lock = self.LOCK + '\n[[package]]\nname = "part"\nversion = "0.1.0"\n'
+        tracked = {"Cargo.toml": toml, "Cargo.lock": lock, "src/lib.rs": "", "part/Cargo.toml": part, "part/src/lib.rs": ""}
+        found = self.findings({"Cargo.toml": toml, "part/Cargo.toml": part}, {"Cargo.lock": lock}, tracked)
+        self.assertFalse(any("path dependency" in why for why in self.reasons(found)), found)
+
+    def test_without_a_pinned_cargo_the_proof_fails_closed(self):
+        old = licences.CARGO_TOOLS
+        licences.CARGO_TOOLS = ("/nowhere/cargo",)
+        try:
+            found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK})
+        finally:
+            licences.CARGO_TOOLS = old
+        self.assertTrue(any("no pinned cargo" in why for why in self.reasons(found)), found)

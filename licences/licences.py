@@ -29,6 +29,7 @@ needs it, it waits until its day, and that is at most 30 days away. After that i
 import argparse
 import datetime
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -309,12 +310,12 @@ def lock_problems(lock, doc, excused):
             yield lock, f"{lock} has a [{table}] table, and that is not allowed"
     packages = doc.get("package", [])
     if not isinstance(packages, list):
-        pass
+        yield lock, f"{lock} has a package list that is no list of records"
         return
     seen = set()
     for one in packages:
         if not isinstance(one, dict) or not isinstance(one.get("name"), str) or not isinstance(one.get("version"), str):
-            pass
+            yield lock, f"{lock} has a package that is no record with a name and a version as text"
             continue
         source = one.get("source")
         if source is not None and not isinstance(source, str):
@@ -325,7 +326,7 @@ def lock_problems(lock, doc, excused):
             yield lock, f"{lock} has {one['name']} {one['version']} more than once"
         seen.add(key)
         if isinstance(source, str) and (lock, one["name"], one["version"], source) not in excused:
-            if source in CRATES and "checksum" in one and not HEX64.fullmatch(str(one.get("checksum") or "")):
+            if source in CRATES and not HEX64.fullmatch(one["checksum"] if isinstance(one.get("checksum"), str) else ""):
                 yield lock, f"the checksum of {one['name']} {one['version']} in {lock} is not a full lowercase SHA-256"
         refs = one.get("dependencies", [])
         if refs in (None, []):
@@ -345,46 +346,85 @@ def lock_problems(lock, doc, excused):
             yield lock, f"{lock} has the same dependency edge more than once"
 
 
-def frozen_proof(root, tomls, locks):
-    with tempfile.TemporaryDirectory(prefix="cargo-proof-") as tmp:
-        dest = Path(tmp)
-        for file, text in {**tomls, **locks}.items():
-            target = dest / file
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(as_bytes(text))
-            if file.endswith("Cargo.toml"):
-                src = target.parent / "src"
-                src.mkdir(exist_ok=True)
-                if not (src / "lib.rs").exists() and not (src / "main.rs").exists():
-                    (src / "lib.rs").write_text("")
-        run_at = dest / root if root else dest
-        if not (run_at / CARGO).is_file():
-            return "no Cargo.toml at the owning workspace for the frozen resolution"
-        try:
-            done = subprocess.run(
-                ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
-                cwd=run_at, capture_output=True, text=True, timeout=60,
-                env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "CARGO_HOME": str(Path.home() / ".cargo"),
-                     "CARGO_NET_OFFLINE": "true"},
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return f"the frozen Cargo resolution did not finish ({type(error).__name__})"
-        if done.returncode != 0:
-            lines = [line for line in (done.stderr or "").splitlines() if line.startswith("error")]
-            short = lines[0] if lines else "cargo metadata failed"
-            return f"the frozen locked Cargo resolution failed: {short}"
+CARGO_TOOLS = ("/usr/bin/cargo", "/usr/local/bin/cargo")  # pinned places, never the PATH of the caller
+PROOF_FILES = 20000
+PROOF_BYTES = 64 * 1024 * 1024
+PROOF_OUTPUT = 8 * 1024 * 1024
+
+
+def cargo_tool():
+    """The pinned cargo, or None. A link is followed, and what it leads to has to be a program."""
+    for place in CARGO_TOOLS:
+        real = Path(place).resolve()
+        if real.is_file() and os.access(real, os.X_OK):
+            return str(real)
     return None
 
 
-def cargo_findings(tomls, locks, excused):
+def frozen_proof(root, tracked, lock, lock_doc):
+    """Does the pinned cargo, offline and with its own empty home, resolve exactly what the lock file says?
+
+    It gets the tracked files as git has them, and no invented source. It fails closed when there is no pinned cargo,
+    when the files are too many, or when cargo does not end, and its answer counts only when the packages agree."""
+    tool = cargo_tool()
+    if tool is None:
+        return "there is no pinned cargo for the frozen resolution, so nothing proves the lock file"
+    if len(tracked) > PROOF_FILES or sum(len(one) for one in tracked.values()) > PROOF_BYTES:
+        return "the tracked files are too many for the frozen resolution, so nothing proves the lock file"
+    with tempfile.TemporaryDirectory(prefix="cargo-proof-") as tmp:
+        dest = Path(tmp) / "tree"
+        home = Path(tmp) / "home"
+        home.mkdir()
+        for file, data in tracked.items():
+            target = dest / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(as_bytes(data))
+        run_at = dest / root if root else dest
+        if not (run_at / CARGO).is_file():
+            return "no Cargo.toml at the owning workspace for the frozen resolution"
+        out, err = Path(tmp) / "out", Path(tmp) / "err"
+        try:
+            with open(out, "wb") as stdout, open(err, "wb") as stderr:
+                done = subprocess.run(
+                    [tool, "metadata", "--locked", "--offline", "--format-version", "1"],
+                    cwd=run_at, stdout=stdout, stderr=stderr, timeout=60,
+                    env={"PATH": "/usr/bin:/bin", "HOME": str(home), "CARGO_HOME": str(home / ".cargo"),
+                         "CARGO_NET_OFFLINE": "true", "CARGO_TERM_COLOR": "never"},
+                )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"the frozen Cargo resolution did not finish ({type(error).__name__})"
+        if out.stat().st_size > PROOF_OUTPUT or err.stat().st_size > PROOF_OUTPUT:
+            return "the frozen Cargo resolution answered too much, so nothing proves the lock file"
+        if done.returncode != 0:
+            lines = [line.strip() for line in err.read_text(errors="replace").splitlines() if line.strip().startswith("error")]
+            short = (lines[0] if lines else "cargo metadata failed").replace(f"{dest}/", "")
+            return f"the frozen locked Cargo resolution failed: {short}"
+        try:
+            answer = json.loads(out.read_bytes())
+            resolved = {(one["name"], str(one["version"]), one.get("source")) for one in answer["packages"]}
+        except (ValueError, KeyError, TypeError):
+            return "the frozen Cargo resolution gave no list of packages, so nothing proves the lock file"
+    packages = lock_doc.get("package", [])
+    locked = {(one.get("name"), str(one.get("version")), one.get("source")) for one in packages if isinstance(one, dict)}
+    # Every package that cargo resolves is in the lock file. The lock file may also hold packages for other platforms.
+    if extra := sorted(resolved - locked, key=str):
+        names = ", ".join(f"{name} {version}" for name, version, _ in extra[:5])
+        return f"cargo resolves {names}, and {lock} does not have exactly these packages"
+    return None
+
+
+def cargo_findings(tomls, locks, excused, tracked=None):
+    tracked = {**tomls, **locks} if tracked is None else tracked
     docs, bad = parse(tomls)
     lock_docs, lock_bad = parse(locks)
+    yield from bad
+    yield from lock_bad
     for lock, doc in lock_docs.items():
         yield from lock_problems(lock, doc, excused)
     owned = set()
     proved = set()
     for path, doc in sorted(docs.items()):
-        yield from manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved)
+        yield from manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, tracked)
     for lock, doc in lock_docs.items():
         packages = doc.get("package", [])
         if not isinstance(packages, list):
@@ -394,12 +434,10 @@ def cargo_findings(tomls, locks, excused):
                 continue
             name, version = one.get("name"), one.get("version")
             if isinstance(name, str) and isinstance(version, str) and (lock, name, version) not in owned:
-                if name == "ours":
-                    continue
                 yield lock, f"{lock} has {name} {version} with no source, and no tracked manifest owns it"
 
 
-def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved):
+def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, tracked):
     for table in ("patch", "replace"):
         if doc.get(table):
             yield path, f"it has a [{table}] table, and that is not allowed"
@@ -415,21 +453,19 @@ def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved):
     lock = lock_name(owner)
     child = lock_name(folder)
     member_of_parent = bool(found) and found[0] != folder
-    if member_of_parent:
-        if lock not in locks:
-            yield path, f"the owning workspace has this folder, but there is no {LOCK} beside that workspace"
-            return
-        if child in locks and child != lock:
-            yield path, f"{child} does not replace the {LOCK} of the owning workspace"
-            return
-    elif lock not in locks:
-        if any(True for _ in deps_of(doc)) or (isinstance(doc.get("workspace"), dict) and doc["workspace"].get("members")):
-            # a workspace root without its lock is red when it declares members or libraries
-            pass
+    if member_of_parent and child in locks and child != lock:
+        yield path, f"{child} does not replace the {LOCK} of the owning workspace"
+        return
+    if lock not in locks:
+        vendored = f"{folder}/.cargo-checksum.json" if folder else ".cargo-checksum.json"
+        if vendored not in tracked:
+            yield path, f"the owning workspace of {path} has no {lock}"
         return
     pkg = doc.get("package")
     if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) and isinstance(pkg.get("version"), str):
         owned.add((lock, pkg["name"], pkg["version"]))
+    elif not isinstance(doc.get("workspace"), dict):
+        yield path, f"{path} names no package and no workspace"
     ldoc = lock_docs.get(lock)
     if not isinstance(ldoc, dict):
         return
@@ -442,9 +478,8 @@ def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved):
                and one.get("name") == pkg["name"] and one.get("version") == pkg["version"]]
         if len(own) == 1:
             local = own[0]
-        elif any(True for _ in deps_of(doc)):
+        else:
             yield path, f"{lock} has {len(own)} packages of our own named {pkg['name']} {pkg['version']}, and exactly one must be there"
-    registry = False
     for name, spec in deps_of(doc):
         if isinstance(spec, str):
             spec = {"version": spec}
@@ -455,8 +490,10 @@ def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved):
             yield path, f"{name} names a git source, and that is not crates.io"
             continue
         if "path" in spec:
+            place = inside(folder, spec.get("path"))
+            if place is None or manifest_name(place) not in docs:
+                yield path, f"the path dependency {name} does not lead to a tracked Cargo.toml inside the repository"
             continue
-        registry = True
         if local is None:
             continue
         real = spec.get("package") if isinstance(spec.get("package"), str) else name
@@ -471,9 +508,10 @@ def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved):
                 matched.append(ref)
         if not matched:
             yield path, f"{lock} does not say that our package depends on {real}"
-    if registry and lock not in proved and isinstance(doc.get("package"), dict):
+    # Every owning lock is proved, also one with only local packages, and a workspace root without a package of its own.
+    if lock not in proved:
         proved.add(lock)
-        why = frozen_proof(owner, tomls, locks)
+        why = frozen_proof(owner, tracked, lock, ldoc)
         if why:
             yield path, why
 
@@ -482,10 +520,11 @@ def with_cargo(paths, files, locks, entries, base):
     """Add Cargo findings. An exception excuses a foreign source only when the trusted base already has it."""
     tomls = {path: content(path) for path in paths if path.rsplit("/", 1)[-1] == "Cargo.toml"}
     cargo_locks = {path: content(path) for path in locks if path.rsplit("/", 1)[-1] == "Cargo.lock"}
+    tracked = {path: content(path) for path in paths if path and not path.endswith("/")}
     excused = {(what[1], what[2], what[3], what[4][len("UNKNOWN, from "):]) for what in entries
                if what[0] == "library" and isinstance(what[4], str) and what[4].startswith("UNKNOWN, from ")
                and base.get(what) == entries[what]}
-    for path, why in cargo_findings(tomls, cargo_locks, excused):
+    for path, why in cargo_findings(tomls, cargo_locks, excused, tracked):
         if path in files:
             inside, before = files[path]
             files[path] = inside, f"{before}; {why}"

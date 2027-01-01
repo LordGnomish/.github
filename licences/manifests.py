@@ -62,6 +62,8 @@ def without_lock(manifests, locks):
         enough = {(lock, folder[: at.start()]) for lock in above.split() for at in re.finditer("^|/|$", folder)}
         enough |= {(lock, folder) for lock in beside.split()}
         try:
+            if path.split("/")[-1] == "Cargo.toml" and enough & there:
+                names_library(form, content.decode())  # a lock file beside it does not make an unreadable manifest readable
             if not enough & there and names_library(form, content.decode()):
                 needed = f"{above.split()[0]} with libraries beside it or above it" if above else f"{beside} with libraries beside it"
                 yield path, f"it names a library, but there is no {needed}"

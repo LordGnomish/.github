@@ -124,6 +124,19 @@ tests = [
     "test_licences.TheAnswer.test_another_program", "test_licences.TheAnswer.test_a_program_that_does_not_come",
     "test_licences.TheExceptions.test_first_the_entry_and_then_the_library", "test_licences.TheExceptions.test_an_entry_is_for_one_thing",
     "test_licences.TheExceptions.test_an_entry_that_nothing_needs", "test_licences.TheExceptions.test_a_list_that_is_not_right", "test_licences.TheRealOne.test_a_tiny_project",
+    "test_licences.TheCargoWitnesses.test_a_valid_local_project_is_green",
+    "test_licences.TheCargoWitnesses.test_an_unreadable_manifest_is_red",
+    "test_licences.TheCargoWitnesses.test_an_unreadable_lock_is_red",
+    "test_licences.TheCargoWitnesses.test_a_malformed_manifest_beside_a_lock_is_red",
+    "test_licences.TheCargoWitnesses.test_an_inventory_that_is_no_list_is_red",
+    "test_licences.TheCargoWitnesses.test_a_package_that_is_no_record_is_red",
+    "test_licences.TheCargoWitnesses.test_a_crates_io_package_without_a_checksum_is_red",
+    "test_licences.TheCargoWitnesses.test_a_package_named_ours_without_a_manifest_is_red",
+    "test_licences.TheCargoWitnesses.test_a_manifest_without_its_owning_lock_is_red",
+    "test_licences.TheCargoWitnesses.test_a_path_dependency_that_leaves_the_repository_is_red",
+    "test_licences.TheCargoWitnesses.test_a_path_dependency_inside_the_repository_is_checked",
+    "test_licences.TheCargoWitnesses.test_without_a_pinned_cargo_the_proof_fails_closed",
+    "test_licences.TheRealOne.test_each_registry_keeps_its_own_identity",
 ]
 
 [checks.gates]

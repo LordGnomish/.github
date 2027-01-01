@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -117,9 +118,31 @@ def sha256(text):
 
 
 def cargo(*names, source="registry+https://github.com/rust-lang/crates.io-index"):
-    """A Cargo.lock with a package of our own and with these libraries."""
+    """A Cargo.lock with a package of our own, which depends on these libraries, and with these libraries."""
+    crates = source in ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
     text = '[[package]]\nname = "ours"\nversion = "0.1.0"\n'
-    return text + "".join(f'[[package]]\nname = "{name}"\nversion = "1.0.0"\nsource = "{source}"\n' for name in names)
+    if names:
+        text += "dependencies = [\n" + "".join(f' "{name}",\n' for name in dict.fromkeys(names)) + "]\n"
+    sums = 'checksum = "' + "a" * 64 + '"\n' if crates else ""
+    return text + "".join(f'[[package]]\nname = "{name}"\nversion = "1.0.0"\nsource = "{source}"\n{sums}' for name in names)
+
+
+def joined(*locks):
+    """Several of these lock files as one, with the package of our own only once, and with all their dependencies."""
+    blocks = []
+    for lock in locks:
+        blocks += ["[[package]]" + block for block in lock.split("[[package]]")[1:]]
+    ours = [block for block in blocks if 'name = "ours"' in block]
+    others = [block for block in blocks if 'name = "ours"' not in block]
+    edges = []
+    for block in ours:
+        for line in block.splitlines():
+            if line.startswith(' "') and line not in edges:
+                edges.append(line)
+    head = '[[package]]\nname = "ours"\nversion = "0.1.0"\n'
+    if edges:
+        head += "dependencies = [\n" + "".join(line + "\n" for line in edges) + "]\n"
+    return head + "".join(others)
 
 
 def npm(name, version="1"):
@@ -138,6 +161,72 @@ def entry(kind="library", **changes):
     fields |= {"reason": "Looked at.", "waits_until": TODAY} | changes
     values = {name: json.dumps(value) if isinstance(value, str) else value for name, value in fields.items() if value is not None}
     return f"[[{kind}]]\n" + "".join(f"{name} = {value}\n" for name, value in values.items())
+
+
+
+CRATES_IO = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
+
+
+def drop_repeated_ours(text):
+    """The lock file with only the first package ours, when fixtures were joined and each brought its own."""
+    blocks = text.split("[[package]]")
+    seen = False
+    kept = [blocks[0]]
+    for block in blocks[1:]:
+        if 'name = "ours"' in block and "source" not in block:
+            if seen:
+                continue
+            seen = True
+        kept.append(block)
+    return "[[package]]".join(kept)
+
+
+def with_edges(text, libs):
+    """The lock file, and the package ours in it depends on these libraries, as cargo writes it."""
+    if not libs or "dependencies = [" in text.split("[[package]]")[1]:
+        return text
+    head, _, rest = text.partition('version = "0.1.0"\n')
+    edges = "".join(f' "{name}",\n' for name, _ in libs)
+    return head + 'version = "0.1.0"\ndependencies = [\n' + edges + "]\n" + rest
+
+
+def with_owner(files):
+    """The files, with a real Cargo project beside each readable Cargo.lock that names ours and has no manifest of its own.
+
+    The manifest is the package ours, and it depends on every crates.io library of that lock file. Each of those libraries
+    lies in vendor/, and .cargo/config.toml sends crates.io there, so the frozen resolution works offline."""
+    files = dict(files)
+    for path, text in list(files.items()):
+        if path.rsplit("/", 1)[-1] != "Cargo.lock" or not isinstance(text, str) or 'name = "ours"' not in text:
+            continue
+        folder = path.rpartition("/")[0]
+        prefix = f"{folder}/" if folder else ""
+        manifest = prefix + "Cargo.toml"
+        if manifest in files:
+            continue
+        text = drop_repeated_ours(text)
+        try:
+            packages = tomllib.loads(text).get("package", [])
+        except ValueError:
+            continue
+        libs = []
+        for one in packages:
+            if isinstance(one, dict) and one.get("source") in CRATES_IO and isinstance(one.get("name"), str):
+                libs.append((one["name"], str(one.get("version")), one.get("checksum")))
+        body = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n'
+        if libs:
+            body += "\n[dependencies]\n" + "".join(f'{name} = "={version}"\n' for name, version, _ in dict.fromkeys(libs))
+            files[prefix + ".cargo/config.toml"] = ('[source.crates-io]\nreplace-with = "vendored-sources"\n\n'
+                                                    '[source.vendored-sources]\ndirectory = "vendor"\n')
+            for name, version, checksum in dict.fromkeys(libs):
+                base = f"{prefix}vendor/{name}"
+                files[f"{base}/Cargo.toml"] = f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'
+                files[f"{base}/src/lib.rs"] = ""
+                package = f'"{checksum}"' if isinstance(checksum, str) else "null"
+                files[f"{base}/.cargo-checksum.json"] = '{"files":{},"package":' + package + "}"
+        files[manifest] = body
+        files[prefix + "src/lib.rs"] = ""
+    return files
 
 
 class Played(unittest.TestCase):
@@ -180,7 +269,11 @@ class Played(unittest.TestCase):
             (work / ACTION["path"] / path).write_text("something else")
         return work
 
-    def expect(self, reasons, main, change=None, said=None, address=None, checksum=None, options=None, fast=False, **more):
+    def expect(self, reasons, main, change=None, said=None, address=None, checksum=None, options=None, fast=False, owned=True, **more):
+        """owned: each Cargo.lock of the fixture gets the manifest and the source of the package of our own that it names."""
+        if owned:
+            main = with_owner(main)
+            change = None if change is None else with_owner(change)
         """The check is red for exactly these reasons, and beside them it says exactly this. A reason with … at its end goes on.
         When it goes fast, its clock runs a hundred times as fast as the one of the played osv-scanner. The options say another
         osv-scanner than this one."""
