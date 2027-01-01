@@ -128,6 +128,21 @@ tests = [
     "test_tests_stay.TheTests.test_nothing_is_left_beside_the_program", "test_tests_stay.TheTests.test_what_lies_here",
 ]
 
+[checks.code-scan]
+files = ["action.yml", "code_scan.py", "played.py", "test_code_scan.py"]
+tests = [
+    "test_code_scan.TheRun.test_each_language", "test_code_scan.TheRun.test_every_ending_counts", "test_code_scan.TheRun.test_a_language_that_is_not_scanned",
+    "test_code_scan.TheRun.test_names_that_are_almost_code", "test_code_scan.TheRun.test_the_words_of_both_commands",
+    "test_code_scan.TheRun.test_only_what_is_committed", "test_code_scan.TheRun.test_a_link_is_no_code_and_nobody_follows_it",
+    "test_code_scan.TheRun.test_attributes_and_git_replace_change_nothing", "test_code_scan.TheRun.test_a_file_with_the_name_of_a_module_of_python_does_not_run",
+    "test_code_scan.TheRun.test_nobody_knows_whether_it_is_public", "test_code_scan.TheRun.test_a_codeql_that_does_not_start",
+    "test_code_scan.TheRun.test_a_command_that_fails", "test_code_scan.TheRun.test_a_command_that_takes_too_long",
+    "test_code_scan.TheRun.test_the_last_20_lines_and_no_sign_that_hides_one", "test_code_scan.TheAnswer.test_a_file_that_was_not_read",
+    "test_code_scan.TheAnswer.test_a_file_that_could_not_be_analyzed", "test_code_scan.TheAnswer.test_an_answer_that_is_not_whole",
+    "test_code_scan.TheAnswer.test_findings", "test_code_scan.TheAnswer.test_a_finding_with_only_what_it_has_to_have_or_with_more",
+    "test_code_scan.TheAnswer.test_no_sign_that_begins_a_line_or_hides_one",
+]
+
 [checks.gates]
 files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
 tests = [
