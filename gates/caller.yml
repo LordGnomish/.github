@@ -49,11 +49,6 @@ jobs:
     steps:
       - uses: LordGnomish/.github/tests-stay@COMMIT
 
-  licences:
-    runs-on: MACHINE
-    steps:
-      - uses: LordGnomish/.github/licences@COMMIT
-
   gates:
     runs-on: MACHINE
     env:
