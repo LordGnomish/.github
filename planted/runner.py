@@ -11,6 +11,17 @@ import sys
 import unittest
 
 answer = os.dup(1)
+
+
+def close_child_answer():
+    """The witness is owned by the original runner, never by a forked test child."""
+    global answer
+    inherited, answer = answer, None
+    if inherited is not None:
+        os.close(inherited)
+
+
+os.register_at_fork(after_in_child=close_child_answer)
 for output in 1, 2:
     os.dup2(os.open(os.devnull, os.O_WRONLY), output)
 sys.path.insert(0, os.getcwd())
@@ -242,6 +253,8 @@ def main():
 
 def emit(report):
     """A short write is not a report; only a completely written frame gets exit status zero."""
+    if answer is None:
+        os._exit(1)
     try:
         text = json.dumps(report, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n"
         data = memoryview(text.encode("utf-8"))
