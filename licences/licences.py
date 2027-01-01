@@ -393,7 +393,7 @@ def frozen_proof(root, tracked, lock, lock_doc):
                 done = subprocess.run(
                     [tool, "metadata", "--locked", "--offline", "--format-version", "1"],
                     cwd=run_at, stdout=stdout, stderr=stderr, timeout=60,
-                    env={"PATH": "/usr/bin:/bin", "HOME": str(home), "CARGO_HOME": str(home / ".cargo"),
+                    env={"PATH": f"{Path(tool).parent}:/usr/bin:/bin", "HOME": str(home), "CARGO_HOME": str(home / ".cargo"),
                          "CARGO_NET_OFFLINE": "true", "CARGO_TERM_COLOR": "never"},
                 )
         except (OSError, subprocess.TimeoutExpired) as error:

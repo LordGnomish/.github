@@ -504,10 +504,10 @@ class TheCargoWitnesses(unittest.TestCase):
         self.assertFalse(any("path dependency" in why for why in self.reasons(found)), found)
 
     def test_without_a_pinned_cargo_the_proof_fails_closed(self):
-        old = licences.CARGO_TOOLS
-        licences.CARGO_TOOLS = ("/nowhere/cargo",)
+        old, folders = licences.CARGO_TOOLS, licences.CARGO_TOOLCHAINS
+        licences.CARGO_TOOLS, licences.CARGO_TOOLCHAINS = ("/nowhere/cargo",), ()
         try:
             found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK})
         finally:
-            licences.CARGO_TOOLS = old
+            licences.CARGO_TOOLS, licences.CARGO_TOOLCHAINS = old, folders
         self.assertTrue(any("no pinned cargo" in why for why in self.reasons(found)), found)
