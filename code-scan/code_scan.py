@@ -17,13 +17,10 @@ repository stand in its .github/code-scan.toml:
     reason = "The job app scans it on a machine with Xcode."
     waits_until = 2027-01-20
 
-[[unread]], [[hidden]] and [[runs]] are for Rust, and rust.py says what they need. An entry counts only when exactly the same one
-stands in the base too. That is HEAD^1 for a pull request, and otherwise HEAD. So it comes first, in a pull request of its own, and
-waits until the day that it names, at most 30 days away. After that day it is red when nothing needs it. One entry is for one finding,
-and a second one with the same place stays red.
-
-For C and C++ CodeQL starts no build, and nothing of the repository runs. It sees what gcc compiles without any -D, and it does not
-follow a function that is there twice, like the main of two programs. It says nothing about that, and neither does this check.
+[[unread]], [[hidden]] and [[runs]] are for Rust, and rust.py says what they need. [[hidden]] is for C and C++, too, see cpp.py. An
+entry counts only when exactly the same one stands in the base too. That is HEAD^1 for a pull request, and otherwise HEAD. So it comes
+first, in a pull request of its own, and waits until the day that it names, at most 30 days away. After that day it is red when nothing
+needs it. One entry is for one finding, and a second one with the same place stays red.
 
 A comment or a file with settings hides nothing from this version of CodeQL. Try that again with a new one.
 """
@@ -49,6 +46,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # nothing may lie beside the files that checks.toml names
 sys.path.append(str(Path(__file__).resolve().parent))  # python3 -I leaves this folder out
+import cpp
 import rust
 
 BUNDLE = "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/codeql-bundle-linux64.tar.gz"
@@ -68,6 +66,7 @@ MEANS = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}  # wh
 MEANS |= {"unread": ("path", "sha256"), "hidden": ("path", "behind"), "runs": ("path", "sha256")}
 MOST_DAYS = 30
 NOTES = "/successfully-extracted-files", "/extraction-warnings", ("/syntax-error", "/parse-error", "/extraction-errors")
+QUESTIONS = {"cpp": cpp.QUESTION, "rust": rust.QUESTION}  # what we ask CodeQL besides, because it does not say it by itself
 NEW = ". The entry for it is new here. It counts as soon as the base has it"
 SECOND = ". Its entry is for one finding, and another one has the same place. Give each of them a line of its own"
 
@@ -155,17 +154,22 @@ class Report:
         checksum = hashlib.sha256(git("cat-file", "blob", f"HEAD:{path}")).hexdigest()
         self.needs(f"{sentence}. Its SHA-256 is {checksum}", kind, path, checksum)
 
+    def is_left_out(self, path, line, behind):
+        self.needs(f"{path}:{line} CodeQL leaves out what stands behind {behind}", "hidden", path, behind)
+
     def look_at_rust(self, files, source):
         """Red is code that CodeQL leaves out, and what would run while it looks. Says whether CodeQL may start."""
         for path in [path for path in files if path.endswith(".rs")]:
             for behind, line in rust.hidden((source / path).read_bytes().decode(errors="replace")).items():
-                self.needs(f"{path}:{line} CodeQL leaves out what stands behind {behind}", "hidden", path, behind)
+                self.is_left_out(path, line, behind)
         before = len(self.red)
         for path in rust.started(files, source):
             self.needs_for_this_content(f"{path} runs while CodeQL looks, so its answer proves nothing", "runs", path)
         return len(self.red) == before
 
-    def look_at_answer(self, language, files, read, half, broken, findings):
+    def look_at_answer(self, language, files, read, half, broken, left, findings):
+        for (path, behind), line in sorted(left.items()):
+            self.is_left_out(path, line, behind)
         for path in [path for path in files if path not in read]:
             why = (half | broken).get(path, "").rpartition(" with message ")[2]
             sentence = f"CodeQL has not read {path}" + (f": {why}" if why else "")
@@ -234,9 +238,11 @@ def run_codeql(program, language, step, *words):
 
 
 def read_answer(file):
-    """The files that CodeQL has read, those that it has read by half and those with a mistake, each with its reason, and its findings."""
-    def path_of(one):
-        return urllib.parse.unquote(one["locations"][0]["physicalLocation"]["artifactLocation"]["uri"])
+    """The files that CodeQL has read, those that it has read by half and those with a mistake, each with its reason, what it leaves out
+    with its first line, and its findings."""
+    def spot_of(one):
+        spot = one["locations"][0]["physicalLocation"]
+        return urllib.parse.unquote(spot["artifactLocation"]["uri"]), spot.get("region", {}).get("startLine", 1)
     answer = json.loads(file.read_bytes())
     [run] = answer["runs"]
     [call] = run["invocations"]
@@ -245,22 +251,27 @@ def read_answer(file):
     if not is_good or not isinstance(notes, list) or not isinstance(results, list):
         raise ValueError("this is no whole run of CodeQL in SARIF 2.1.0")
     for one in results:
-        key = "finding", one["ruleId"], path_of(one), one.get("partialFingerprints", {}).get("primaryLocationLineHash", "-")
-        line, message = one["locations"][0]["physicalLocation"].get("region", {}).get("startLine", 1), one["message"]["text"]
+        (path, line), message = spot_of(one), one["message"]["text"]
+        key = "finding", one["ruleId"], path, one.get("partialFingerprints", {}).get("primaryLocationLineHash", "-")
         if not all(isinstance(text, str) and text for text in (*key, message)):
             raise ValueError("a finding without a rule, a path or a message")
         findings.append((key, line, message.splitlines()[0]))
-    placed = [(note["descriptor"]["id"], path_of(note), note["message"].get("text", "")) for note in notes if note.get("locations")]
-    good, half, broken = ({path: said for name, path, said in placed if name.endswith(endings)} for endings in NOTES)
-    return good.keys() - (half | broken), half, broken, findings
+    placed = [(note["descriptor"]["id"], *spot_of(note), note["message"].get("text", "")) for note in notes if note.get("locations")]
+    good, half, broken = ({path: said for name, path, _, said in placed if name.endswith(endings)} for endings in NOTES)
+    left = {(path, " ".join(said.split())): line for name, path, line, said in sorted(placed, reverse=True) if name.endswith("/left-out")}
+    return good.keys() - (half | broken), half, broken, left, findings
 
 
 def scan_one(program, language, source, place):
     """What CodeQL says about one language."""
     base, answer = place / f"{language}-base", place / f"{language}.sarif"
     questions = [f"codeql/{language}-queries:codeql-suites/{language}-security-extended.qls"]
-    if language == "rust":
-        questions.append(rust.write_query(place / "ours"))
+    if language in QUESTIONS:
+        questions.append(place / f"{language}-ours" / "question.ql")
+        questions[-1].parent.mkdir()
+        questions[-1].write_text(QUESTIONS[language])
+        about = {"name": f"ours/{language}", "version": "0.0.1", "dependencies": {f"codeql/{language}-all": "*"}}
+        questions[-1].with_name("qlpack.yml").write_text(json.dumps(about))
     try:
         run_codeql(program, language, "create", base, f"--language={language}", "--build-mode=none", f"--source-root={source}")
         run_codeql(program, language, "analyze", base, *questions, "--format=sarif-latest", f"--output={answer}")

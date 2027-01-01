@@ -80,7 +80,7 @@ class WhatIsLeftOut(Played):
         self.commit({"a.rs": "", "b.py": ""})
         self.start()
         python, _, create, analyze = self.asked()
-        self.assertEqual(analyze["words"][4], str(Path(create["words"][2]).with_name("ours") / "no_crate.ql"))
+        self.assertEqual(analyze["words"][4], str(Path(create["words"][2]).with_name("rust-ours") / "question.ql"))
         self.assertEqual((len(python["words"]), len(create["words"]), len(analyze["words"])), (7, 7, 8))
         name = "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES"
         self.assertEqual({one["environment"][name] for one in self.asked()}, {"debug_assertions,-rust_analyzer"})

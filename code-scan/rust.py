@@ -33,9 +33,8 @@ import os
 import re
 import tomllib
 
-PACK = 'name: ours/rust\nversion: 0.0.1\ndependencies:\n  codeql/rust-all: "*"\n'
 # CodeQL calls a file read that no crate has, so this asks its tables. Its library knows that too, but it takes half a minute more.
-QUERY = """/**
+QUESTION = """/**
  * @id ours/extraction-warnings
  * @kind diagnostic
  */
@@ -55,14 +54,6 @@ VALUES |= {"target_pointer_width": "64", "panic": "unwind"}
 # Where a condition stands: in an attribute, also behind another condition, and in a macro that chooses between several.
 HIDES = re.compile(r"#\s*!?\s*\[\s*(?:cfg_attr\s*\([^]]*?\W)?(cfg)\s*\(|\b(cfg_(?:if|match|select))\s*!")
 WORD = re.compile(r'"[^"]*"|\w+|\S')
-
-
-def write_query(folder):
-    """Our own question to CodeQL, because it calls a file read that no crate has."""
-    folder.mkdir()
-    (folder / "qlpack.yml").write_text(PACK)
-    (folder / "no_crate.ql").write_text(QUERY)
-    return folder / "no_crate.ql"
 
 
 def started_by(path, files, source):

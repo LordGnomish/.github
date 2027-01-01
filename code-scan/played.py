@@ -52,8 +52,8 @@ if f"{step} {language}" in plan.get("hangs", []):
     time.sleep(60)
 
 
-def note(name, path=None, said="", level="none"):
-    where = {"locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(path)}}}]} if path else {}
+def note(name, path=None, said="", level="none", line=1):
+    where = {"locations": [{"physicalLocation": {"artifactLocation": {"uri": quote(path)}, "region": {"startLine": line}}}]} if path else {}
     return where | {"descriptor": {"id": name}, "level": level, "message": {"text": said}}
 
 
@@ -65,10 +65,11 @@ if step == "analyze":
     notes += [note(f"{language}/baseline/expected-extracted-files", path) for path in files]
     notes += [note("cli/platform"), note(f"{language}/extractor/summary", level="note")]
     notes += [note(*one, level="warning") for one in plan.get("notes", [])]
-    for question in [Path(word) for word in words if word.endswith(".ql")]:  # its name and its sentence, for each of these files
-        assert "codeql/rust-all:" in question.with_name("qlpack.yml").read_text()
-        name, said = re.search(r'@id (\S+).*select \w+, "(.*)"', question.read_text(), re.S).groups()
-        notes += [note(name, path, said) for path in plan.get("lonely", [])]
+    for question in [Path(word) for word in words if word.endswith(".ql")]:  # the one for Rust has one sentence for all of its files
+        assert f'"codeql/{language}-all"' in question.with_name("qlpack.yml").read_text()
+        name, sentence = re.search(r'@id (\S+).*select \w+, (.*)', question.read_text(), re.S).groups()
+        notes += [note(name, path, json.loads(sentence)) for path in plan.get("lonely", [])]
+        notes += [note(name, path, said, line=line) for path, line, said in plan.get("left", [])]
     invocation = {"toolExecutionNotifications": notes, "executionSuccessful": True}
     run = {"tool": {"driver": {"name": "CodeQL"}}, "invocations": [invocation], "results": plan.get("findings", {}).get(language, [])}
     answer = {"version": "2.1.0", "runs": [run]}
