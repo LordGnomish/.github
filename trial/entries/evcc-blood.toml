@@ -1,7 +1,0 @@
-# What the check code-scan of LordGnomish/.github lets through here, and why. Its code_scan.py says how an entry has to look.
-
-[[hidden]]
-path = "research/goe_direct/test_checkers.c"
-behind = "main(), which is there 2 times"
-reason = "Both are programs for tests. CodeQL has looked at each of them alone once, and it has found nothing."
-waits_until = 2027-01-20
