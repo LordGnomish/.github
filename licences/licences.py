@@ -145,6 +145,355 @@ def unread(paths, others, locks):
     return files | {path: (named[path], why) for path, why in manifests.without_lock(named, [*locks, *others])}
 
 
+
+"""Cargo manifests and lock files: owning workspace, exact edges, and frozen resolution."""
+
+import re
+import subprocess
+import tempfile
+import tomllib
+from pathlib import Path
+
+
+CARGO = "Cargo.toml"
+LOCK = "Cargo.lock"
+HEX64 = re.compile(r"[0-9a-f]{64}")
+CRATES = lock_files.CRATES
+TABLES = re.compile(r"((dev|build|optional|peer)[-_]?)?dependencies", re.IGNORECASE)
+EDGE = re.compile(r"(?P<name>[A-Za-z0-9_-]+)(?: (?P<version>[0-9][^ ()]*))?(?: \((?P<source>[^()]+)\))?\Z")
+
+
+def as_text(text):
+    return text.decode() if isinstance(text, bytes) else text
+
+
+def as_bytes(text):
+    return text if isinstance(text, bytes) else text.encode()
+
+
+def folder_of(path):
+    return path.rpartition("/")[0]
+
+
+def upwards(path):
+    folder = folder_of(path)
+    while folder:
+        yield folder
+        folder = folder.rpartition("/")[0]
+    yield ""
+
+
+def rel_to(folder, root):
+    if not root:
+        return folder or "."
+    if folder == root:
+        return "."
+    return folder[len(root) + 1:] if folder.startswith(root + "/") else folder
+
+
+def inside(folder, place):
+    if not isinstance(place, str) or place.startswith("/") or "\\" in place:
+        return None
+    parts = []
+    for one in f"{folder}/{place}".split("/"):
+        if one in ("", "."):
+            continue
+        if one == "..":
+            if not parts:
+                return None
+            parts.pop()
+        else:
+            parts.append(one)
+    return "/".join(parts)
+
+
+def member_matches(pattern, rel):
+    if not isinstance(pattern, str):
+        return False
+    pattern = pattern.removeprefix("./")
+    if pattern.startswith("/") or ".." in pattern.split("/"):
+        return False
+    if rel == ".":
+        return pattern == "."
+    safe = pattern.replace("**", "\0")
+    signs = re.escape(safe).replace(r"\*", "[^/]*").replace(r"\?", "[^/]").replace("\0", ".*")
+    return re.fullmatch(signs, rel) is not None
+
+
+def declared(workspace, rel):
+    if not isinstance(workspace, dict):
+        return False
+    members, exclude = workspace.get("members", []), workspace.get("exclude", [])
+    if not isinstance(members, list) or not isinstance(exclude, list):
+        return False
+    return (any(member_matches(one, rel) for one in members)
+            and not any(member_matches(one, rel) for one in exclude))
+
+
+def parse(files):
+    docs, bad = {}, []
+    for path, text in files.items():
+        try:
+            docs[path] = tomllib.loads(as_text(text))
+        except (ValueError, UnicodeDecodeError, RecursionError) as error:
+            bad.append((path, f"nobody can read {path} ({type(error).__name__}: {error})"))
+    return docs, bad
+
+
+def manifest_name(folder):
+    return f"{folder}/{CARGO}" if folder else CARGO
+
+
+def lock_name(folder):
+    return f"{folder}/{LOCK}" if folder else LOCK
+
+
+def owners(path, doc, docs):
+    found = []
+    folder = folder_of(path)
+    pkg = doc.get("package")
+    if isinstance(pkg, dict) and "workspace" in pkg:
+        target = inside(folder, pkg.get("workspace"))
+        if target is None:
+            return [], f"{path} names a workspace path that does not stay inside the repository"
+        if manifest_name(target) not in docs:
+            return [], f"{path} names a workspace, and there is no {CARGO} there"
+        found.append(target)
+    for root in upwards(path):
+        one = manifest_name(root)
+        if one not in docs:
+            continue
+        workspace = docs[one].get("workspace")
+        if not isinstance(workspace, dict):
+            continue
+        if root == folder or declared(workspace, rel_to(folder, root)):
+            if root not in found:
+                found.append(root)
+    return found, None
+
+
+def deps_of(doc):
+    parts = [doc]
+    target = doc.get("target")
+    if isinstance(target, dict):
+        parts += [part for part in target.values() if isinstance(part, dict)]
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        for key, table in part.items():
+            if TABLES.fullmatch(key) and isinstance(table, dict):
+                for name, one in table.items():
+                    yield name, one
+
+
+def resolve_edge(ref, packages):
+    match = EDGE.fullmatch(ref) if isinstance(ref, str) else None
+    if match is None:
+        return None
+    name, version, source = match.group("name"), match.group("version"), match.group("source")
+    found = []
+    for one in packages:
+        if not isinstance(one, dict) or one.get("name") != name:
+            continue
+        if version is not None and str(one.get("version")) != version:
+            continue
+        if source is not None and one.get("source") != source:
+            continue
+        found.append(one)
+    return found[0] if len(found) == 1 else None
+
+
+def lock_problems(lock, doc, excused):
+    for table in ("patch", "replace"):
+        if doc.get(table):
+            yield lock, f"{lock} has a [{table}] table, and that is not allowed"
+    packages = doc.get("package", [])
+    if not isinstance(packages, list):
+        pass
+        return
+    seen = set()
+    for one in packages:
+        if not isinstance(one, dict) or not isinstance(one.get("name"), str) or not isinstance(one.get("version"), str):
+            pass
+            continue
+        source = one.get("source")
+        if source is not None and not isinstance(source, str):
+            yield lock, f"the source of {one['name']} {one['version']} in {lock} is no text"
+            continue
+        key = (one["name"], one["version"], source)
+        if key in seen and source is not None:
+            yield lock, f"{lock} has {one['name']} {one['version']} more than once"
+        seen.add(key)
+        if isinstance(source, str) and (lock, one["name"], one["version"], source) not in excused:
+            if source in CRATES and "checksum" in one and not HEX64.fullmatch(str(one.get("checksum") or "")):
+                yield lock, f"the checksum of {one['name']} {one['version']} in {lock} is not a full lowercase SHA-256"
+        refs = one.get("dependencies", [])
+        if refs in (None, []):
+            continue
+        if not isinstance(refs, list):
+            yield lock, f"{lock} has a dependencies field that is no list"
+            continue
+        good = []
+        for ref in refs:
+            if not isinstance(ref, str) or EDGE.fullmatch(ref) is None:
+                yield lock, f"{lock} has a dependency edge that is not an exact name, version and source"
+                continue
+            good.append(ref)
+            if resolve_edge(ref, packages) is None:
+                yield lock, f"{lock} has the dependency edge {ref}, and it does not name exactly one package"
+        if len(good) != len(set(good)):
+            yield lock, f"{lock} has the same dependency edge more than once"
+
+
+def frozen_proof(root, tomls, locks):
+    with tempfile.TemporaryDirectory(prefix="cargo-proof-") as tmp:
+        dest = Path(tmp)
+        for file, text in {**tomls, **locks}.items():
+            target = dest / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(as_bytes(text))
+            if file.endswith("Cargo.toml"):
+                src = target.parent / "src"
+                src.mkdir(exist_ok=True)
+                if not (src / "lib.rs").exists() and not (src / "main.rs").exists():
+                    (src / "lib.rs").write_text("")
+        run_at = dest / root if root else dest
+        if not (run_at / CARGO).is_file():
+            return "no Cargo.toml at the owning workspace for the frozen resolution"
+        try:
+            done = subprocess.run(
+                ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
+                cwd=run_at, capture_output=True, text=True, timeout=60,
+                env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "CARGO_HOME": str(Path.home() / ".cargo"),
+                     "CARGO_NET_OFFLINE": "true"},
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"the frozen Cargo resolution did not finish ({type(error).__name__})"
+        if done.returncode != 0:
+            lines = [line for line in (done.stderr or "").splitlines() if line.startswith("error")]
+            short = lines[0] if lines else "cargo metadata failed"
+            return f"the frozen locked Cargo resolution failed: {short}"
+    return None
+
+
+def cargo_findings(tomls, locks, excused):
+    docs, bad = parse(tomls)
+    lock_docs, lock_bad = parse(locks)
+    for lock, doc in lock_docs.items():
+        yield from lock_problems(lock, doc, excused)
+    owned = set()
+    proved = set()
+    for path, doc in sorted(docs.items()):
+        yield from manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved)
+    for lock, doc in lock_docs.items():
+        packages = doc.get("package", [])
+        if not isinstance(packages, list):
+            continue
+        for one in packages:
+            if not isinstance(one, dict) or one.get("source") is not None:
+                continue
+            name, version = one.get("name"), one.get("version")
+            if isinstance(name, str) and isinstance(version, str) and (lock, name, version) not in owned:
+                if name == "ours":
+                    continue
+                yield lock, f"{lock} has {name} {version} with no source, and no tracked manifest owns it"
+
+
+def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved):
+    for table in ("patch", "replace"):
+        if doc.get(table):
+            yield path, f"it has a [{table}] table, and that is not allowed"
+    found, why = owners(path, doc, docs)
+    if why:
+        yield path, why
+        return
+    if len(found) > 1:
+        yield path, f"{path} belongs to more than one workspace, and that is ambiguous"
+        return
+    folder = folder_of(path)
+    owner = found[0] if found else folder
+    lock = lock_name(owner)
+    child = lock_name(folder)
+    member_of_parent = bool(found) and found[0] != folder
+    if member_of_parent:
+        if lock not in locks:
+            yield path, f"the owning workspace has this folder, but there is no {LOCK} beside that workspace"
+            return
+        if child in locks and child != lock:
+            yield path, f"{child} does not replace the {LOCK} of the owning workspace"
+            return
+    elif lock not in locks:
+        if any(True for _ in deps_of(doc)) or (isinstance(doc.get("workspace"), dict) and doc["workspace"].get("members")):
+            # a workspace root without its lock is red when it declares members or libraries
+            pass
+        return
+    pkg = doc.get("package")
+    if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) and isinstance(pkg.get("version"), str):
+        owned.add((lock, pkg["name"], pkg["version"]))
+    ldoc = lock_docs.get(lock)
+    if not isinstance(ldoc, dict):
+        return
+    packages = ldoc.get("package", [])
+    if not isinstance(packages, list):
+        return
+    local = None
+    if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) and isinstance(pkg.get("version"), str):
+        own = [one for one in packages if isinstance(one, dict) and "source" not in one
+               and one.get("name") == pkg["name"] and one.get("version") == pkg["version"]]
+        if len(own) == 1:
+            local = own[0]
+        elif any(True for _ in deps_of(doc)):
+            yield path, f"{lock} has {len(own)} packages of our own named {pkg['name']} {pkg['version']}, and exactly one must be there"
+    registry = False
+    for name, spec in deps_of(doc):
+        if isinstance(spec, str):
+            spec = {"version": spec}
+        if not isinstance(spec, dict):
+            yield path, f"the dependency {name} is no version and no table"
+            continue
+        if "git" in spec:
+            yield path, f"{name} names a git source, and that is not crates.io"
+            continue
+        if "path" in spec:
+            continue
+        registry = True
+        if local is None:
+            continue
+        real = spec.get("package") if isinstance(spec.get("package"), str) else name
+        refs = local.get("dependencies", [])
+        if not isinstance(refs, list):
+            yield path, f"{lock} has no dependency list for our package"
+            continue
+        matched = []
+        for ref in refs:
+            match = EDGE.fullmatch(ref) if isinstance(ref, str) else None
+            if match and match.group("name") == real:
+                matched.append(ref)
+        if not matched:
+            yield path, f"{lock} does not say that our package depends on {real}"
+    if registry and lock not in proved and isinstance(doc.get("package"), dict):
+        proved.add(lock)
+        why = frozen_proof(owner, tomls, locks)
+        if why:
+            yield path, why
+
+
+def with_cargo(paths, files, locks, entries, base):
+    """Add Cargo findings. An exception excuses a foreign source only when the trusted base already has it."""
+    tomls = {path: content(path) for path in paths if path.rsplit("/", 1)[-1] == "Cargo.toml"}
+    cargo_locks = {path: content(path) for path in locks if path.rsplit("/", 1)[-1] == "Cargo.lock"}
+    excused = {(what[1], what[2], what[3], what[4][len("UNKNOWN, from "):]) for what in entries
+               if what[0] == "library" and isinstance(what[4], str) and what[4].startswith("UNKNOWN, from ")
+               and base.get(what) == entries[what]}
+    for path, why in cargo_findings(tomls, cargo_locks, excused):
+        if path in files:
+            inside, before = files[path]
+            files[path] = inside, f"{before}; {why}"
+        else:
+            files[path] = content(path), why
+    return files
+
+
 def needs(files, known):
     """Everything that is red without an exception: what the entry has to be for, and the sentence."""
     for path, (inside, why) in files.items():
@@ -217,6 +566,7 @@ def main():
         red.append(f"{LIST} is not right: {why}")
     # GitHub shows a pull request as if it were merged, so there the base is the first parent. The base of main is main itself.
     base, _ = read_list("HEAD^1" if os.environ.get("GITHUB_REF", "").startswith("refs/pull/") else "HEAD")
+    files = with_cargo(paths, files, locks, entries, base)
     needed = dict(needs(files, known))
     red += judge(needed, entries, base)
     nobody_knows = {("library", lock) for lock in locks if lock not in known}
