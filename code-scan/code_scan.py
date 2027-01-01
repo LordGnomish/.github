@@ -1,14 +1,32 @@
 #!/usr/bin/env python3
 """CodeQL reads all code of this repository. Every finding is red, and so is every file that it has not read.
 
-It looks at a fresh copy of HEAD. A language that has a file here and is not in SCANNED is red. A private repository is red, too,
-because CodeQL may only look at public code. An action that CodeQL has not read is only named.
+It looks at a fresh copy of HEAD. A language that has a file here and is not in SCANNED is red. In a private repository every
+language is, because CodeQL may only look at public code. An action that CodeQL has not read is only named. The exceptions of a
+repository stand in its .github/code-scan.toml:
+
+    [[finding]]
+    rule = "py/bad-thing"
+    path = "a.py"
+    place = "ff14f8f0bce2ce28:1"  # it stands at the end of the red sentence, and changes with the line
+    reason = "The value comes from us, and from nobody else."
+    waits_until = 2027-01-20
+
+    [[elsewhere]]
+    language = "swift"
+    reason = "The job app scans it on a machine with Xcode."
+    waits_until = 2027-01-20
+
+An entry counts only when exactly the same one stands in the base too. That is HEAD^1 for a pull request, and otherwise HEAD. So it
+comes first, in a pull request of its own, and waits until the day that it names, at most 30 days away. After that day it is red when
+nothing needs it. One entry is for one finding, and a second one with the same place stays red.
 
 A comment or a file with settings hides nothing from this version of CodeQL. Try that again with a new one.
 """
 
 import argparse
 import contextlib
+import datetime
 import hashlib
 import http.client
 import json
@@ -20,6 +38,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -34,7 +53,12 @@ WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 # Without these CodeQL stops at a file name with an umlaut, it passes over a JavaScript file with long lines and calls it read, and
 # it starts a gzip.py that lies in the repository.
 SETTINGS = {"LC_ALL": "C.UTF-8", "CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FILES": "true", "PYTHONSAFEPATH": "1"}
+LIST = ".github/code-scan.toml"
+MEANS = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}  # what an entry is for
+MOST_DAYS = 30
 NOTES = "/successfully-extracted-files", "/extraction-warnings", ("/syntax-error", "/parse-error", "/extraction-errors")
+NEW = ". The entry for it is new here. It counts as soon as the base has it"
+SECOND = ". Its entry is for one finding, and another one has the same place. Give each of them a line of its own"
 
 
 class Bad(Exception):
@@ -69,14 +93,51 @@ def by_language(files):
     return groups
 
 
+def entries_of(commit):
+    """What the list of a commit excuses, each with its entry. When the list is not right, a ValueError says why."""
+    if not git("ls-tree", "--full-tree", commit, LIST):
+        return {}
+    entries = {}
+    for kind, items in tomllib.loads(git("cat-file", "blob", f"{commit}:{LIST}").decode()).items():
+        if kind not in MEANS or not isinstance(items, list):
+            raise ValueError(f"{kind} is none of {', '.join(f'[[{one}]]' for one in MEANS)}")
+        form = dict.fromkeys((*MEANS[kind], "reason"), str) | {"waits_until": datetime.date}
+        for item in items:  # a text with nothing in it has no type here, so it fits nowhere
+            if not isinstance(item, dict) or {field: str(value).strip() and type(value) for field, value in item.items()} != form:
+                raise ValueError(f"[[{kind}]] has {', '.join(form)}, and nothing else. The last one is a day, and the others are texts")
+            key = kind, *(item[field] for field in MEANS[kind])
+            if key in entries:
+                raise ValueError(f"it has two entries for {' '.join(key[1:])}")
+            entries[key] = item
+    return entries
+
+
 class Report:
-    """What there is to say."""
+    """What there is to say, and what the list excuses."""
 
     def __init__(self):
-        self.red, self.notes, self.summaries = [], [], []
+        self.red, self.notes, self.summaries, self.needed, self.entries, self.base = [], [], [], set(), {}, {}
+        try:
+            self.entries = entries_of("HEAD")
+        except (ValueError, subprocess.CalledProcessError) as error:
+            self.add_red(f"{LIST} is not right: {error}")
+        with contextlib.suppress(ValueError, subprocess.CalledProcessError):  # a list that cannot be read has no entry
+            self.base = entries_of("HEAD^1" if os.environ.get("GITHUB_REF", "").startswith("refs/pull/") else "HEAD")
 
     def add_red(self, sentence, *behind):
         self.red += [f"RED: {sentence}", *behind]
+
+    def needs(self, sentence, *key):
+        """The sentence is red when no entry counts for it. When one counts, every run shows that."""
+        if key not in self.entries:
+            self.add_red(sentence)
+        elif key in self.needed:
+            self.add_red(sentence + SECOND)
+        elif self.entries[key] != self.base.get(key):
+            self.add_red(sentence + NEW)
+        else:
+            self.notes.append(f"{LIST}: the entry for {' '.join(key[1:])} is used: {self.entries[key]['reason']}")
+        self.needed.add(key)
 
     def look_at_answer(self, language, files, read, half, broken, findings):
         for path in [path for path in files if path not in read]:
@@ -86,8 +147,22 @@ class Report:
                 self.notes.append(sentence)
             else:
                 self.add_red(sentence)
-        for (rule, path, place), line, message in findings:
-            self.add_red(f"{path}:{line} {rule}: {message} Its place is {place}")
+        for (kind, rule, path, place), line, message in findings:
+            self.needs(f"{path}:{line} {rule}: {message} Its place is {place}", kind, rule, path, place)
+
+    def look_at_entries(self, is_whole):
+        """Says which entries nothing needs. When an answer is missing, only those for a language are sure."""
+        today = datetime.datetime.now(datetime.UTC).date()
+        for key, entry in self.entries.items():
+            if key in self.needed or key[0] != "elsewhere" and not is_whole:
+                continue
+            name, left = f"{LIST}: the entry for {' '.join(key[1:])}", (entry["waits_until"] - today).days
+            if left < 0:
+                self.add_red(f"{name} is not needed. Delete it")
+            elif left > MOST_DAYS:
+                self.add_red(f"{name} may wait for {MOST_DAYS} days at most")
+            else:
+                self.notes.append(f"{name} waits until {entry['waits_until']}")
 
 
 def fetch(address, checksum, place):
@@ -142,7 +217,7 @@ def read_answer(file):
     if not is_good or not isinstance(notes, list) or not isinstance(results, list):
         raise ValueError("this is no whole run of CodeQL in SARIF 2.1.0")
     for one in results:
-        key = one["ruleId"], path_of(one), one.get("partialFingerprints", {}).get("primaryLocationLineHash", "-")
+        key = "finding", one["ruleId"], path_of(one), one.get("partialFingerprints", {}).get("primaryLocationLineHash", "-")
         line, message = one["locations"][0]["physicalLocation"].get("region", {}).get("startLine", 1), one["message"]["text"]
         if not all(isinstance(text, str) and text for text in (*key, message)):
             raise ValueError("a finding without a rule, a path or a message")
@@ -190,16 +265,20 @@ def main():
     parser.add_argument("--bundle", default=BUNDLE, help="another address of CodeQL, only for the tests")
     parser.add_argument("--sha256", default=CHECKSUM, help="and its checksum")
     given = parser.parse_args()
-    if is_private() is not False:
+    private = is_private()
+    if private is None:
         print("RED: CodeQL may only look at public code")
         return True
     report, groups = Report(), by_language(tracked_files())
     if not groups:
         report.add_red("there is nothing to scan")
-    for language in sorted(groups.keys() - SCANNED):
-        report.add_red(f"{language}: this check does not scan it, for example {groups.pop(language)[0]}")
+    for language in sorted(groups.keys() - (set() if private else SCANNED)):
+        report.needs(f"{language}: this check does not scan it, for example {groups.pop(language)[0]}", "elsewhere", language)
+    if private:
+        report.notes.append("CodeQL did not look, because this repository is private, and it may only look at public code")
     if groups:
         scan_all(report, groups, given.bundle, given.sha256)
+    report.look_at_entries(not private and len(report.summaries) == len(groups))  # every language with a whole answer has its line
     for line in report.red + report.notes + report.summaries:  # a name or a message may bring a sign that begins a line or hides one
         print("".join(sign if sign.isprintable() else repr(sign)[1:-1] for sign in line))
     return bool(report.red)

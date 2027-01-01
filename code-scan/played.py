@@ -1,4 +1,5 @@
 """A codeql that is played: it reads every file, finds nothing by itself, and writes down its words. And a small repository for it."""
+import datetime
 import hashlib
 import io
 import json
@@ -13,9 +14,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECK = HERE / "code_scan.py"
+LIST = ".github/code-scan.toml"
 # Nothing of this computer comes in: no setting of git, and no pull request that these tests run for.
 ENVIRONMENT = {"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 ENVIRONMENT |= {f"GIT_{who}_{what}": "nobody@example.com" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+# Every test runs where it is another day than in UTC, because the day of UTC counts.
+ENVIRONMENT["TZ"] = "<+14>-14" if datetime.datetime.now(datetime.UTC).hour >= 10 else "<-12>12"
 CODEQL = r'''#!/usr/bin/env python3
 import json
 import os
@@ -83,6 +87,18 @@ def finding(path="a.py", line=3, rule="py/bad-thing", message="This is bad.", pl
             "partialFingerprints": {"primaryLocationLineHash": place}}
 
 
+def days(number):
+    """The date this many days from today."""
+    return str(datetime.datetime.now(datetime.UTC).date() + datetime.timedelta(days=number))
+
+
+def entry(kind, *words, wait=10, reason="It has to be."):
+    """One entry for the list, with these words for what it is about."""
+    names = {"finding": ("rule", "path", "place"), "elsewhere": ("language",)}
+    texts = [f"{name} = {json.dumps(word)}\n" for name, word in zip((*names[kind], "reason"), (*words, reason), strict=True)]
+    return f"[[{kind}]]\n{''.join(texts)}waits_until = {days(wait)}\n"
+
+
 class Played(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -118,7 +134,7 @@ class Played(unittest.TestCase):
         self.git("add", "--all")
         self.git("commit", "-q", "--allow-empty", "-m", "a change")
 
-    def start(self, plan=None, *, event='{"repository": {"private": false}}', ref="refs/heads/main", sha256=None, check=CHECK):
+    def start(self, plan=None, *, event='{"repository": {"private": false}}', ref="refs/heads/main", sha256=None, check=CHECK, repo="repo"):
         """Starts the check in this folder. It gives back all lines that it has said, with 0 for each number of seconds, and it has to end
         with a 1 when one of them is red, and otherwise with a 0. With event=None there is no event."""
         (self.outside / "asked").unlink(missing_ok=True)
@@ -129,7 +145,7 @@ class Played(unittest.TestCase):
             environment["GITHUB_EVENT_PATH"] = str(self.outside / "event.json")
         checksum = sha256 or hashlib.sha256(self.archive.read_bytes()).hexdigest()
         command = [sys.executable, "-I", check, "--bundle", self.archive.as_uri(), "--sha256", checksum]
-        done = subprocess.run(command, cwd=self.repo, env=environment, capture_output=True, text=True, timeout=60, check=False)
+        done = subprocess.run(command, cwd=self.outside / repo, env=environment, capture_output=True, text=True, timeout=60, check=False)
         self.assertNotIn("Traceback", done.stderr)
         self.assertEqual(os.listdir(self.outside / "tmp"), [], "something temporary is still there")
         lines = [re.sub(r"\d+ seconds$", "0 seconds", line) for line in done.stdout.split("\n")[:-1]]

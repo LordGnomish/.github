@@ -91,7 +91,7 @@ class TheRun(Played):
     def test_nobody_knows_whether_it_is_public(self):
         self.archive.unlink()  # if it was fetched, one more line would say that it is gone
         self.commit({"a.py": ""})
-        for event in "{}", "not json", '{"repository": {"private": 0}}', '{"repository": {"private": true}}', None:
+        for event in "{}", "not json", '{"repository": {"private": 0}}', None:
             with self.subTest(event=event):
                 self.assertEqual(self.start(event=event, sha256="0" * 64), ["RED: CodeQL may only look at public code"])
 
