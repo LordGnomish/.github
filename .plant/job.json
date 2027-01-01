@@ -1,1 +1,1 @@
-{"folder": ".", "program": "tests.py", "tests": ["-f", "guards_here"], "cases": [["the real osv-scanner is left out, so the guard has to be red", "    if result[\"skipped\"]:\n", "    if result[\"skipped\"] or \"test_licences.TheRealOne.test_a_tiny_project\" in result[\"ran\"]:\n"]], "cwd": ".", "parallel": 1, "seconds": 1700}
+{"folder": ".", "program": "tests.py", "tests": ["-f", "pythons_here"], "cases": [], "cwd": ".", "parallel": 3, "seconds": 1500}
