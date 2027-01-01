@@ -112,6 +112,7 @@ class Names(Repository):
         }
         self.finds({f"mixed-{number}.json": (text, names) for number, (text, names) in enumerate(examples.items())})
 
+class Files(Repository):
     def test_which_files(self):
         ignored = """docs/B.TXT a.md a.markdown a.rst a.adoc notice-more LICENSE Licence-MIT COPYING
             x/package-lock.json a.lock a.lockb a.lockfile go.sum a.lock.json a-lock.yaml npm-shrinkwrap.json Package.resolved
