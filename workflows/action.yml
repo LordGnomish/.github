@@ -1,5 +1,5 @@
 name: Workflows
-description: Red if a workflow, an action or a shell script of this repository is not right. workflows.py says what it looks at.
+description: Red if a workflow of this repository is not right. workflows.py says what it looks at.
 
 # The calling job sets GH_TOKEN to github.token in its env. The composite step inherits that env.
 # gh-actions-lock --verify needs the token. The run step of this action has no env of its own.

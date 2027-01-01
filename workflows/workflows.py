@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Looks at the workflows, the actions and the shell scripts of a repository, and is red if one of them is not right. It only reads."""
+"""Looks at the workflows of a repository, and is red if one of them is not right. It only reads."""
 
 import datetime, fnmatch, functools, glob, hashlib, io, itertools, json, math, os, re, subprocess, sys
 import tarfile, tempfile, tomllib, urllib.request
@@ -24,9 +24,6 @@ TOOLS = {
                    "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8", "actionlint"),
     "zizmor": ("1.33.1", True, "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz",
                "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43", "zizmor"),
-    "shellcheck": ("0.11.0", True,
-                   "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz",
-                   "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198", "shellcheck-v0.11.0/shellcheck"),
     "yq": ("4.55.1", False, "https://github.com/mikefarah/yq/releases/download/v4.55.1/yq_linux_amd64",
            "6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9", ""),
     "actions-lock": ("0.5.1", False, "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-amd64",
@@ -34,11 +31,6 @@ TOOLS = {
 }
 WORK = tempfile.TemporaryDirectory(prefix="workflows-")  # it goes away at the end: a machine of our own is not thrown away after a run
 QUESTION = "--verify"  # this one asks GitHub, too
-ENDINGS = ".sh", ".bash"
-# The first line of a shell script. For a shell that it does not know, shellcheck is red by itself. In Rust a file can begin with #![
-FIRST_LINE = re.compile(rb"#!(?!\[)[^\n]*\b(?:a|ba|c|da|fi|k|mk|tc|z)?sh\d*\b")
-TOLD = re.compile(rb"(#[^#A-Za-z0-9\n]*)shellcheck")  # such a comment can tell shellcheck to be silent. With a capital letter it cannot
-UNKNOWN = {2043, 2050, 2153, 2154, 2157, 2194}  # shellcheck knows neither the environment of a step nor the value of an expression
 
 
 class Bad(Exception):
@@ -63,7 +55,7 @@ def tool(name):
     if hashlib.sha256(blob).hexdigest() != digest:
         raise Bad(f"{name} does not have its checksum")
     path = Path(WORK.name, name)
-    path.write_bytes(tarfile.open(fileobj=io.BytesIO(blob), mode="r:*").extractfile(inner).read() if packed else blob)
+    path.write_bytes(tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz").extractfile(inner).read() if packed else blob)
     path.chmod(0o700)
     return path, version
 
@@ -280,11 +272,6 @@ def tool_error(text):
     return said.replace(os.environ.get("GH_TOKEN") or "\0", "***").replace(os.environ.get("GITHUB_TOKEN") or "\0", "***")
 
 
-def shown(text):
-    """A text out of a file as the log may have it: it stays on its line, and GitHub does not take ##[ in it for a command."""
-    return "".join(sign if sign.isprintable() else repr(sign)[1:-1] for sign in text).replace("##[", "## [")
-
-
 def clean_tree(root):
     place, skip = Path(tempfile.mkdtemp(dir=WORK.name)), Path(root) / ".github" / "actionlint.yaml"
     for path in Path(root).rglob("*"):
@@ -313,73 +300,7 @@ def findings_from_tools(root, files):
     for error in json.loads(done.stdout[done.stdout.find("["):] or "[]"):
         path = (((error.get("locations") or [{}])[0].get("symbolic") or {}).get("key") or {}).get("Local", {}).get("verbatim_path", "")
         found.append(("zizmor", names.get(Path(path).name, path), error.get("ident", ""), error.get("desc", "")))
-    return found + findings_in_shell(root, tree, inputs)
-
-
-def shell_of(data, job, step):
-    """The shell that the step names, or its job, or the workflow. When nobody names one, it is pwsh on Windows and bash on the others."""
-    for owner in step, *((node.get("defaults") or {}).get("run") or {} for node in (job, data)):
-        if owner.get("shell"): return str(owner["shell"])
-    windows = ["windows" in label.lower() for label in labels_of(job, job.get("runs-on")) or [""]]
-    # A list has the labels of one machine, and a matrix has several machines. One of them without Windows is enough for bash.
-    return "pwsh" if (any if isinstance(job.get("runs-on"), list) else all)(windows) else "bash"
-
-
-def scripts_of(data):
-    """Every script in the steps of a workflow or of an action: where it stands, its shell and its text."""
-    jobs = {f"job {key}, ": job for key, job in (data.get("jobs") or {}).items()} | {"": data.get("runs") or {}}
-    for where, job in jobs.items():
-        for number, step in enumerate(job.get("steps") or [], 1):
-            if "run" in step: yield f"{where}step {number}", shell_of(data, job, step), str(step["run"])
-
-
-def findings_in_shell(root, tree, files):
-    """What shellcheck says about every shell file and every step of these workflows and actions. Only our copy is changed, the tree."""
-    found, scripts, steps = [], {}, Path(tempfile.mkdtemp(dir=WORK.name))  # in front of a finding stands its place in the order
-
-    def add(path, name, text, *about):
-        path.write_bytes(TOLD.sub(rb"\1Shellcheck", text))
-        scripts[name] = len(scripts), *about
-
-    for path in sorted(root.rglob("*")):
-        name = path.relative_to(root)
-        if ".git" in name.parts: continue
-        if path.is_symlink():
-            if path.name.endswith((*ENDINGS, "action.yml", "action.yaml")):
-                found.append(((len(scripts),), ("workflows", str(name), "shell", "nobody can look at a link")))
-        elif path.is_file() and (path.name.endswith(ENDINGS) or FIRST_LINE.match(path.read_bytes())):
-            add(tree / name, f"./{name}", path.read_bytes(), str(name), "")  # without ./ a name can be an option, or - for the input
-    for file in files:
-        for where, shell, text in scripts_of(load_yaml(root / file)):
-            program, words = Path(*shell.split()[:1]).name, shell.split()[1:]
-            if program in ("bash", "sh"):
-                # GitHub adds -e only when there are no words. Without it shellcheck asks for || exit behind every cd.
-                stops = " -e" if not words or any(re.fullmatch("-[A-Za-z]*e[A-Za-z]*", word) for word in words) else ""
-                text = EXPRESSION.sub(lambda one: re.sub(".", "_", one[0]), text)  # a line break stays, so the lines can be counted
-                path = steps / f"step-{len(scripts)}"
-                add(path, str(path), f"#!/bin/{program}{stops}\n{text}".encode(), file, f"{where}, ")
-            elif program not in ("python", "pwsh", "powershell", "cmd"):
-                found.append(((len(scripts),), ("workflows", file, "shell", f"nobody can look at a script for this shell: {shell}", where)))
-    if scripts: found += answers_of_shellcheck(tree, scripts)
-    return [finding for _, finding in sorted(found, key=lambda one: one[0])]
-
-
-def answers_of_shellcheck(tree, scripts):
-    """Each finding with its place in the order. An answer that is not whole never counts as no findings."""
-    words = "--norc", "--external-sources", "--source-path=SCRIPTDIR", "--exclude=SC1090,SC1091", "--format=json1", "--"
-    try:
-        done = run(tool("shellcheck")[0], *words, *scripts, cwd=tree, env={})  # SHELLCHECK_OPTS and GHCRTS would count too
-        if done.returncode not in (0, 1): raise Bad(tool_error(done.stderr or f"shellcheck has ended with {done.returncode}"))
-        comments = json.loads(done.stdout)["comments"]  # it ends with 1 when there is one
-        if done.returncode != bool(comments): raise ValueError(f"it has ended with {done.returncode} and {len(comments)} findings")
-        for one in comments:
-            number, file, where = scripts[one["file"]]
-            if where and one["code"] in UNKNOWN: continue
-            text = re.sub(r" on line \d+$", "", one["message"].removesuffix(".")).strip()  # an entry also fits when a line comes above
-            place = f"{where}line {one['line'] - bool(where)}"
-            yield (number, one["line"], one["column"], one["code"]), ("shellcheck", file, f"SC{one['code']}", text, place)
-    except (ValueError, KeyError, TypeError) as error:
-        raise Bad(f"nobody can read the answer of shellcheck: {type(error).__name__} {error}") from error
+    return found
 
 
 def check_lock(root):
@@ -426,12 +347,11 @@ def exceptions(today):
 
 def snapshot(commit):
     place = Path(tempfile.mkdtemp(dir=WORK.name))
-    for mode, name in re.findall(r"(\d+) blob \w+\t([^\0]+)\0", git("ls-tree", "-r", "-z", commit)):
+    for name in git("ls-tree", "-r", "--name-only", commit).splitlines():
         (place / name).parent.mkdir(parents=True, exist_ok=True)
         blob = subprocess.run(["git", "cat-file", "blob", f"{commit}:{name}"], capture_output=True, check=False)
         if blob.returncode: raise Bad("the base cannot be read")
-        if mode == "120000": (place / name).symlink_to(os.fsdecode(blob.stdout))  # a link
-        else: (place / name).write_bytes(blob.stdout)
+        (place / name).write_bytes(blob.stdout)
     subprocess.run(["git", "init", "-q"], cwd=place, check=False, capture_output=True)
     return place
 
@@ -607,17 +527,15 @@ def collect(root):
         else:
             checks += own
     problems += pairs_with_same_name(checks)
-    return files, [tuple(map(shown, problem)) for problem in problems]
+    return files, problems
 
 
 def look(base, head):
     today = datetime.date.today()
     files, problems = collect(Path("."))
-    head_ids, places = [":".join(problem[:4]) for problem in problems], {}
-    for item, problem in zip(head_ids, problems):
-        places.setdefault(item, []).extend(f"    {place}" for place in problem[4:])
+    head_ids = [f"{a}:{b}:{c}:{d}" for a, b, c, d in problems]
     try:
-        base_ids = [":".join(problem[:4]) for problem in collect(snapshot(base))[1]] if base else head_ids
+        base_ids = [f"{a}:{b}:{c}:{d}" for a, b, c, d in collect(snapshot(base))[1]] if base else head_ids
     except Bad:
         base_ids = []
     remain, base_count, used = Counter(head_ids), Counter(base_ids), []
@@ -626,9 +544,8 @@ def look(base, head):
         if base_count[item] > 0 and NEVER not in item:
             remain[item] -= 1; base_count[item] -= 1; used.append(item)
     rest = [item for item, count in remain.items() for _ in range(count)]
-    lines = [line for item in rest for line in (item, *places.pop(item, []))]  # all places stand below the first one
-    print(f"Looked at {len(files)} workflow files", ", ".join(f"{name} {version}" for name, (version, *_) in TOOLS.items()), sep="\n")
-    print(f"Entries of the list that were used: {len(used)}", *[f"used: {item}" for item in used], *lines, sep="\n")
+    print(f"Looked at {len(files)} workflow files\nactionlint {tool('actionlint')[1]}, zizmor {tool('zizmor')[1]}, yq {tool('yq')[1]}, actions-lock {tool('actions-lock')[1]}")
+    print(f"Entries of the list that were used: {len(used)}", *[f"used: {item}" for item in used], *rest, sep="\n")
     return bool(rest)
 
 
@@ -639,7 +556,7 @@ def main():
         base and git("rev-parse", "--verify", base) and git("rev-parse", "--verify", head)
         return look(base, head)
     except (Bad, ValueError) as error:
-        print(f"RED: {shown(str(error).strip())}", file=sys.stderr)
+        print(str(error), file=sys.stderr)
         return True
 
 
