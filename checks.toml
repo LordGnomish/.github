@@ -148,6 +148,10 @@ tests = [
     "test_read_pages.TheLinks.test_a_picture", "test_read_pages.TheLinks.test_an_address_further_down",
     "test_read_pages.TheLinks.test_no_link", "test_read_pages.TheCode.test_code_in_a_line", "test_read_pages.TheCode.test_a_block_of_code",
     "test_read_pages.TheCode.test_code_in_the_words_of_a_link",
+    "test_documents.TheCode.test_cargo_comments_and_unrelated_names_do_not_count",
+    "test_documents.TheCode.test_invalid_cargo_metadata_is_red",
+    "test_documents.TheCode.test_removed_last_cargo_manifest_is_not_external",
+    "test_read_pages.TheNames.test_exact_html_ids",
 ]
 
 [checks.gates]

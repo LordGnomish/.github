@@ -16,7 +16,7 @@ Not read is a page that is only a link in git, an address in html, any other nam
 blanks in front of it: that is taken for text. Left alone is what nobody can know here:
 
 - an address in the web, one that leads out of the repository, and one with * < > { } $ or ... in it, because it stands for many
-- code behind cd, git clone, git checkout and git switch, because it speaks about another place
+- code in explicitly linked external examples; shell navigation alone never exempts a subsequent path from checking
 - code in the words of a link, because there the address counts. So a file of another project or of an earlier commit gets a link
 - a list like .github/documents.toml in code, because a repository may do without it
 
@@ -57,7 +57,6 @@ MANY = re.compile(r"[*<>{}$]|\.\.\.")
 WORD = re.compile(r"""[^\s"'`()\[\],;=|&]+""")
 PATH = re.compile(r"(?:\./)?(?P<path>[\w.+-]+(?:(?:/[\w.+-]+)+|\.[\w+-]+))/?(?:[:#].*)?[.!?]*")
 MAY_BE_MISSING = re.compile(r"\.github/[\w-]+\.toml")
-ELSEWHERE = re.compile(r"\(cd\s[^)]*\)|\b(?:cd|git (?:clone|checkout|switch))\s[\s\S]*")
 CARGO = re.compile(r"\bcargo\s(?:(?! -- )(?:[^;&|\n]|(?<=\\)\n))*")  # up to its end, or up to --, because the rest is not for cargo
 PACKAGE = re.compile(r"""\s(?:-p[\s=]*|--package[\s=]+)["']?(?P<name>[\w-]+)(?=[\s"'@:]|$)""")
 
@@ -127,7 +126,7 @@ def left_out(files, old, sums):
     return reasons, red, new
 
 
-def wrong_link(page, address, there, names):
+def wrong_link(page, address, there, names, anchors):
     """What an address in this page means and HEAD does not have, in words, or nothing."""
     if WEB.match(address) or MANY.search(address):
         return None
@@ -138,15 +137,15 @@ def wrong_link(page, address, there, names):
         return None
     if path not in there:
         return f"no such file or folder: {path}"
-    # Nobody hears about capital letters here, and #L7 is a line.
-    if heading and path in names and not re.match(r"L\d", heading) and heading.lower() not in names[path]:
+    # Only complete source-line syntax is exempt. Explicit HTML identifiers preserve case.
+    if (heading and path in names and not re.fullmatch(r"L[1-9][0-9]*(?:-L[1-9][0-9]*)?", heading)
+            and heading.lower() not in names[path] and heading not in anchors[path]):
         return f"no such heading: {path}#{heading}"
     return None
 
 
 def wrong_code(page, words, there, before, packages):
     """What this code in a page names and HEAD does not have, in words, each with its place in the code. before is what the base has."""
-    words = ELSEWHERE.sub(read_pages.blank, words)
     folders = PurePosixPath(page).parents
     for word in WORD.finditer(words):
         found = PATH.fullmatch(word[0])
@@ -160,14 +159,37 @@ def wrong_code(page, words, there, before, packages):
             yield word.start(), f"no such file or folder: {path}"
     for command in CARGO.finditer(words):
         for found in PACKAGE.finditer(command[0]):
-            if packages and found["name"] not in packages:  # without a package here, it is one of another project
+            if packages is not None and found["name"] not in packages:  # None only if no Cargo metadata exists in either tree
                 yield command.start() + found.start("name"), f"no Cargo.toml has the package {found['name']}"
 
 
-def packages_in(files):
-    """Every name in a Cargo.toml or a Cargo.lock, because a cargo command can name a library too."""
-    texts = [git("cat-file", "blob", number) for path, number in files.items() if re.search(r"(^|/)Cargo\.(toml|lock)$", path)]
-    return {name for text in texts for name in re.findall(r"""\bname\s*=\s*["']([^"']+)""", text.decode(errors="replace"))}
+def cargo_paths(files):
+    return [path for path in files if PurePosixPath(path).name in ("Cargo.toml", "Cargo.lock")]
+
+
+def packages_in(files, old):
+    """Read actual package names, never comments, examples or arbitrary TOML keys."""
+    paths = cargo_paths(files)
+    if not paths and not cargo_paths(old):
+        return None
+    names = set()
+    for path in paths:
+        try:
+            document = tomllib.loads(git("cat-file", "blob", files[path]).decode("utf-8"))
+            if PurePosixPath(path).name == "Cargo.lock":
+                packages = document.get("package", [])
+                if not isinstance(packages, list):
+                    raise ValueError("package must be an array of tables")
+            else:
+                packages = [document["package"]] if "package" in document else []
+            for package in packages:
+                name = package.get("name") if isinstance(package, dict) else None
+                if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                    raise ValueError("invalid or absent package.name")
+                names.add(name)
+        except (ValueError, UnicodeError) as why:
+            raise Bad(f"{path}: invalid Cargo package metadata: {why}") from why
+    return names
 
 
 def look(base, head):
@@ -176,7 +198,9 @@ def look(base, head):
     texts = pages_in(files)
     reasons, red, others = left_out(files, old, {path: hashlib.sha256(text).hexdigest() for path, text in texts.items()})
     pages = {path: read_pages.read(text.decode("utf-8-sig", errors="replace")) for path, text in texts.items()}
-    names, packages = {path: page.names for path, page in pages.items()}, packages_in(files)
+    names = {path: page.names for path, page in pages.items()}
+    anchors = {path: page.anchors for path, page in pages.items()}
+    packages = packages_in(files, old)
     for path, page in pages.items():
         if path in reasons:
             others.append(f"{path} is left out: {reasons[path]}")
@@ -185,7 +209,7 @@ def look(base, head):
             texts[path].decode()
         except UnicodeDecodeError as why:
             red.append(f"{path} is no UTF-8, so nobody can read it: {why}")
-        wrong = [(line, wrong_link(path, address, there, names)) for line, address in page.links]
+        wrong = [(line, wrong_link(path, address, there, names, anchors)) for line, address in page.links]
         for line, words in page.code:
             wrong += [(line + words.count("\n", 0, place), why) for place, why in wrong_code(path, words, there, before, packages)]
         red += dict.fromkeys(f"{path}:{line}: {why}" for line, why in sorted(one for one in wrong if one[1]))

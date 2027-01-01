@@ -55,9 +55,14 @@ class TheNames(Case):
 
     def test_names_in_html(self):
         self.names({
-            '<a name="One"></a> <a class="x" id=two></a>\n\n<h2 id="three">Four</h2>\n\ntext <h3>Five</h3>': "one two three four five",
+            '<a name="One"></a> <a class="x" id=two></a>\n\n<h2 id="three">Four</h2>\n\ntext <h3>Five</h3>': "four five",
             "`<a name=\"one\">` <!-- <a name='two'> -->": "",
         })
+
+    def test_exact_html_ids(self):
+        page = read_pages.read('<a id="One"></a><a name="two"></a><a id="L7suffix"></a>')
+        self.assertEqual(page.anchors, {"One", "two", "L7suffix"})
+        self.assertEqual(page.names, {"top"})
 
     def test_no_heading(self):
         self.names({"```\n# One\n```\n\n<!--\n# Two\n-->\n\n`a\n# b`\n": "b"})

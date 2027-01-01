@@ -102,10 +102,11 @@ class TheLinks(Repository):
 
     def test_a_heading(self):
         self.commit({"docs/a.md": "# Some words\n\nSome words\n---\n<a name='Here'></a>", "src/main.rs": "", "link.md": Path("docs/a.md")})
-        self.on_main({"README.md": "[a](#top) [b](docs/a.md#some-words) [c](docs/a.md#Some-Words-1) [d](docs/a.md?a#here)\n# Größe\n"
+        self.on_main({"README.md": "[a](#top) [b](docs/a.md#some-words) [c](docs/a.md#Some-Words-1) [d](docs/a.md?a#Here)\n# Größe\n"
                                    "[e](#gr%C3%B6%C3%9Fe) [f](docs/a.md#L7) [g](src/main.rs#gone) [h](docs#gone) [i](link.md#gone)"})
-        self.on_main({"README.md": "[a](#some-words)\n[b](docs/a.md#some-words-2) [c](docs/a.md#some.words)"},
+        self.on_main({"README.md": "[a](#some-words)\n[b](docs/a.md#some-words-2) [c](docs/a.md#some.words) [d](docs/a.md#L7garbage) [e](docs/a.md#here)"},
                      f"README.md:1: {NO_HEADING} README.md#some-words",
+                     f"README.md:2: {NO_HEADING} docs/a.md#L7garbage", f"README.md:2: {NO_HEADING} docs/a.md#here",
                      f"README.md:2: {NO_HEADING} docs/a.md#some-words-2", f"README.md:2: {NO_HEADING} docs/a.md#some.words")
 
     def test_only_the_commit_counts(self):
@@ -173,9 +174,9 @@ class TheCode(Repository):
         for go in "cd a", "git clone a", "git checkout a", "git switch a":
             with self.subTest(go):
                 self.on_main({"src/main.rs": "", "README.md": f"```\ncat src/a.c\n{go}\ncat src/b.c\n```\n`src/c.c`"},
-                             f"README.md:2: {GONE} src/a.c", f"README.md:6: {GONE} src/c.c")
+                             f"README.md:2: {GONE} src/a.c", f"README.md:4: {GONE} src/b.c", f"README.md:6: {GONE} src/c.c")
         self.on_main({"README.md": "```\n(cd a;\ncat src/a.c) && cat src/b.c\n```\n`abcd src/c.c`"},
-                     f"README.md:3: {GONE} src/b.c", f"README.md:5: {GONE} src/c.c")
+                     f"README.md:3: {GONE} src/a.c", f"README.md:3: {GONE} src/b.c", f"README.md:5: {GONE} src/c.c")
 
     def test_a_package(self):
         text = "".join(f"`{command}`\n" for command in (
@@ -189,6 +190,27 @@ class TheCode(Repository):
             self.on_main({"README.md": text.replace("{}", name)})
         lines = 1, 2, 3, 4, 5, 8
         self.on_main({"README.md": text.replace("{}", "c")}, *(f"README.md:{line}: no Cargo.toml has the package c" for line in lines))
+
+    def test_cargo_comments_and_unrelated_names_do_not_count(self):
+        self.on_main({"Cargo.toml": '[package]\nname = "real"\n# name = "fake"\n[metadata]\nname = "fake"\n',
+                      "README.md": '`cargo test -p fake` `cargo test -p real`'},
+                     "README.md:1: no Cargo.toml has the package fake")
+        self.on_main({"Cargo.toml": '[workspace]\nmembers = []\n',
+                      "README.md": '`cargo test -p missing`'},
+                     "README.md:1: no Cargo.toml has the package missing")
+
+    def test_invalid_cargo_metadata_is_red(self):
+        for body in ('[package\n', '[package]\nname=42\n', '[package]\nname="a"\nname="b"\n'):
+            with self.subTest(body=body):
+                self.commit({"Cargo.toml": body, "README.md": "plain"})
+                code, red, _ = self.start()
+                self.assertEqual(code, 1)
+                self.assertTrue(red[0].startswith("Cargo.toml: invalid Cargo package metadata:"))
+
+    def test_removed_last_cargo_manifest_is_not_external(self):
+        self.pull({"Cargo.toml": '[package]\nname="real"\n',
+                   "README.md": '`cargo test -p real`'}, {"Cargo.toml": None},
+                  ["README.md:1: no Cargo.toml has the package real"], "Pages: 1 read, 0 left out")
 
 
 class TheList(Repository):

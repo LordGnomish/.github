@@ -8,7 +8,7 @@ import unicodedata
 from collections import namedtuple
 
 # The names of the headings. Then each address and each piece of code, with the number of the line where it begins.
-Page = namedtuple("Page", "names links code")
+Page = namedtuple("Page", "names links code anchors")
 
 # A line can stand in a quotation or in a list. Then a > or the mark of an item stands in front of it.
 BEGIN = r"^(?P<quoted>[ \t]*>)?[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*"
@@ -74,7 +74,7 @@ def headings(text, shown):
 
 
 def read(text):
-    """What stands in this page, as a Page. The names have small letters, and top is always one of them."""
+    """What stands in this page, as a Page. Generated heading names are lowercase; explicit HTML identifiers are exact."""
     text = text.replace("\r\n", "\n") + "\n"
     links, code, count = [], [], {}
 
@@ -94,11 +94,12 @@ def read(text):
             count[first] += 1
             name = f"{first}-{count[first]}"
         count[name] = 0
-    names = {"top", *count, *(name.lower() for name in ANCHOR.findall(shown))}
+    names = {"top", *count}
+    anchors = {html.unescape(name) for name in ANCHOR.findall(shown)}
     for found in [*LINK.finditer(shown), *FURTHER_DOWN.finditer(shown)]:
         if address := found["address"]:
             links.append((line(found.start()), html.unescape(ESCAPED.sub(r"\1", address.strip("<>")))))
     # The words of a link can name a file of another project, and only its address says which one. So code in them is left out.
     inside = [found.span("words") for found in LINK.finditer(shown)]
     code = [(line(place), words) for place, words in code if not any(first <= place < last for first, last in inside)]
-    return Page(names, sorted(links), code)
+    return Page(names, sorted(links), code, anchors)
