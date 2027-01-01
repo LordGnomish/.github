@@ -41,7 +41,8 @@ class ARedOne(unittest.TestCase):
             if link:
                 (root / link).unlink(missing_ok=True)
                 (root / link).symlink_to(root / "checks.toml")
-            with mock.patch.object(tests, "ROOT", root), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+            self.printed = io.StringIO()
+            with mock.patch.object(tests, "ROOT", root), contextlib.redirect_stdout(self.printed), contextlib.redirect_stderr(said):
                 return tests.main(), said.getvalue()
 
     def all_red(self, cases):
@@ -102,6 +103,13 @@ class ARedOne(unittest.TestCase):
                 "it cannot be read": ("cannot be read", {"a/test_a.py": "def"}),
             }
         )
+
+    def test_it_names_the_tests_that_have_run(self):
+        """But never beside something that is wrong, so nobody finds a test there that was left out."""
+        self.run_with({})
+        self.assertIn("a: each of these has run:\n    test_a.T.test_a\n", self.printed.getvalue())
+        self.run_with({"a/test_a.py": TEST.replace("    def", "    @unittest.skip('later')\n    def")})
+        self.assertNotIn("test_a.T.test_a", self.printed.getvalue())
 
     def test_an_action_has_only_the_forms_that_are_allowed(self):
         self.all_red(

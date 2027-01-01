@@ -1,0 +1,16 @@
+name: Licences
+description: Red if a library has a licence that .github/licences.toml does not allow. For pull_request, and every day with schedule. See licences.py
+
+runs:
+  using: composite
+  steps:
+    - name: The commit, and its parents for the base of a pull request
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: .licences # so that the other files of the job stay as they are
+        persist-credentials: false
+        fetch-depth: 2
+    - name: Ask osv-scanner
+      run: python3 -I "$GITHUB_ACTION_PATH/licences.py"
+      working-directory: .licences
+      shell: bash
