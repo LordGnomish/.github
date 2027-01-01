@@ -129,29 +129,19 @@ tests = [
 ]
 
 [checks.documents]
-files = ["action.yml", "documents.py", "test_documents.py"]
+files = ["action.yml", "documents.py", "read_pages.py", "test_documents.py", "test_read_pages.py"]
 tests = [
-    "test_documents.TheFolder.test_a_folder_that_is_not_there_is_red_with_one_sentence",
-    "test_documents.TheFolder.test_a_place_that_is_no_git_repository_is_red",
-    "test_documents.TheFolder.test_a_repository_without_a_commit_is_red",
-    "test_documents.TheLinks.test_a_block_of_code_ends_only_with_a_line_of_at_least_as_many_of_the_same_sign",
-    "test_documents.TheLinks.test_a_heading_underlined_with_equals_or_minus_gets_its_name_like_the_others",
-    "test_documents.TheLinks.test_a_link_with_round_brackets_in_its_address_and_a_bracket_with_a_backslash_in_front",
-    "test_documents.ThePages.test_the_first_lines_say_which_forms_it_reads_and_which_it_does_not",
-    "test_documents.TheRecords.test_a_date_that_is_no_real_day_is_no_date",
-    "test_documents.TheLinks.test_a_link_to_a_file_or_a_folder_that_is_not_there_is_red",
-    "test_documents.TheLinks.test_a_link_with_a_title_a_link_in_angle_brackets_a_picture_and_an_address_further_down",
-    "test_documents.TheLinks.test_a_link_inside_a_block_of_code_is_no_link", "test_documents.TheLinks.test_a_link_to_a_file_with_another_case",
-    "test_documents.TheLinks.test_a_link_with_percent_20_and_a_name_with_an_umlaut", "test_documents.TheLinks.test_a_link_that_leads_out_of_the_repository",
-    "test_documents.TheLinks.test_a_link_to_a_heading_that_is_not_there_is_red",
-    "test_documents.ThePaths.test_a_path_in_backticks_or_in_a_block_of_code_that_is_not_there_is_red", "test_documents.ThePaths.test_a_path_of_another_project_is_left_alone",
-    "test_documents.ThePaths.test_a_path_with_a_star_a_placeholder_braces_or_three_dots_is_left_alone", "test_documents.ThePaths.test_a_path_with_a_line_number_at_its_end",
-    "test_documents.ThePaths.test_a_path_that_git_does_not_know_but_that_lies_on_the_disk",
-    "test_documents.TheCargo.test_a_cargo_command_that_names_a_package_no_cargo_toml_has_is_red", "test_documents.TheRecords.test_a_record_that_says_its_date_is_not_looked_at",
-    "test_documents.TheRecords.test_a_record_that_says_no_date_is_red", "test_documents.TheRecords.test_a_list_with_a_star_without_a_reason_or_a_name_that_is_not_there_is_red",
-    "test_documents.ThePages.test_a_page_that_is_no_utf8_is_red", "test_documents.ThePages.test_a_repository_without_any_md_file_is_green_and_says_so",
-    "test_documents.ThePages.test_the_output_names_the_file_the_line_and_what_and_stops_after_100_lines",
-    "test_documents.ThePages.test_folder_takes_only_the_md_files_that_git_knows_there", "test_documents.TheAction.test_the_action_runs_the_script_and_nothing_else",
+    "test_documents.TheLinks.test_a_file_or_a_folder", "test_documents.TheLinks.test_what_nobody_can_know_here",
+    "test_documents.TheLinks.test_a_heading", "test_documents.TheLinks.test_only_the_commit_counts",
+    "test_documents.TheLinks.test_a_page_that_is_no_text", "test_documents.TheLinks.test_how_much_it_says",
+    "test_documents.TheLinks.test_a_name_that_brings_something_into_the_log", "test_documents.TheRun.test_the_action",
+    "test_documents.TheRun.test_nothing_is_left_beside_the_program", "test_read_pages.TheNames.test_a_line_that_is_a_heading",
+    "test_read_pages.TheNames.test_a_line_below_a_paragraph", "test_read_pages.TheNames.test_what_is_left_of_the_words",
+    "test_read_pages.TheNames.test_one_name_twice", "test_read_pages.TheNames.test_names_in_html",
+    "test_read_pages.TheNames.test_no_heading", "test_read_pages.TheLinks.test_a_link", "test_read_pages.TheLinks.test_a_picture",
+    "test_read_pages.TheLinks.test_an_address_further_down", "test_read_pages.TheLinks.test_no_link",
+    "test_read_pages.TheCode.test_code_in_a_line", "test_read_pages.TheCode.test_a_block_of_code",
+    "test_read_pages.TheCode.test_code_in_the_words_of_a_link",
 ]
 
 [checks.gates]
