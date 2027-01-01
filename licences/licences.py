@@ -351,16 +351,33 @@ def lock_problems(lock, doc, excused):
             yield lock, f"{lock} has the same dependency edge more than once"
 
 
-CARGO_TOOLS = ("/usr/bin/cargo", "/usr/local/bin/cargo")  # pinned places, never the PATH of the caller
-# GitHub's Ubuntu runners keep cargo in the rustup toolchain of the runner user, not in /usr/bin.
-CARGO_TOOLCHAINS = ("/home/runner/.rustup/toolchains", "/usr/local/rustup/toolchains", "/usr/share/rust/.rustup/toolchains")
-CARGO_ALLOWED_PREFIXES = ("/usr/", "/home/runner/.rustup/toolchains/", "/usr/local/rustup/toolchains/", "/usr/share/rust/.rustup/toolchains/")
-CARGO_PIN_SHA256 = None  # mandatory 64-hex SHA-256 pin (or env LICENCES_CARGO_SHA256)
-RUSTC_PIN_SHA256 = None  # mandatory 64-hex SHA-256 pin (or env LICENCES_RUSTC_SHA256)
+RUST_VERSION = "1.85.1"
+CARGO_ARCHIVE_URL = "https://static.rust-lang.org/dist/cargo-1.85.1-x86_64-unknown-linux-gnu.tar.xz"
+CARGO_ARCHIVE_SHA256 = "7373132c13e394755d15f01bda4374af59b4daef01b12a83cb3df3f3be38e289"
+CARGO_PIN_SHA256 = "87e9ff02f95ea17d877e7c4eeb0f365f50fe3827f5afec132131ff3b8031a57e"
+RUSTC_ARCHIVE_URL = "https://static.rust-lang.org/dist/rustc-1.85.1-x86_64-unknown-linux-gnu.tar.xz"
+RUSTC_ARCHIVE_SHA256 = "92a5c532b9e87912190128704e0d65825912e3b08a6ee9203c4068d6d1df62c4"
+RUSTC_PIN_SHA256 = "f8d033fd72e878ec60493788c8bffec2e6c154dcab6f0cb4c145af8ada26a7ed"
+
+CARGO_TOOLS = (
+    "/home/runner/licences-rust-1.85.1/bin/cargo",
+    "/opt/licences-rust-1.85.1/bin/cargo",
+    "/usr/bin/cargo",
+    "/usr/local/bin/cargo",
+)  # pinned places, never the PATH of the caller
+CARGO_TOOLCHAINS = ()
+CARGO_ALLOWED_PREFIXES = (
+    "/home/runner/licences-rust-1.85.1/",
+    "/opt/licences-rust-1.85.1/",
+    "/usr/",
+)
 UNTRUSTED_CARGO_CONFIG = re.compile(r"(?:^|/)(?:\.cargo/config(?:\.toml)?|rust-toolchain(?:\.toml)?)$")
 PROOF_FILES = 20000
 PROOF_BYTES = 64 * 1024 * 1024
 PROOF_OUTPUT = 8 * 1024 * 1024
+MAX_CRATE_COMPRESSED = 16 * 1024 * 1024
+MAX_CRATE_ENTRIES = 4096
+MAX_CRATE_EXPANDED = 64 * 1024 * 1024
 
 
 def _safe_path(path):
@@ -433,14 +450,16 @@ def _dir_not_world_writable(path):
 
 
 def cargo_tool():
-    """Return verified pinned cargo path, or None.
+    """Return verified (cargo_path, rustc_path) pair, or None.
 
-    Mandatory trusted-bootstrap verification: BOTH cargo and rustc SHA-256 pins must be supplied
-    (via module pin or LICENCES_CARGO_SHA256 / LICENCES_RUSTC_SHA256) and verified against the
-    exact binary bytes BEFORE executing either binary. Fails closed on missing/mismatched pin.
+    Uses ONLY the committed pre-published static.rust-lang.org Rust 1.85.1 SHA-256 constants
+    (CARGO_PIN_SHA256 and RUSTC_PIN_SHA256), never runtime-measured env digests. Verifies BOTH
+    binary digests BEFORE executing either binary, and fails closed on self-hosted runners.
     """
-    cargo_pin = CARGO_PIN_SHA256 or os.environ.get("LICENCES_CARGO_SHA256", "")
-    rustc_pin = RUSTC_PIN_SHA256 or os.environ.get("LICENCES_RUSTC_SHA256", "")
+    if os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted":
+        return None
+    cargo_pin = CARGO_PIN_SHA256
+    rustc_pin = RUSTC_PIN_SHA256
     if not (isinstance(cargo_pin, str) and HEX64.fullmatch(cargo_pin)
             and isinstance(rustc_pin, str) and HEX64.fullmatch(rustc_pin)):
         return None
@@ -464,7 +483,7 @@ def cargo_tool():
             continue
         if not (rustc.is_file() and os.access(rustc, os.X_OK) and _dir_not_world_writable(rustc)):
             continue
-        # Verify BOTH digests BEFORE executing either binary.
+        # Verify BOTH committed pre-published digests BEFORE executing either binary.
         if hashlib.sha256(real.read_bytes()).hexdigest() != cargo_pin:
             continue
         if hashlib.sha256(rustc.read_bytes()).hexdigest() != rustc_pin:
@@ -472,37 +491,39 @@ def cargo_tool():
         try:
             ver = subprocess.run(
                 [real_str, "--version"], capture_output=True, text=True, timeout=10,
-                env={"PATH": f"{real.parent}:/usr/bin:/bin", "CARGO_TERM_COLOR": "never"},
+                env={"PATH": "", "CARGO_TERM_COLOR": "never"},
             )
             rver = subprocess.run(
                 [rustc_str, "--version"], capture_output=True, text=True, timeout=10,
-                env={"PATH": f"{real.parent}:/usr/bin:/bin", "CARGO_TERM_COLOR": "never"},
+                env={"PATH": "", "CARGO_TERM_COLOR": "never"},
             )
         except (OSError, subprocess.TimeoutExpired):
             continue
-        if (ver.returncode == 0 and re.match(r"^cargo \d+\.\d+\.\d+", ver.stdout.strip())
-                and rver.returncode == 0 and re.match(r"^rustc \d+\.\d+\.\d+", rver.stdout.strip())):
-            return real_str
+        if (ver.returncode == 0 and ver.stdout.strip().startswith(f"cargo {RUST_VERSION} ")
+                and rver.returncode == 0 and rver.stdout.strip().startswith(f"rustc {RUST_VERSION} ")):
+            return real_str, rustc_str
     return None
 
 
 def _kill_group(proc):
-    """Kill the entire process group of proc and reap it."""
+    """Kill the entire process group of proc and strictly reap it; raise on failed reap."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):
+    except ProcessLookupError:
+        pass
+    except (PermissionError, OSError):
         try:
             proc.kill()
         except OSError:
             pass
     try:
         proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"failed to reap cargo process group {proc.pid}") from error
 
 
 def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT):
-    """Run subprocess in its own process group with production-time output bounds and full descendant cleanup."""
+    """Run subprocess in its own process group with production-time output bounds and strict reaping."""
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -536,7 +557,6 @@ def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT):
         except subprocess.TimeoutExpired:
             _kill_group(proc)
             raise
-        # Ensure no lingering detached descendant survives in the session/process group.
         _kill_group(proc)
         return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), exceeded
     except BaseException:
@@ -565,7 +585,7 @@ def _classify_cargo_error(err_bytes):
 
 
 def _parse_metadata(out_bytes, lock, lock_doc):
-    """Validate and reconcile cargo metadata JSON (packages, nodes, and edges) against Cargo.lock."""
+    """Validate and reconcile cargo metadata JSON (packages, nodes, edges, and target/optional exclusions) against Cargo.lock."""
     try:
         answer = json.loads(out_bytes)
         pkgs = answer["packages"]
@@ -577,12 +597,18 @@ def _parse_metadata(out_bytes, lock, lock_doc):
     if not isinstance(pkgs, list) or not pkgs or not isinstance(ws_members, list) or not ws_members or not isinstance(nodes, list) or not nodes:
         return None, "the frozen Cargo resolution returned an empty or partial package graph, so nothing proves the lock file"
     pkg_by_id = {}
+    declared_conditional_names = set()
     for one in pkgs:
         if not isinstance(one, dict) or not isinstance(one.get("id"), str) or not isinstance(one.get("name"), str):
             return None, "the frozen Cargo resolution gave malformed package records"
         if one["id"] in pkg_by_id:
             return None, "the frozen Cargo resolution gave duplicate package IDs"
         pkg_by_id[one["id"]] = (one["name"], str(one["version"]), one.get("source"))
+        # Record manifest-declared target-specific or optional dependency names for honest exclusion reconciliation.
+        for dep in one.get("dependencies") or ():
+            if isinstance(dep, dict) and isinstance(dep.get("name"), str):
+                if dep.get("target") is not None or dep.get("optional") is True:
+                    declared_conditional_names.add(dep["name"])
     node_by_id = {}
     for node in nodes:
         if not isinstance(node, dict) or not isinstance(node.get("id"), str) or not isinstance(node.get("dependencies"), list):
@@ -621,15 +647,29 @@ def _parse_metadata(out_bytes, lock, lock_doc):
             if dep_key not in lock_targets:
                 return None, f"cargo resolves edge {parent_key[0]} -> {dep_key[0]} {dep_key[1]} missing from {lock}"
     # Reconcile locked - resolved: local packages must be resolved; any excluded external package
-    # must be reachable in Cargo.lock from a resolved package (e.g. target/feature-specific), never an orphan.
+    # must be explained by a manifest-declared target-specific or optional dependency (or transitive
+    # dependency thereof in Cargo.lock), never an unaccounted or orphan lock entry.
     missing = locked - resolved
     if missing:
         missing_local = sorted((n, v) for n, v, s in missing if s is None)
         if missing_local:
             names = ", ".join(f"{n} {v}" for n, v in missing_local[:5])
             return None, f"{lock} has local package {names} not resolved by cargo"
-        reachable = set(resolved)
-        stack = list(resolved)
+        # Seed explained exclusions only from conditional (target/optional) dependencies of resolved packages.
+        explained = set()
+        stack = []
+        for rkey in resolved:
+            cur = by_key.get(rkey)
+            if not cur:
+                continue
+            for ref in cur.get("dependencies") or ():
+                if isinstance(ref, str):
+                    target = resolve_edge(ref, locked_list)
+                    if target is not None:
+                        tkey = (target.get("name"), str(target.get("version")), target.get("source"))
+                        if tkey in missing and target.get("name") in declared_conditional_names and tkey not in explained:
+                            explained.add(tkey)
+                            stack.append(tkey)
         while stack:
             cur = by_key.get(stack.pop())
             if not cur:
@@ -639,43 +679,61 @@ def _parse_metadata(out_bytes, lock, lock_doc):
                     target = resolve_edge(ref, locked_list)
                     if target is not None:
                         tkey = (target.get("name"), str(target.get("version")), target.get("source"))
-                        if tkey not in reachable:
-                            reachable.add(tkey)
+                        if tkey in missing and tkey not in explained:
+                            explained.add(tkey)
                             stack.append(tkey)
-        orphans = sorted(missing - reachable, key=str)
-        if orphans:
-            names = ", ".join(f"{name} {version}" for name, version, _ in orphans[:5])
+        unaccounted = sorted(missing - explained, key=str)
+        if unaccounted:
+            names = ", ".join(f"{name} {version}" for name, version, _ in unaccounted[:5])
             return None, f"{lock} has unreferenced package {names} not resolved by cargo"
     return resolved, None
 
 
 def verify_crate_archive(archive_bytes, expected_sha256, expected_name, expected_version):
-    """Verify a .crate gzipped tar archive's exact SHA-256 and extract regular files safely.
+    """Verify a .crate gzipped tar archive's exact SHA-256 and extract regular files with strict bounds.
 
-    Returns (files_dict, error) where files_dict maps safe relative paths to bytes.
+    Enforces compressed-size bound, exact SHA-256 before decompression, entry-count bound,
+    streaming expanded-byte decompression-bomb guard, duplicate-member rejection, link rejection,
+    and path-traversal rejection. Returns (files_dict, error).
     """
+    if len(archive_bytes) > MAX_CRATE_COMPRESSED:
+        return None, f"crate archive for {expected_name} {expected_version} exceeds compressed size bound"
     actual_sha = hashlib.sha256(archive_bytes).hexdigest()
     if actual_sha != expected_sha256:
         return None, f"crate archive SHA-256 mismatch for {expected_name} {expected_version}"
     import io
     extracted = {}
     prefix = f"{expected_name}-{expected_version}/"
+    entry_count = 0
+    total_expanded = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tf:
-            for member in tf.getmembers():
+            for member in tf:
+                entry_count += 1
+                if entry_count > MAX_CRATE_ENTRIES:
+                    return None, f"crate archive for {expected_name} {expected_version} exceeds entry count bound"
                 if member.isdir():
                     continue
-                if not member.isfile():
+                if member.issym() or member.islnk() or not member.isfile():
                     return None, f"crate archive for {expected_name} {expected_version} contains non-regular entry {member.name!r}"
                 if not member.name.startswith(prefix):
                     return None, f"crate archive entry {member.name!r} escapes {prefix}"
                 rel = member.name[len(prefix):]
                 if not _safe_path(rel):
                     return None, f"crate archive entry {rel!r} is an unsafe path"
+                if rel in extracted:
+                    return None, f"crate archive for {expected_name} {expected_version} contains duplicate entry {rel!r}"
+                remaining = MAX_CRATE_EXPANDED - total_expanded
+                if member.size < 0 or member.size > remaining:
+                    return None, f"crate archive for {expected_name} {expected_version} exceeds expanded size bound"
                 fobj = tf.extractfile(member)
                 if fobj is None:
                     return None, f"cannot read crate archive entry {rel!r}"
-                extracted[rel] = fobj.read()
+                data = fobj.read(remaining + 1)
+                if len(data) > remaining:
+                    return None, f"crate archive for {expected_name} {expected_version} exceeds expanded size bound"
+                total_expanded += len(data)
+                extracted[rel] = data
     except (tarfile.TarError, OSError, EOFError) as error:
         return None, f"crate archive for {expected_name} {expected_version} is unreadable ({type(error).__name__})"
     if "Cargo.toml" not in extracted:
@@ -742,18 +800,19 @@ def verify_vendor_crate(path, doc, folder, lock_docs, tracked):
 
 
 def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
-    """Does the pinned cargo, offline and with its own isolated home, resolve exactly what the lock file says?
+    """Does the pre-published pinned cargo+rustc, offline in a hermetic environment, resolve exactly what Cargo.lock says?
 
-    Checks bounds first, requires mandatory Cargo+rustc SHA-256 pins, rejects untrusted tracked configs,
-    copies only verified vendor files into source-bound canonical destinations (or unpacks verified .crate
-    archives from LICENCES_CARGO_CACHE), runs in an isolated process group with production-time output
-    bounds, and reconciles complete package/node/edge graphs in both directions.
+    Checks bounds first, requires committed pre-published Cargo+rustc SHA-256 pins (passing explicit RUSTC),
+    rejects untrusted tracked configs, enforces real .crate archive authenticity over local vendor copies
+    whenever LICENCES_CARGO_CACHE is configured, runs with empty PATH and isolated HOME/CARGO_HOME/TMPDIR
+    in its own process group with strict reaping, and reconciles complete package/node/edge graphs.
     """
     if len(tracked) > PROOF_FILES or sum(len(as_bytes(one)) for one in tracked.values()) > PROOF_BYTES:
         return None, "the tracked files are too many for the frozen resolution, so nothing proves the lock file"
-    tool = cargo_tool()
-    if tool is None:
+    pair = cargo_tool()
+    if pair is None:
         return None, "there is no pinned cargo for the frozen resolution, so nothing proves the lock file"
+    tool, rustc_tool = pair
     for file in tracked:
         if not _safe_path(file):
             return None, f"unsafe tracked path {file!r} is not allowed for the frozen resolution"
@@ -763,7 +822,9 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
         dest = Path(tmp) / "tree"
         home = Path(tmp) / "home"
         cargo_home = home / ".cargo"
+        iso_tmp = Path(tmp) / "tmp"
         cargo_home.mkdir(parents=True)
+        iso_tmp.mkdir()
         for file, data in tracked.items():
             target = dest / file
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -771,58 +832,72 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
         run_at = dest / root if root else dest
         if not (run_at / CARGO).is_file():
             return None, "no Cargo.toml at the owning workspace for the frozen resolution"
-        # Build controlled source-specific offline vendor dirs from verified files and/or verified .crate cache.
+        # Map local verified_vendors by (name, version, source) so archive provenance can validate & govern them.
+        local_vendors = {}
+        for vfolder, vname, vver, vsource, vfiles in (verified_vendors or ()):
+            local_vendors[(vname, vver, vsource)] = (vfolder, vfiles)
         sources_dirs = {}
         vendor_root = Path(tmp) / "verified-vendor"
-        if verified_vendors:
-            vendor_root.mkdir(exist_ok=True)
-            for vfolder, vname, vver, vsource, vfiles in verified_vendors:
+        archive_governed = set()
+        if cache_env := os.environ.get("LICENCES_CARGO_CACHE"):
+            cache_dir = Path(cache_env)
+            if not cache_dir.is_dir():
+                return None, "LICENCES_CARGO_CACHE is not a readable directory"
+            for one in lock_doc.get("package", []) if isinstance(lock_doc, dict) else ():
+                if not isinstance(one, dict) or one.get("source") not in CRATES:
+                    continue
+                cname, cver, csum = one.get("name"), str(one.get("version")), one.get("checksum")
+                if not (isinstance(cname, str) and isinstance(csum, str) and HEX64.fullmatch(csum)):
+                    continue
+                archive = cache_dir / f"{cname}-{cver}.crate"
+                if not archive.is_file():
+                    return None, f"verified crate archive missing from cache for {cname} {cver}"
+                extracted, aerr = verify_crate_archive(archive.read_bytes(), csum, cname, cver)
+                if aerr:
+                    return None, aerr
+                vsource = one["source"]
+                key = (cname, cver, vsource)
+                # If a local vendor copy also exists, every path and byte MUST match the verified archive.
+                if key in local_vendors:
+                    _, lv_files = local_vendors[key]
+                    if lv_files != extracted:
+                        return None, f"vendored {cname} {cver} differs from verified crate archive"
                 src_tag = hashlib.sha256(vsource.encode()).hexdigest()[:12]
+                vendor_root.mkdir(exist_ok=True)
                 src_dir = vendor_root / f"src-{src_tag}"
                 src_dir.mkdir(exist_ok=True)
-                vdest = src_dir / f"{vname}-{vver}-{src_tag}"
+                vdest = src_dir / f"{cname}-{cver}-{src_tag}"
                 if vdest.exists():
-                    return None, f"duplicate vendored destination for {vname} {vver} ({vsource})"
+                    return None, f"duplicate vendored destination for {cname} {cver} ({vsource})"
                 vdest.mkdir()
-                for rel, raw_bytes in vfiles.items():
+                fhashes = {}
+                for rel, raw_bytes in extracted.items():
                     out_f = vdest / rel
                     out_f.parent.mkdir(parents=True, exist_ok=True)
                     out_f.write_bytes(raw_bytes)
-                chk_path = f"{vfolder}/.cargo-checksum.json" if vfolder else ".cargo-checksum.json"
-                (vdest / ".cargo-checksum.json").write_bytes(as_bytes(tracked[chk_path]))
+                    fhashes[rel] = hashlib.sha256(raw_bytes).hexdigest()
+                (vdest / ".cargo-checksum.json").write_text(json.dumps({"files": fhashes, "package": csum}))
                 sources_dirs[vsource] = src_dir
-        if cache_env := os.environ.get("LICENCES_CARGO_CACHE"):
-            cache_dir = Path(cache_env)
-            if cache_dir.is_dir():
-                for one in lock_doc.get("package", []) if isinstance(lock_doc, dict) else ():
-                    if not isinstance(one, dict) or one.get("source") not in CRATES:
-                        continue
-                    cname, cver, csum = one.get("name"), str(one.get("version")), one.get("checksum")
-                    if not (isinstance(cname, str) and isinstance(csum, str) and HEX64.fullmatch(csum)):
-                        continue
-                    archive = cache_dir / f"{cname}-{cver}.crate"
-                    if not archive.is_file():
-                        continue
-                    extracted, aerr = verify_crate_archive(archive.read_bytes(), csum, cname, cver)
-                    if aerr:
-                        return None, aerr
-                    vsource = one["source"]
-                    src_tag = hashlib.sha256(vsource.encode()).hexdigest()[:12]
-                    vendor_root.mkdir(exist_ok=True)
-                    src_dir = vendor_root / f"src-{src_tag}"
-                    src_dir.mkdir(exist_ok=True)
-                    vdest = src_dir / f"{cname}-{cver}-{src_tag}"
-                    if vdest.exists():
-                        continue
-                    vdest.mkdir()
-                    fhashes = {}
-                    for rel, raw_bytes in extracted.items():
-                        out_f = vdest / rel
-                        out_f.parent.mkdir(parents=True, exist_ok=True)
-                        out_f.write_bytes(raw_bytes)
-                        fhashes[rel] = hashlib.sha256(raw_bytes).hexdigest()
-                    (vdest / ".cargo-checksum.json").write_text(json.dumps({"files": fhashes, "package": csum}))
-                    sources_dirs[vsource] = src_dir
+                archive_governed.add(key)
+        # Mount remaining verified local vendors (when archive cache is not configured for that source).
+        for (vname, vver, vsource), (vfolder, vfiles) in local_vendors.items():
+            if (vname, vver, vsource) in archive_governed:
+                continue
+            src_tag = hashlib.sha256(vsource.encode()).hexdigest()[:12]
+            vendor_root.mkdir(exist_ok=True)
+            src_dir = vendor_root / f"src-{src_tag}"
+            src_dir.mkdir(exist_ok=True)
+            vdest = src_dir / f"{vname}-{vver}-{src_tag}"
+            if vdest.exists():
+                return None, f"duplicate vendored destination for {vname} {vver} ({vsource})"
+            vdest.mkdir()
+            for rel, raw_bytes in vfiles.items():
+                out_f = vdest / rel
+                out_f.parent.mkdir(parents=True, exist_ok=True)
+                out_f.write_bytes(raw_bytes)
+            chk_path = f"{vfolder}/.cargo-checksum.json" if vfolder else ".cargo-checksum.json"
+            (vdest / ".cargo-checksum.json").write_bytes(as_bytes(tracked[chk_path]))
+            sources_dirs[vsource] = src_dir
         if sources_dirs:
             cfg_lines = []
             crates_io_written = False
@@ -833,17 +908,19 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
                         cfg_lines += ['[source.crates-io]', f'replace-with = "{tag}"', f'[source."{tag}"]', f'directory = "{sdir}"']
                         crates_io_written = True
                 elif vsource in CRATES:
-                    # Sparse crates.io index cannot replace crates-io twice; let Cargo resolve or reject honestly.
                     continue
                 else:
                     cfg_lines += [f'[source."{vsource}"]', f'registry = "{vsource}"', f'replace-with = "{tag}"',
                                   f'[source."{tag}"]', f'directory = "{sdir}"']
             if cfg_lines:
                 (cargo_home / "config.toml").write_text("\n".join(cfg_lines) + "\n")
+        # Hermetic environment: empty PATH, exact verified RUSTC, isolated HOME/CARGO_HOME/TMPDIR, no host secrets.
         env = {
-            "PATH": f"{Path(tool).parent}:/usr/bin:/bin",
+            "PATH": "",
             "HOME": str(home),
             "CARGO_HOME": str(cargo_home),
+            "TMPDIR": str(iso_tmp),
+            "RUSTC": rustc_tool,
             "CARGO_NET_OFFLINE": "true",
             "CARGO_TERM_COLOR": "never",
             "CARGO_BUILD_RUSTC_WRAPPER": "",
@@ -859,7 +936,7 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
                 [tool, "metadata", "--locked", "--offline", "--format-version", "1"],
                 cwd=run_at, env=env, timeout=60, max_bytes=PROOF_OUTPUT,
             )
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             return None, f"the frozen Cargo resolution did not finish ({type(error).__name__})"
         if exceeded:
             return None, "the frozen Cargo resolution answered too much, so nothing proves the lock file"
@@ -881,7 +958,6 @@ def cargo_findings(tomls, locks, excused, tracked=None):
     vendor_candidates = []
     verified_by_lock = {}
     seen_vendor_keys = {}
-    # Pre-verify any vendored crates so frozen_proof mounts only verified source-bound vendor files.
     for path, doc in sorted(docs.items()):
         folder = folder_of(path)
         found, _ = owners(path, doc, docs)
@@ -900,7 +976,6 @@ def cargo_findings(tomls, locks, excused, tracked=None):
                     verified_by_lock.setdefault(vlock, []).append((folder, vkey[0], vkey[1], vkey[2], vfiles))
     for path, doc in sorted(docs.items()):
         yield from manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, tracked, verified_by_lock)
-    # Confirm every verified vendor crate was actually reached by its proved Cargo.lock.
     for path, vlock, vkey in vendor_candidates:
         if vlock not in proved:
             yield path, f"{path} is vendored for {vlock}, which has no proved owning workspace"
@@ -989,7 +1064,6 @@ def manifest_problems(path, doc, docs, tomls, locks, lock_docs, owned, proved, t
                 matched.append(ref)
         if not matched:
             yield path, f"{lock} does not say that our package depends on {real}"
-    # Every owning lock is proved, also one with only local packages, and a workspace root without a package of its own.
     if lock not in proved:
         vendors = (verified_by_lock or {}).get(lock)
         resolved, why = frozen_proof(owner, tracked, lock, ldoc, verified_vendors=vendors)

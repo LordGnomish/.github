@@ -36,32 +36,72 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Trusted Cargo/rustc bootstrap receipt
+      - name: Provision pre-published pinned Rust 1.85.1 toolchain
         run: |
           python3 - <<'PY'
-          import hashlib, os, subprocess
+          import hashlib, os, tarfile, urllib.request
           from pathlib import Path
-          candidates = [Path("/usr/bin/cargo"), Path("/usr/local/bin/cargo")]
-          for folder in ("/home/runner/.rustup/toolchains", "/usr/local/rustup/toolchains", "/usr/share/rust/.rustup/toolchains"):
-              candidates += sorted(Path(folder).glob("*/bin/cargo"))
-          for place in candidates:
-              real = place.resolve()
-              rustc = (real.parent / "rustc").resolve()
-              if real.is_file() and os.access(real, os.X_OK) and rustc.is_file() and os.access(rustc, os.X_OK):
-                  c_sha = hashlib.sha256(real.read_bytes()).hexdigest()
-                  r_sha = hashlib.sha256(rustc.read_bytes()).hexdigest()
-                  c_ver = subprocess.check_output([str(real), "--version"], text=True).strip()
-                  r_ver = subprocess.check_output([str(rustc), "--version"], text=True).strip()
-                  print(f"Pinned cargo: {real} ({c_ver}) sha256={c_sha}")
-                  print(f"Pinned rustc: {rustc} ({r_ver}) sha256={r_sha}")
-                  with open(os.environ["GITHUB_ENV"], "a") as f:
-                      f.write(f"LICENCES_CARGO_BIN={real}\n")
-                      f.write(f"LICENCES_CARGO_SHA256={c_sha}\n")
-                      f.write(f"LICENCES_RUSTC_BIN={rustc}\n")
-                      f.write(f"LICENCES_RUSTC_SHA256={r_sha}\n")
-                  break
-          else:
-              raise SystemExit("No pinned cargo+rustc toolchain found on runner")
+
+          # Official pre-published static.rust-lang.org/dist/ 1.85.1 artifacts and SHA-256s.
+          ARTIFACTS = [
+              (
+                  "https://static.rust-lang.org/dist/cargo-1.85.1-x86_64-unknown-linux-gnu.tar.xz",
+                  "7373132c13e394755d15f01bda4374af59b4daef01b12a83cb3df3f3be38e289",
+                  "cargo-1.85.1-x86_64-unknown-linux-gnu/cargo/",
+              ),
+              (
+                  "https://static.rust-lang.org/dist/rustc-1.85.1-x86_64-unknown-linux-gnu.tar.xz",
+                  "92a5c532b9e87912190128704e0d65825912e3b08a6ee9203c4068d6d1df62c4",
+                  "rustc-1.85.1-x86_64-unknown-linux-gnu/rustc/",
+              ),
+          ]
+          EXPECTED_CARGO_SHA = "87e9ff02f95ea17d877e7c4eeb0f365f50fe3827f5afec132131ff3b8031a57e"
+          EXPECTED_RUSTC_SHA = "f8d033fd72e878ec60493788c8bffec2e6c154dcab6f0cb4c145af8ada26a7ed"
+
+          root = Path("/home/runner/licences-rust-1.85.1")
+          root.mkdir(parents=True, exist_ok=True)
+          os.chmod(root, 0o755)
+          dl_dir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "rust-dl"
+          dl_dir.mkdir(parents=True, exist_ok=True)
+
+          for url, expected_tar_sha, prefix in ARTIFACTS:
+              tar_path = dl_dir / Path(url).name
+              urllib.request.urlretrieve(url, tar_path)
+              actual_tar_sha = hashlib.sha256(tar_path.read_bytes()).hexdigest()
+              if actual_tar_sha != expected_tar_sha:
+                  raise SystemExit(f"Tarball SHA-256 mismatch for {url}: {actual_tar_sha} != {expected_tar_sha}")
+              with tarfile.open(tar_path, "r:xz") as tf:
+                  for m in tf.getmembers():
+                      if not m.name.startswith(prefix):
+                          continue
+                      rel = m.name[len(prefix):]
+                      if not (rel.startswith("bin/cargo") or rel.startswith("bin/rustc") or rel.startswith("lib/")):
+                          continue
+                      dest = root / rel
+                      if m.isdir():
+                          dest.mkdir(parents=True, exist_ok=True)
+                      elif m.isfile():
+                          dest.parent.mkdir(parents=True, exist_ok=True)
+                          with tf.extractfile(m) as src, open(dest, "wb") as dst:
+                              dst.write(src.read())
+                          os.chmod(dest, m.mode & ~0o022)
+                      elif m.issym():
+                          dest.parent.mkdir(parents=True, exist_ok=True)
+                          if dest.exists() or dest.is_symlink():
+                              dest.unlink()
+                          os.symlink(m.linkname, dest)
+              tar_path.unlink()
+
+          cargo = root / "bin/cargo"
+          rustc = root / "bin/rustc"
+          if hashlib.sha256(cargo.read_bytes()).hexdigest() != EXPECTED_CARGO_SHA:
+              raise SystemExit("Extracted cargo binary SHA-256 mismatch")
+          if hashlib.sha256(rustc.read_bytes()).hexdigest() != EXPECTED_RUSTC_SHA:
+              raise SystemExit("Extracted rustc binary SHA-256 mismatch")
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"LICENCES_CARGO_BIN={cargo}\n")
+              f.write(f"LICENCES_RUSTC_BIN={rustc}\n")
+          print("Verified pre-published Rust 1.85.1 toolchain:", cargo, rustc)
           PY
       - name: Every check has its tests, and all of them pass
         run: |

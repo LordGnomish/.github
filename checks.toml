@@ -158,6 +158,11 @@ tests = [
     "test_licences.TheCargoWitnesses.test_bounded_runner_kills_descendant_process_group",
     "test_licences.TheCargoWitnesses.test_metadata_mismatched_resolve_nodes_or_edges_fails_closed",
     "test_licences.TheCargoWitnesses.test_valid_disambiguated_multi_registry_identity_positive",
+    "test_licences.TheCargoWitnesses.test_frozen_proof_passes_exact_verified_rustc_and_hermetic_env",
+    "test_licences.TheCargoWitnesses.test_verified_archive_governs_and_rejects_divergent_local_vendor",
+    "test_licences.TheCargoWitnesses.test_crate_archive_bounds_reject_bomb_links_traversal_and_duplicates",
+    "test_licences.TheCargoWitnesses.test_unaccounted_non_target_lock_package_fails_closed",
+    "test_licences.TheCargoWitnesses.test_actual_resolved_multi_package_verified_archive_graph_positive",
 ]
 
 [checks.tests-stay]

@@ -445,22 +445,8 @@ class TheCargoWitnesses(unittest.TestCase):
     """Each point of the Cargo HOLD has a case that is red, and a valid local project stays green."""
 
     def setUp(self):
-        import hashlib as _hl
         self._old_pins = (licences.CARGO_PIN_SHA256, licences.RUSTC_PIN_SHA256)
-        self._old_env = {k: os.environ.get(k) for k in ("LICENCES_CARGO_BIN", "LICENCES_CARGO_SHA256", "LICENCES_RUSTC_BIN", "LICENCES_RUSTC_SHA256", "LICENCES_CARGO_CACHE")}
-        if not (os.environ.get("LICENCES_CARGO_SHA256") and os.environ.get("LICENCES_RUSTC_SHA256")):
-            cands = [Path("/usr/bin/cargo"), Path("/usr/local/bin/cargo")]
-            for folder in licences.CARGO_TOOLCHAINS:
-                cands += sorted(Path(folder).glob("*/bin/cargo"))
-            for place in cands:
-                real = place.resolve()
-                rustc = (real.parent / "rustc").resolve()
-                if real.is_file() and os.access(real, os.X_OK) and rustc.is_file() and os.access(rustc, os.X_OK):
-                    os.environ["LICENCES_CARGO_BIN"] = str(real)
-                    os.environ["LICENCES_CARGO_SHA256"] = _hl.sha256(real.read_bytes()).hexdigest()
-                    os.environ["LICENCES_RUSTC_BIN"] = str(rustc)
-                    os.environ["LICENCES_RUSTC_SHA256"] = _hl.sha256(rustc.read_bytes()).hexdigest()
-                    break
+        self._old_env = {k: os.environ.get(k) for k in ("LICENCES_CARGO_BIN", "LICENCES_RUSTC_BIN", "LICENCES_CARGO_CACHE", "RUNNER_ENVIRONMENT")}
 
     def tearDown(self):
         licences.CARGO_PIN_SHA256, licences.RUSTC_PIN_SHA256 = self._old_pins
@@ -756,8 +742,8 @@ class TheCargoWitnesses(unittest.TestCase):
 
     def test_missing_cargo_pin_fails_closed_without_executing_binary(self):
         from unittest.mock import patch
-        os.environ.pop("LICENCES_CARGO_SHA256", None)
-        os.environ.pop("LICENCES_RUSTC_SHA256", None)
+        licences.CARGO_PIN_SHA256 = None
+        licences.RUSTC_PIN_SHA256 = None
         with patch.object(licences.subprocess, "run", side_effect=AssertionError("must not execute cargo without pin")) as run_mock:
             self.assertIsNone(licences.cargo_tool())
         run_mock.assert_not_called()
@@ -931,3 +917,168 @@ class TheCargoWitnesses(unittest.TestCase):
         self.assertIn(foreign_reg, by_where)
         self.assertTrue(any(licences.is_good(l) for l in by_where[None].licences), by_where[None])
         self.assertEqual(by_where[foreign_reg].licences, ["UNKNOWN"])
+
+    def test_frozen_proof_passes_exact_verified_rustc_and_hermetic_env(self):
+        from unittest.mock import patch
+        os.environ["CANARY_SECRET"] = "must-never-leak"
+        captured = {}
+        real_run = licences._run_bounded
+        def spy(cmd, cwd, env, timeout=60, max_bytes=licences.PROOF_OUTPUT):
+            captured["cmd"] = cmd
+            captured["env"] = dict(env)
+            return real_run(cmd, cwd, env, timeout=timeout, max_bytes=max_bytes)
+        try:
+            with patch.object(licences, "_run_bounded", side_effect=spy):
+                found = self.findings({"Cargo.toml": self.OURS}, {"Cargo.lock": self.LOCK})
+            self.assertEqual(found, [])
+            env = captured["env"]
+            self.assertEqual(env["PATH"], "")
+            self.assertNotIn("CANARY_SECRET", env)
+            self.assertIn("RUSTC", env)
+            self.assertTrue(Path(env["RUSTC"]).name == "rustc", env["RUSTC"])
+            self.assertTrue(env["TMPDIR"].startswith(str(Path(env["HOME"]).parent)), env)
+            self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+        finally:
+            os.environ.pop("CANARY_SECRET", None)
+
+    def test_verified_archive_governs_and_rejects_divergent_local_vendor(self):
+        import hashlib as _hl, io as _io, tarfile as _tf, tempfile as _tmp
+        dep_toml = b'[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n'
+        dep_lib_real = b"pub fn ok() -> u32 { 42 }\n"
+        dep_lib_tampered = b"pub fn ok() -> u32 { 999 }\n"
+        buf = _io.BytesIO()
+        with _tf.open(fileobj=buf, mode="w:gz") as tar:
+            for name, payload in (("dep-0.1.0/Cargo.toml", dep_toml), ("dep-0.1.0/src/lib.rs", dep_lib_real)):
+                info = _tf.TarInfo(name=name)
+                info.size = len(payload)
+                tar.addfile(info, _io.BytesIO(payload))
+        archive_bytes = buf.getvalue()
+        archive_sha = _hl.sha256(archive_bytes).hexdigest()
+        root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ndep = "0.1.0"\n'
+        lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "dep"\nversion = "0.1.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{archive_sha}"\n\n'
+            '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'
+        )
+        with _tmp.TemporaryDirectory() as cache_dir:
+            (Path(cache_dir) / "dep-0.1.0.crate").write_bytes(archive_bytes)
+            os.environ["LICENCES_CARGO_CACHE"] = cache_dir
+            # Positive: local vendor matches verified archive byte-for-byte -> GREEN
+            good_meta = json.dumps({"package": archive_sha, "files": {
+                "Cargo.toml": _hl.sha256(dep_toml).hexdigest(),
+                "src/lib.rs": _hl.sha256(dep_lib_real).hexdigest(),
+            }})
+            tracked_ok = {
+                "Cargo.toml": root_toml, "Cargo.lock": lock, "src/lib.rs": "",
+                "vendor/dep/Cargo.toml": dep_toml, "vendor/dep/src/lib.rs": dep_lib_real,
+                "vendor/dep/.cargo-checksum.json": good_meta,
+            }
+            self.assertEqual(self.findings({"Cargo.toml": root_toml, "vendor/dep/Cargo.toml": dep_toml.decode()}, {"Cargo.lock": lock}, tracked_ok), [])
+            # Negative: local vendor has self-consistent checksums but diverges by 1 file from verified archive -> RED
+            bad_meta = json.dumps({"package": archive_sha, "files": {
+                "Cargo.toml": _hl.sha256(dep_toml).hexdigest(),
+                "src/lib.rs": _hl.sha256(dep_lib_tampered).hexdigest(),
+            }})
+            tracked_bad = {
+                "Cargo.toml": root_toml, "Cargo.lock": lock, "src/lib.rs": "",
+                "vendor/dep/Cargo.toml": dep_toml, "vendor/dep/src/lib.rs": dep_lib_tampered,
+                "vendor/dep/.cargo-checksum.json": bad_meta,
+            }
+            found_bad = self.findings({"Cargo.toml": root_toml, "vendor/dep/Cargo.toml": dep_toml.decode()}, {"Cargo.lock": lock}, tracked_bad)
+            self.assertTrue(any("differs from verified crate archive" in why for why in self.reasons(found_bad)), found_bad)
+
+    def test_crate_archive_bounds_reject_bomb_links_traversal_and_duplicates(self):
+        import hashlib as _hl, io as _io, tarfile as _tf
+        def make_tar(entries):
+            buf = _io.BytesIO()
+            with _tf.open(fileobj=buf, mode="w:gz") as tar:
+                for kind, name, payload in entries:
+                    info = _tf.TarInfo(name=name)
+                    if kind == "sym":
+                        info.type = _tf.SYMTYPE
+                        info.linkname = payload
+                        tar.addfile(info)
+                    else:
+                        info.size = len(payload)
+                        tar.addfile(info, _io.BytesIO(payload))
+            data = buf.getvalue()
+            return data, _hl.sha256(data).hexdigest()
+
+        # 1) Symlink rejected
+        data, sha = make_tar([("file", "dep-0.1.0/Cargo.toml", b"x"), ("sym", "dep-0.1.0/link", "/etc/passwd")])
+        _, err = licences.verify_crate_archive(data, sha, "dep", "0.1.0")
+        self.assertIn("non-regular entry", err or "")
+        # 2) Path traversal rejected
+        data, sha = make_tar([("file", "dep-0.1.0/../evil.rs", b"x")])
+        _, err = licences.verify_crate_archive(data, sha, "dep", "0.1.0")
+        self.assertIn("unsafe path", err or "")
+        # 3) Duplicate member rejected
+        data, sha = make_tar([("file", "dep-0.1.0/Cargo.toml", b"a"), ("file", "dep-0.1.0/Cargo.toml", b"b")])
+        _, err = licences.verify_crate_archive(data, sha, "dep", "0.1.0")
+        self.assertIn("duplicate entry", err or "")
+        # 4) Expanded size decompression-bomb guard
+        old_exp = licences.MAX_CRATE_EXPANDED
+        licences.MAX_CRATE_EXPANDED = 64
+        try:
+            data, sha = make_tar([("file", "dep-0.1.0/Cargo.toml", b"x" * 200)])
+            _, err = licences.verify_crate_archive(data, sha, "dep", "0.1.0")
+            self.assertIn("expanded size bound", err or "")
+        finally:
+            licences.MAX_CRATE_EXPANDED = old_exp
+
+    def test_unaccounted_non_target_lock_package_fails_closed(self):
+        # Package in Cargo.lock reachable via a lock edge, NOT declared as target/optional in manifest metadata -> RED.
+        meta = json.dumps({
+            "packages": [{"id": "ours 0.1.0", "name": "ours", "version": "0.1.0", "source": None, "dependencies": []}],
+            "workspace_members": ["ours 0.1.0"],
+            "resolve": {"nodes": [{"id": "ours 0.1.0", "dependencies": []}]},
+        }).encode()
+        lock_doc = {"package": [
+            {"name": "ours", "version": "0.1.0", "dependencies": ["hidden"]},
+            {"name": "hidden", "version": "1.0.0", "source": "registry+https://github.com/rust-lang/crates.io-index"},
+        ]}
+        _, why = licences._parse_metadata(meta, "Cargo.lock", lock_doc)
+        self.assertIsNotNone(why)
+        self.assertIn("unreferenced package hidden 1.0.0", why)
+
+    def test_actual_resolved_multi_package_verified_archive_graph_positive(self):
+        import hashlib as _hl, io as _io, tarfile as _tf, tempfile as _tmp
+        def pack_crate(name, ver, toml_bytes, lib_bytes):
+            buf = _io.BytesIO()
+            with _tf.open(fileobj=buf, mode="w:gz") as tar:
+                for rel, payload in ((f"{name}-{ver}/Cargo.toml", toml_bytes), (f"{name}-{ver}/src/lib.rs", lib_bytes)):
+                    info = _tf.TarInfo(name=rel)
+                    info.size = len(payload)
+                    tar.addfile(info, _io.BytesIO(payload))
+            data = buf.getvalue()
+            return data, _hl.sha256(data).hexdigest()
+
+        leaf_bytes, leaf_sha = pack_crate(
+            "leaf", "0.1.0",
+            b'[package]\nname = "leaf"\nversion = "0.1.0"\nedition = "2021"\n',
+            b"pub fn v() -> u32 { 7 }\n",
+        )
+        mid_bytes, mid_sha = pack_crate(
+            "mid", "0.2.0",
+            b'[package]\nname = "mid"\nversion = "0.2.0"\nedition = "2021"\n\n[dependencies]\nleaf = "0.1.0"\n',
+            b"pub fn m() -> u32 { leaf::v() }\n",
+        )
+        root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nmid = "0.2.0"\n'
+        lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "leaf"\nversion = "0.1.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{leaf_sha}"\n\n'
+            '[[package]]\nname = "mid"\nversion = "0.2.0"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{mid_sha}"\ndependencies = [\n "leaf",\n]\n\n'
+            '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "mid",\n]\n'
+        )
+        with _tmp.TemporaryDirectory() as cache_dir:
+            (Path(cache_dir) / "leaf-0.1.0.crate").write_bytes(leaf_bytes)
+            (Path(cache_dir) / "mid-0.2.0.crate").write_bytes(mid_bytes)
+            os.environ["LICENCES_CARGO_CACHE"] = cache_dir
+            found = self.findings({"Cargo.toml": root_toml}, {"Cargo.lock": lock})
+            self.assertEqual(found, [])

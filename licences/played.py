@@ -243,21 +243,9 @@ class Played(unittest.TestCase):
         settings = "[user]\nname = Somebody\nemail = somebody@example.com\n[maintenance]\nauto = false\n"
         (self.place / "settings").write_text(settings)
         self.env = {"PATH": f"{self.place}:{os.environ['PATH']}", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": f"{self.place}/settings"}
-        for key in ("LICENCES_CARGO_BIN", "LICENCES_CARGO_SHA256", "LICENCES_RUSTC_BIN", "LICENCES_RUSTC_SHA256"):
+        for key in ("LICENCES_CARGO_BIN", "LICENCES_RUSTC_BIN"):
             if key in os.environ:
                 self.env[key] = os.environ[key]
-        if "LICENCES_CARGO_SHA256" not in self.env:
-            for cand in [Path("/usr/bin/cargo"), Path("/usr/local/bin/cargo"),
-                         *(p for f in ("/home/runner/.rustup/toolchains", "/usr/local/rustup/toolchains", "/usr/share/rust/.rustup/toolchains")
-                           for p in sorted(Path(f).glob("*/bin/cargo")))]:
-                real = cand.resolve()
-                rustc = (real.parent / "rustc").resolve()
-                if real.is_file() and os.access(real, os.X_OK) and rustc.is_file() and os.access(rustc, os.X_OK):
-                    self.env["LICENCES_CARGO_BIN"] = str(real)
-                    self.env["LICENCES_CARGO_SHA256"] = hashlib.sha256(real.read_bytes()).hexdigest()
-                    self.env["LICENCES_RUSTC_BIN"] = str(rustc)
-                    self.env["LICENCES_RUSTC_SHA256"] = hashlib.sha256(rustc.read_bytes()).hexdigest()
-                    break
 
     def repository(self, main, change):
         """A folder in which the action has checked out main with these files, or a pull request that changes some."""
