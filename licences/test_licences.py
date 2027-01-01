@@ -625,8 +625,55 @@ class TheCargoWitnesses(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
             self.assertTrue(any("non-regular git entry" in why for _, why in problems), problems)
+        import sys as _sys
+        for name in ("Cargo.toml", "Cargo.lock", "package.json"):
+            with self.subTest(name=name), _tf.TemporaryDirectory() as tmp:
+                _sp.run(["git", "init", "-q"], cwd=tmp, env=env, check=True)
+                (Path(tmp) / name).symlink_to("absent-fixture-target")
+                _sp.run(["git", "add", "."], cwd=tmp, env=env, check=True)
+                _sp.run(["git", "commit", "-qm", "nonregular-only"], cwd=tmp, env=env, check=True)
+                result = _sp.run([_sys.executable, "-I", "-B", licences.__file__], cwd=tmp, env=env,
+                                 capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+                self.assertIn("non-regular git entry", result.stdout)
+                self.assertNotIn("no lock file", result.stdout)
+                self.assertEqual(result.stderr, "")
+        with _tf.TemporaryDirectory() as tmp:
+            _sp.run(["git", "init", "-q"], cwd=tmp, env=env, check=True)
+            (Path(tmp) / "README.md").write_text("no dependencies\n")
+            _sp.run(["git", "add", "."], cwd=tmp, env=env, check=True)
+            _sp.run(["git", "commit", "-qm", "regular-only"], cwd=tmp, env=env, check=True)
+            result = _sp.run([_sys.executable, "-I", "-B", licences.__file__], cwd=tmp, env=env,
+                             capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertIn("no lock file", result.stdout)
 
     def test_oversized_tracked_tree_fails_closed_before_reading(self):
+        import contextlib, io, subprocess, sys, tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+            subprocess.run(["git", "init", "-q"], cwd=tmp, env=env, check=True)
+            (Path(tmp) / "Cargo.toml").write_text(self.OURS)
+            (Path(tmp) / "Cargo.lock").write_text(self.LOCK)
+            subprocess.run(["git", "add", "."], cwd=tmp, env=env, check=True)
+            subprocess.run(["git", "commit", "-qm", "oversized-tree"], cwd=tmp, env=env, check=True)
+            old = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with patch.object(licences, "PROOF_BYTES", 1), patch.object(sys, "argv", ["licences.py"]), \
+                     patch.object(licences, "content", side_effect=AssertionError("blob read forbidden")) as blob, \
+                     patch.object(licences.lock_files, "look_at", side_effect=AssertionError("scanner forbidden")) as scanner, \
+                     patch.object(licences, "read_list", side_effect=AssertionError("exception lookup forbidden")) as exceptions, \
+                     contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertTrue(licences.main())
+                blob.assert_not_called()
+                scanner.assert_not_called()
+                exceptions.assert_not_called()
+                self.assertIn("size or count bound", output.getvalue())
+            finally:
+                os.chdir(old)
         old_limit = licences.PROOF_BYTES
         licences.PROOF_BYTES = 10
         try:

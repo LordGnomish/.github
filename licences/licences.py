@@ -603,11 +603,11 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
     Rejects untrusted tracked Cargo/toolchain configs, checks bounds before writing, streams output with
     production-time bounds, and reconciles resolved vs locked packages in both directions.
     """
+    if len(tracked) > PROOF_FILES or sum(len(as_bytes(one)) for one in tracked.values()) > PROOF_BYTES:
+        return None, "the tracked files are too many for the frozen resolution, so nothing proves the lock file"
     tool = cargo_tool()
     if tool is None:
         return None, "there is no pinned cargo for the frozen resolution, so nothing proves the lock file"
-    if len(tracked) > PROOF_FILES or sum(len(as_bytes(one)) for one in tracked.values()) > PROOF_BYTES:
-        return None, "the tracked files are too many for the frozen resolution, so nothing proves the lock file"
     for file in tracked:
         if not _safe_path(file):
             return None, f"unsafe tracked path {file!r} is not allowed for the frozen resolution"
@@ -887,6 +887,10 @@ def main():
     parser.add_argument("--sha256", default=lock_files.CHECKSUM, help="only for the tests")
     given = parser.parse_args()
     tree_entries, tree_problems = audit_tree()
+    if tree_problems:
+        for path, why in tree_problems:
+            show(f"RED: {path}: {why}")
+        return True
     paths = [path for path, _ in tree_entries]
     locks, others = lock_files.sort_files(paths)
     known, red = lock_files.look_at({path: content(path) for path in locks}, LICENCES, given.scanner, given.sha256)
