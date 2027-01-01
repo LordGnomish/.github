@@ -128,46 +128,6 @@ tests = [
     "test_tests_stay.TheTests.test_nothing_is_left_beside_the_program", "test_tests_stay.TheTests.test_what_lies_here",
 ]
 
-[checks.rattle]
-files = [
-    "MODULE.bazel", "MODULE.bazel.lock", "action.yml", "example.rt", "example.tests", "rattle.py", "test_rattle.py", "test_rattle_files.py",
-    "test_start.py",
-]
-tests = [
-    "test_start.TheStart.test_it_looks_at_the_folder_where_it_is_started",
-    "test_start.TheStart.test_with_another_number_of_words_it_says_how_it_is_started",
-    "test_start.TheStart.test_with_three_words_it_takes_what_is_there",
-    "test_start.TheStart.test_without_a_word_it_fetches_both_files_and_looks_at_them",
-    "test_start.TheStart.test_a_file_that_cannot_be_fetched_ends_everything",
-    "test_start.TheStart.test_no_token_and_no_setting_goes_to_another_program", "test_start.TheStart.test_every_program_has_a_time_limit",
-    "test_start.TheAction.test_action_yml", "test_rattle.TheList.test_everything_is_right", "test_rattle.TheList.test_a_test_that_is_lost",
-    "test_rattle.TheList.test_a_test_with_another_name", "test_rattle.TheList.test_one_more_test_that_is_not_in_the_list",
-    "test_rattle.TheList.test_the_same_name_of_a_test_in_two_crates",
-    "test_rattle.TheList.test_a_test_that_stands_in_the_sources_and_does_not_run",
-    "test_rattle.TheList.test_a_test_target_that_no_step_runs", "test_rattle.TheList.test_nothing_starts_with_another_tool",
-    "test_rattle.TheList.test_a_proof_that_fails_although_all_tests_pass",
-    "test_rattle.TheList.test_a_crate_whose_proof_would_not_be_complete",
-    "test_rattle.TheList.test_a_crate_that_does_not_say_whether_its_proof_is_complete",
-    "test_rattle.TheList.test_a_contract_that_is_taken_out",
-    "test_rattle.TheList.test_a_planted_mistake_that_is_not_refused_because_of_its_contract",
-    "test_rattle.TheList.test_a_planted_mistake_that_does_not_even_compile",
-    "test_rattle.TheList.test_a_goal_belongs_to_the_error_right_above_it",
-    "test_rattle.TheList.test_what_else_stays_open_is_shown_and_not_red", "test_rattle.TheList.test_a_contract_without_a_planted_mistake",
-    "test_rattle.TheList.test_a_contract_that_nobody_can_name",
-    "test_rattle.TheList.test_a_text_that_does_not_stand_exactly_once_in_its_file",
-    "test_rattle.TheList.test_a_crate_that_is_refused_before_a_mistake_is_planted", "test_rattle.TheList.test_the_names_that_a_macro_makes",
-    "test_rattle.TheList.test_the_compiler_comes_out_of_the_right_release_only",
-    "test_rattle.TheExample.test_each_contract_has_a_planted_mistake_that_fits_the_example",
-    "test_rattle_files.EveryFile.test_file_in_no_crate", "test_rattle_files.EveryFile.test_nobody_compiles",
-    "test_rattle_files.EveryFile.test_file_with_only_tests", "test_rattle_files.EveryFile.test_refused_before_anything_is_changed",
-    "test_rattle_files.EveryFile.test_refused_for_another_reason_than_the_bracket",
-    "test_rattle_files.EveryFile.test_crate_with_a_dot_in_its_name", "test_rattle_files.EveryLibrary.test_test_for_another_crate",
-    "test_rattle_files.EveryLibrary.test_library_without_a_test", "test_rattle_files.EveryLibrary.test_all_tests_passed_over",
-    "test_rattle_files.NothingProved.test_list_without_a_planted_mistake",
-    "test_rattle_files.NothingProved.test_no_crate_and_an_empty_list",
-    "test_rattle_files.TheModule.test_only_the_name_and_comments_may_differ", "test_rattle_files.TheModule.test_the_lock_file",
-]
-
 [checks.gates]
 files = ["action.yml", "caller.yml", "gates.py", "test_gates.py"]
 tests = [
@@ -252,4 +212,28 @@ tests = [
     "test_last_look.LastLook.test_tag_at_its_making", "test_last_look.LastLook.test_tag_at_the_end",
     "test_last_look.LastLook.test_way_back_is_believed_only_when_it_was_seen", "test_last_look.LastLook.test_bad_input_asks_nothing",
     "test_last_look.LastLook.test_size_between_look_and_read", "test_last_look.LastLook.test_a_file_is_opened_once",
+]
+
+[checks.planted]
+files = ["action.yml", "planted.py", "room.sh", "runner.py", "test_planted.py", "test_planted_copies.py", "test_planted_lists.py"]
+tests = [
+    "test_planted.TheAnswer.test_a_name_with_a_line_break", "test_planted.TheAnswer.test_another_end_that_the_entry_names",
+    "test_planted.TheAnswer.test_cannot_be_planted", "test_planted.TheAnswer.test_how_a_test_can_end",
+    "test_planted.TheAnswer.test_noticed_and_not_noticed", "test_planted.TheAnswer.test_too_long",
+    "test_planted.TheAnswer.test_without_a_mistake_it_has_to_pass",
+    "test_planted_copies.Elsewhere.test_nobody_waits_for_a_process_that_leaves", "test_planted_copies.Elsewhere.test_one_after_the_other",
+    "test_planted_copies.TheCopy.test_an_answer_without_a_good_end", "test_planted_copies.TheCopy.test_another_repository_in_this_one",
+    "test_planted_copies.TheCopy.test_it_has_everything_and_only_one_place_changes",
+    "test_planted_copies.TheCopy.test_links_that_lead_out_or_to_a_test", "test_planted_copies.TheCopy.test_only_head_counts",
+    "test_planted_copies.TheCopy.test_the_environment", "test_planted_copies.TheCopy.test_the_folder",
+    "test_planted_copies.TheCopy.test_the_repository_stays", "test_planted_copies.TheCopy.test_what_a_test_leaves",
+    "test_planted_copies.TheCopy.test_what_git_replace_has_put_there_does_not_count",
+    "test_planted_copies.TheRooms.test_a_process_that_leaves_its_group", "test_planted_copies.TheRooms.test_a_room_that_cannot_be_built",
+    "test_planted_copies.TheRooms.test_four_at_a_time_that_never_meet", "test_planted_copies.TheRooms.test_rights",
+    "test_planted_copies.TheRooms.test_root_comes_last_and_alone", "test_planted_copies.TheRooms.test_the_walls",
+    "test_planted_copies.TheRooms.test_what_it_writes_does_not_get_out",
+    "test_planted_lists.TheLists.test_a_list_that_is_a_link_or_another_repository", "test_planted_lists.TheLists.test_a_list_that_is_not_right",
+    "test_planted_lists.TheLists.test_a_list_that_nobody_protects", "test_planted_lists.TheLists.test_a_workflow_on_a_machine_of_our_own",
+    "test_planted_lists.TheLists.test_an_entry_that_is_not_right", "test_planted_lists.TheLists.test_no_list",
+    "test_planted_lists.TheLists.test_root_on_another_machine", "test_planted_lists.TheLists.test_two_lists",
 ]

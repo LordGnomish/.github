@@ -16,7 +16,7 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **No test goes away in silence:** `tests-stay/` is red when a pull request loses a test, or when a test gets a new reason to be skipped. Whoever does that on purpose says why in `.github/tests-gone.toml`, in the same pull request.
 
-**Code in Rattle:** `rattle/` is only for a repository that has some, so it is not in `gates/caller.yml`. Such a repository calls it in a workflow of its own, in a job with 60 minutes that may only read. The check compiles and proves every crate, runs the tests, and plants a mistake for each `ensures`, which the prover has to refuse. Of `requires` and `#[total]` it only compares the number, and no mistake shows that one of them refuses anything. `tests/native.tests` in that repository names what has to be there. The first lines of `rattle/rattle.py` say how that list looks and what green means.
+**Planted mistakes:** `planted/` plants each mistake that a repository lists in `.github/planted/NAME.json` in a copy of its own, and is red when the test that is named for it does not fail. `.github/protected.toml` has to name each list, so none can change or go away in one step. A repository without a list is green, and one with a list needs a machine of GitHub for this.
 
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.
