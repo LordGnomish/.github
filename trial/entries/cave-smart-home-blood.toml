@@ -1,0 +1,50 @@
+# What the check code-scan of LordGnomish/.github lets through here, and why. Its code_scan.py says how an entry has to look.
+
+[[hidden]]
+path = "research/hue_direct/hue_app_key.c"
+behind = "#ifdef CAVE_HUE_KEY_TEST"
+reason = "Only the test of this file is built with it, and it only calls a function of that test."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "research/hue_direct/hue_app_key.h"
+behind = "#ifdef CAVE_HUE_KEY_TEST"
+reason = "Only the test of hue_app_key.c is built with it, and it only names a function of that test."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "research/hue_direct/hue_binding.c"
+behind = "#ifdef CAVE_HUE_BINDING_TEST"
+reason = "Only the test of this file is built with it, and it only calls a function of that test."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "research/hue_direct/hue_binding.h"
+behind = "#ifdef CAVE_HUE_BINDING_TEST"
+reason = "Only the test of hue_binding.c is built with it, and it only names a function of that test."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "research/hue_direct/hue_no_key_fixture.c"
+behind = "#else of #if OPENSSL_VERSION_NUMBER >= 0x30000000L"
+reason = "It is one line for an older OpenSSL, in a program for a test."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "research/hue_direct/hue_native_fixture_link.c"
+behind = "cave_hue_runtime_read_packed(), which is there 2 times"
+reason = "Both are one line that calls another function, and this one is only there for a test."
+waits_until = 2027-01-20
+
+[[hidden]]
+path = "research/hue-runtime-api/launch.c"
+behind = "main(), which is there 10 times"
+reason = "All ten are programs for tests. CodeQL has looked at each of them alone once, and three open a folder that their caller names."
+waits_until = 2027-01-20
+
+[[finding]]
+rule = "py/insecure-protocol"
+path = "research/hue-runtime-api/test_native_api.py"
+place = "d8619c6656c0ae56:1"
+reason = "Since Python 3.10 a context takes nothing below TLS 1.2, and this test only talks to a server of its own that wants TLS 1.3."
+waits_until = 2027-01-20

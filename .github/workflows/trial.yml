@@ -1,93 +1,92 @@
-{
- "name": "Trial of code-scan",
- "on": {
-  "push": {
-   "branches": [
-    "trial/code-scan"
-   ]
-  }
- },
- "permissions": {
-  "contents": "read"
- },
- "jobs": {
-  "guards": {
-   "name": "The guards, part ${{ matrix.part }} (${{ matrix.machine }})",
-   "runs-on": "${{ matrix.machine }}",
-   "timeout-minutes": 30,
-   "env": {
-    "GH_TOKEN": "${{ github.token }}",
-    "SHA": "${{ matrix.sha }}"
-   },
-   "strategy": {
-    "fail-fast": false,
-    "matrix": {
-     "include": [
-      {
-       "part": "1",
-       "sha": "4ea24d626978cb5b2517ec07e8791315e21acb1e",
-       "machine": "ubuntu-24.04"
-      },
-      {
-       "part": "1",
-       "sha": "4ea24d626978cb5b2517ec07e8791315e21acb1e",
-       "machine": "ubuntu-26.04"
-      },
-      {
-       "part": "2",
-       "sha": "521c9cb0b6b437626315b2712b0d086c30240a78",
-       "machine": "ubuntu-24.04"
-      },
-      {
-       "part": "2",
-       "sha": "521c9cb0b6b437626315b2712b0d086c30240a78",
-       "machine": "ubuntu-26.04"
-      },
-      {
-       "part": "3",
-       "sha": "5f928c6bc7ef7ff10502eddc6d981d88b4b847d5",
-       "machine": "ubuntu-24.04"
-      },
-      {
-       "part": "3",
-       "sha": "5f928c6bc7ef7ff10502eddc6d981d88b4b847d5",
-       "machine": "ubuntu-26.04"
-      },
-      {
-       "part": "4",
-       "sha": "899334f17fe18ac6a56ea222251b10715c2bed4e",
-       "machine": "ubuntu-24.04"
-      },
-      {
-       "part": "4",
-       "sha": "899334f17fe18ac6a56ea222251b10715c2bed4e",
-       "machine": "ubuntu-26.04"
-      },
-      {
-       "part": "5",
-       "sha": "66d30526b4ad6943ffc3080c95f3e4ba1108f048",
-       "machine": "ubuntu-24.04"
-      },
-      {
-       "part": "5",
-       "sha": "66d30526b4ad6943ffc3080c95f3e4ba1108f048",
-       "machine": "ubuntu-26.04"
-      }
-     ]
-    }
-   },
-   "steps": [
-    {
-     "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-     "with": {
-      "persist-credentials": false,
-      "fetch-depth": 0
-     }
-    },
-    {
-     "run": "set -u\ngit checkout -q --detach \"$SHA\"\ngit log -1 --format='%H %T %s'\npython3 --version\nfailed=0\npython3 -I -B test_tests.py || failed=1\npython3 -I -B tests.py || failed=1\npython3 -I -B size/size.py \"$SHA^1\" \"$SHA\" || failed=1\nGITHUB_SHA=\"$SHA\" GITHUB_REF=refs/pull/1/merge python3 -I -B tests-stay/tests_stay.py || echo \"tests-stay ended with $?\"\ngit status --short\nexit $failed\n"
-    }
-   ]
-  }
- }
-}
+name: Trial of code-scan
+on:
+  push:
+    branches: [trial/code-scan]
+permissions:
+  contents: read
+jobs:
+  question:
+    name: The question about C, on ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B trial/question.py
+  small:
+    name: A small repository, ${{ matrix.case }} (${{ matrix.machine }})
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04]
+        case: [hides, lonely, build-rs, macro, other-script, wrapper, links, gzip, project, c-runs, c-programs, c-conditions, c-gaps, capitals, same-names]
+        include:
+          - machine: ubuntu-26.04
+            case: c-runs
+          - machine: ubuntu-26.04
+            case: c-conditions
+          - machine: ubuntu-26.04
+            case: lonely
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B trial/last.py ${{ matrix.case }}
+  copies:
+    name: A copy of ${{ matrix.repository }} (${{ matrix.ref }}${{ matrix.more }}${{ matrix.part }}) ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    env:
+      PART: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04]
+        repository: [cave-smart-home, cave-portal, cave-ios, evcc-rattle, evcc-blood, cave-smart-home-blood, homelab-mcp-rattle, homelab-mcp-blood]
+        ref: [main]
+        more: [""]
+        part: [""]
+        include:
+          - {machine: ubuntu-26.04, repository: cave-smart-home-blood, ref: main, more: "", part: ""}
+          - {machine: ubuntu-26.04, repository: evcc-blood, ref: main, more: "", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: main, more: "after the patch", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home-blood, ref: main, more: "after the patch", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-portal, ref: main, more: "after the patch", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: refs/pull/155/merge, more: "", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home, ref: refs/pull/158/merge, more: "", part: ""}
+          - {machine: ubuntu-24.04, repository: cave-smart-home-blood, ref: main, more: "without entries", part: trial/part4}
+          - {machine: ubuntu-24.04, repository: evcc-blood, ref: main, more: "without entries", part: trial/part4}
+          - {machine: ubuntu-26.04, repository: cave-smart-home-blood, ref: main, more: "without entries", part: trial/part4}
+          - {machine: ubuntu-26.04, repository: evcc-blood, ref: main, more: "without entries", part: trial/part4}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: LordGnomish/${{ matrix.repository }}
+          ref: ${{ matrix.ref }}
+          path: copy
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -B trial/last.py copy-of-${{ matrix.repository }} "${{ matrix.more }}"
+  our-own:
+    name: A copy of .github
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          git clone -q . /tmp/own && mv /tmp/own copy
+          cd copy && git rm -rq trial .github/workflows/trial.yml && git -c user.name=x -c user.email=x@example.com commit -qm x
+          cd .. && python3 -B trial/last.py copy-of-.github
