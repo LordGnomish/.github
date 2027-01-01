@@ -7,7 +7,10 @@ not played: where checksums are missing, the real one also names what else pip w
 """
 
 import datetime
+import gzip
 import hashlib
+import io
+import tarfile
 import json
 import os
 import re
@@ -117,14 +120,32 @@ def sha256(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def synthetic_crate(name, version="1.0.0"):
+    """Deterministic digest-bound .crate gzipped tar archive for synthetic fixtures."""
+    dep_toml = f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as tar:
+            for rel, payload in ((f"{name}-{version}/Cargo.toml", dep_toml.encode()), (f"{name}-{version}/src/lib.rs", b"")):
+                info = tarfile.TarInfo(name=rel)
+                info.size = len(payload)
+                info.mtime = 0
+                tar.addfile(info, io.BytesIO(payload))
+    data = buf.getvalue()
+    return data, hashlib.sha256(data).hexdigest(), dep_toml
+
+
 def cargo(*names, source="registry+https://github.com/rust-lang/crates.io-index"):
     """A Cargo.lock with a package of our own, which depends on these libraries, and with these libraries."""
     crates = source in ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
     text = '[[package]]\nname = "ours"\nversion = "0.1.0"\n'
     if names:
         text += "dependencies = [\n" + "".join(f' "{name}",\n' for name in dict.fromkeys(names)) + "]\n"
-    sums = 'checksum = "' + "a" * 64 + '"\n' if crates else ""
-    return text + "".join(f'[[package]]\nname = "{name}"\nversion = "1.0.0"\nsource = "{source}"\n{sums}' for name in names)
+    blocks = []
+    for name in names:
+        sums = f'checksum = "{synthetic_crate(name, "1.0.0")[1]}"\n' if crates else ""
+        blocks.append(f'[[package]]\nname = "{name}"\nversion = "1.0.0"\nsource = "{source}"\n{sums}')
+    return text + "".join(blocks)
 
 
 def joined(*locks):
@@ -190,7 +211,7 @@ def with_edges(text, libs):
     return head + 'version = "0.1.0"\ndependencies = [\n' + edges + "]\n" + rest
 
 
-def with_owner(files):
+def with_owner(files, cache_dir=None):
     """The files, with a real Cargo project beside each readable Cargo.lock that names ours and has no manifest of its own.
 
     The manifest is the package ours, and it depends on every crates.io library of that lock file. Each of those libraries
@@ -217,8 +238,10 @@ def with_owner(files):
         if libs:
             body += "\n[dependencies]\n" + "".join(f'{name} = "={version}"\n' for name, version, _ in dict.fromkeys(libs))
             for name, version, checksum in dict.fromkeys(libs):
+                archive_bytes, archive_sha, dep_toml = synthetic_crate(name, version)
+                if cache_dir is not None and checksum == archive_sha:
+                    (cache_dir / f"{name}-{version}.crate").write_bytes(archive_bytes)
                 base = f"{prefix}vendor/{name}"
-                dep_toml = f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'
                 files[f"{base}/Cargo.toml"] = dep_toml
                 files[f"{base}/src/lib.rs"] = ""
                 files[f"{base}/.cargo-checksum.json"] = json.dumps({
@@ -275,15 +298,16 @@ class Played(unittest.TestCase):
 
     def expect(self, reasons, main, change=None, said=None, address=None, checksum=None, options=None, fast=False, owned=True, **more):
         """owned: each Cargo.lock of the fixture gets the manifest and the source of the package of our own that it names."""
+        cache_dir = Path(tempfile.mkdtemp(dir=self.place, prefix="crate-cache-"))
         if owned:
-            main = with_owner(main)
-            change = None if change is None else with_owner(change)
+            main = with_owner(main, cache_dir=cache_dir)
+            change = None if change is None else with_owner(change, cache_dir=cache_dir)
         """The check is red for exactly these reasons, and beside them it says exactly this. A reason with … at its end goes on.
         When it goes fast, its clock runs a hundred times as fast as the one of the played osv-scanner. The options say another
         osv-scanner than this one."""
         work = self.repository(main, change)
         (work / "tmp").mkdir()
-        env = self.env | {"GITHUB_ACTION_PATH": str(HERE), "TMPDIR": f"{work}/tmp", "PLAYED": f"{work}/played"} | more
+        env = self.env | {"GITHUB_ACTION_PATH": str(HERE), "TMPDIR": f"{work}/tmp", "PLAYED": f"{work}/played", "LICENCES_CARGO_CACHE": str(cache_dir)} | more
         env["GITHUB_REF"] = "refs/heads/main" if change is None else "refs/pull/1/merge"
         played = f"--scanner={address or f'file://{self.place}/scanner'} --sha256={checksum or sha256(SCANNER)}"
         line = f"{ACTION['run']} {played if options is None else options}"

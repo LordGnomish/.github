@@ -858,10 +858,16 @@ class TheCargoWitnesses(unittest.TestCase):
             self.assertTrue(exceeded)
             self.assertIsNone(rc)
             if lock_file.exists():
-                _time.sleep(0.2)
-                with open(lock_file, "a") as fh:
-                    _fcntl.flock(fh, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-                    _fcntl.flock(fh, _fcntl.LOCK_UN)
+                for _ in range(25):
+                    try:
+                        with open(lock_file, "a") as fh:
+                            _fcntl.flock(fh, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                            _fcntl.flock(fh, _fcntl.LOCK_UN)
+                        break
+                    except BlockingIOError:
+                        _time.sleep(0.1)
+                else:
+                    self.fail("grandchild still holds lock after bounded kill")
 
     def test_metadata_mismatched_resolve_nodes_or_edges_fails_closed(self):
         lock_doc = {"package": [

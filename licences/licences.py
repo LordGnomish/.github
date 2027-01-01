@@ -642,7 +642,7 @@ def _os_confinement_cmd(cmd, cwd, env, ro_binds=(), rw_bind=None):
     docker = _docker_path()
     if docker:
         args = [
-            docker, "run", "--rm",
+            docker, "run", "--rm", "--init",
             "--network=none", "--read-only",
             "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--pids-limit=64", "--memory=512m",
