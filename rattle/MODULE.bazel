@@ -1,0 +1,11 @@
+module(name = "NAME")
+
+bazel_dep(name = "rattle")
+# Rattle lies next to this repository. The shared check rattle/ in LordGnomish/.github says which commit, and puts it there.
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
+
+# The same version as in Rattle's own MODULE.bazel.
+bazel_dep(name = "rules_cc", version = "0.2.18")
