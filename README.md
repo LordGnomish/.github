@@ -16,7 +16,7 @@ So a change here does nothing anywhere else until that repository takes it, with
 
 **No test goes away in silence:** `tests-stay/` is red when a pull request loses a test, or when a test gets a new reason to be skipped. Whoever does that on purpose says why in `.github/tests-gone.toml`, in the same pull request.
 
-**Planted mistakes:** `planted/` plants each mistake that a repository lists in `.github/planted/NAME.json` in a copy of its own, and is red when the test that is named for it does not fail. `.github/protected.toml` has to name each list, so none can change or go away in one step. A repository without a list is green, and one with a list needs a machine of GitHub for this.
+**One check is about licences:** `licences/` is red when a library has a licence that is not on its list, when nobody knows its licence, when a lock file has no whole checksum for it, when osv-scanner does not name exactly what stands in the lock file, and when a manifest names a library that its own lock file does not have. An exception stands in `.github/licences.toml`, for one library in one version or for one file as it is, and it comes in before the library or the file does.
 
 **What never comes in here:** a secret, anything about the house, and anything from a private repository. A check gets no secret
 handed over, and no machine of our own runs anything for this repository.
