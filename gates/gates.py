@@ -21,6 +21,8 @@
    !cancelled() && steps.ID.outcome == 'success' with the id of an earlier step. The one in gates.yml is not looked at,
    because every byte of that file is. A job inside of a called workflow, or one that gets its name from include or
    exclude in a matrix, is not found here, so main cannot ask for it.
+   When main asks for a job, it also has to ask for every name of every job it waits for, directly or indirectly, because a
+   skipped job counts as passed.
 4. A file has changed that may only change in two steps. .github/protected.toml names these files:
 
        files = ["tests.py", ".gitleaks.toml"]  # also one that is not there, so that nobody can just bring it
@@ -67,7 +69,7 @@ MODES = {"100644", "100755"}
 # The only forms of an if with which a step runs in every good run. A blank may stand between two words and never inside of one.
 OUTCOME = r"\s*&&\s*steps\.(?P<id>[A-Za-z_][\w-]*)\.outcome\s*==\s*'success'"
 ALWAYS = re.compile(rf"\s*(always\(\s*\)|!\s*cancelled\(\s*\)({OUTCOME})?)\s*", re.ASCII)
-Job = collections.namedtuple("Job", "path key text events reasons names")  # the names are what GitHub calls it
+Job = collections.namedtuple("Job", "path key text events reasons names needs")  # the names are what GitHub calls it
 MOST_DAYS = 60
 NO_FILE = "a link or a folder"
 GITHUB = "https://api.github.com"
@@ -203,7 +205,11 @@ def yq():
 def names(key, job):
     """What GitHub calls a job: its name or its key. The values of a matrix come behind it, or where the name wants them."""
     name, matrix = str(job.get("name") or key), (job.get("strategy") or {}).get("matrix") or {}
+    if "uses" in job:
+        return  # only the jobs inside of the called workflow have names
     if not isinstance(matrix, dict) or not all(isinstance(values, list) for values in matrix.values()):
+        return  # only GitHub can work these out
+    if {"include", "exclude"} & matrix.keys():
         return  # only GitHub can work these out
     for row in itertools.product(*matrix.values()):
         values = {field: value if isinstance(value, str) else json.dumps(value) for field, value in zip(matrix, row)}
@@ -228,31 +234,37 @@ def bad_if(given, earlier):
     return found is None or found["id"] is not None and found["id"] not in earlier
 
 
+def chain(workflow, key):
+    """The key of a job and of every job it waits for, directly or indirectly, each one once."""
+    waiting, seen = [key], set()
+    while waiting:
+        if (one := waiting.pop()) not in seen:
+            seen.add(one)
+            yield one
+            needs = workflow["jobs"][one].get("needs") or []
+            waiting += [needs] if isinstance(needs, str) else needs
+
+
 def reasons(workflow, events, key, look_at_steps=True):
     """Why a job does not run for every pull request."""
-    waiting, seen = [key], set()
     if "pull_request" not in events:
         yield "its workflow is not for pull requests"
     elif found := filters(events["pull_request"]):
         yield f"its workflow has a filter for pull requests: {found}"
-    while waiting:
-        if (one := waiting.pop()) not in seen:
-            seen.add(one)
-            job = workflow["jobs"][one]
-            if "if" in job:
-                yield f"the job {one!r} has an if"
-            if "continue-on-error" in job:
-                yield f"the job {one!r} has continue-on-error"
-            earlier = []
-            for number, step in enumerate(job.get("steps") or [], 1):
-                if isinstance(step, dict):
-                    if "continue-on-error" in step:
-                        yield f"step {number} of the job {one!r} has continue-on-error"
-                    if look_at_steps and "if" in step and bad_if(step["if"], earlier):
-                        yield f"step {number} of the job {one!r} has an if that can keep it away"
-                    earlier.append(step.get("id"))
-            needs = job.get("needs") or []
-            waiting += [needs] if isinstance(needs, str) else needs
+    for one in chain(workflow, key):
+        job = workflow["jobs"][one]
+        if "if" in job:
+            yield f"the job {one!r} has an if"
+        if "continue-on-error" in job:
+            yield f"the job {one!r} has continue-on-error"
+        earlier = []
+        for number, step in enumerate(job.get("steps") or [], 1):
+            if isinstance(step, dict):
+                if "continue-on-error" in step:
+                    yield f"step {number} of the job {one!r} has continue-on-error"
+                if look_at_steps and "if" in step and bad_if(step["if"], earlier):
+                    yield f"step {number} of the job {one!r} has an if that can keep it away"
+                earlier.append(step.get("id"))
 
 
 def jobs_of(files):
@@ -265,9 +277,27 @@ def jobs_of(files):
                 on = workflow["on"]
                 events = on if isinstance(on, dict) else dict.fromkeys([on] if isinstance(on, str) else on)
                 for key, job in workflow["jobs"].items():
-                    yield Job(path, key, job, events, list(reasons(workflow, events, key, path != GATES)), list(names(key, job)))
+                    needs = [(one, list(names(one, workflow["jobs"][one]))) for one in list(chain(workflow, key))[1:]]
+                    yield Job(
+                        path, key, job, events, list(reasons(workflow, events, key, path != GATES)), list(names(key, job)), needs
+                    )
             except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError) as error:
                 raise Bad(f"{path!r} is no workflow that can be read here: {error!r}") from error
+
+
+def needs_problems(job, name, asked):
+    """Why main does not ask for every job that this one waits for."""
+    for key, their_names in job.needs:
+        if not their_names:
+            yield (
+                f"the rules of main ask for {name!r} in {job.path!r}, but it waits for the job {key!r}, "
+                "and nobody can know its names here, so they cannot ask for it"
+            )
+        elif missing := sorted(set(their_names) - asked):
+            yield (
+                f"the rules of main ask for {name!r} in {job.path!r}, but it waits for the job {key!r}, "
+                f"and they do not ask for {missing}"
+            )
 
 
 def job_problems(head, machine):
@@ -293,6 +323,10 @@ def job_problems(head, machine):
     for path, name, why in called:
         if name in asked and why:
             yield f"the rules of main ask for {name!r} in {path!r}, but {' and '.join(why)}"
+    for job in jobs:
+        for name in dict.fromkeys(job.names):
+            if name in asked:
+                yield from needs_problems(job, name, asked)
     if machine and machine.startswith("["):
         for job in jobs:
             for_pull_requests = {"pull_request", "workflow_call"} & {*job.events}
