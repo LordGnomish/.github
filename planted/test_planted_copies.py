@@ -53,39 +53,60 @@ class TheCopy(Looks):
             self.git("reset", "-q", "--hard")
 
     def test_the_repository_stays(self):
-        self.commit([MINUS, TIMES, entry("nowhere", "three")])
-        self.write({"sums/add.py": ADD + "\n", "sums/new.py": ""})
-        before = {path: path.lstat().st_mtime_ns for path in self.repo.rglob("*")}
-        self.assertEqual(self.start()[1][-1], "1 of 3 planted mistakes are noticed")
-        self.assertEqual({path: path.lstat().st_mtime_ns for path in self.repo.rglob("*")}, before)
+        # Fail closed on the first unreviewed outcome. Give the following unplantable
+        # case its own commit so it is still witnessed, rather than silently skipped.
+        cases = (
+            ([MINUS, TIMES, entry("nowhere", "three")],
+             [f"noticed minus | {MINUS['test']}",
+              f"RED: inconclusive or undeclared outcome passed in finished: times two | {TIMES['test']}"]),
+            ([MINUS, entry("nowhere", "three")],
+             [f"noticed minus | {MINUS['test']}", "RED: cannot be planted: nowhere"]),
+        )
+        for entries, wanted in cases:
+            with self.subTest(entries=entries):
+                self.commit(entries)
+                self.write({"sums/add.py": ADD + "\n", "sums/new.py": ""})
+                before = {path: path.lstat().st_mtime_ns for path in self.repo.rglob("*")}
+                self.assertEqual(self.start(), (1, wanted))
+                self.assertEqual({path: path.lstat().st_mtime_ns for path in self.repo.rglob("*")}, before)
 
     def test_it_has_everything_and_only_one_place_changes(self):
         """The file with the mistake is no Python, and has line ends of its own. Nothing else is there, not even a __pycache__."""
-        self.write({"tool": "", "words": "a word\r\nor two\r\n", "link": Path("words"), ".gitattributes": "words export-ignore\n"})
+        self.write({"tool": "", "words": "a word\r\nor two\r\n", ".gitattributes": "words export-ignore\n"})
         (self.repo / "tool").chmod(0o755)
-        self.look("self.assertEqual({*os.listdir()}, {'.gitattributes', '.github', 'link', 'look.py', 'sums', 'tool', 'words'})",
-                  "self.assertTrue(Path('link').is_symlink() and os.access('tool', os.X_OK))",
+        self.look("self.assertEqual({*os.listdir()}, {'.gitattributes', '.github', 'look.py', 'sums', 'tool', 'words'})",
+                  "self.assertTrue(os.access('tool', os.X_OK))",
                   "words = {b'a word\\r\\nor two\\r\\n': True, b'no word\\r\\nor two\\r\\n': False}",
                   "self.assertTrue(words[Path('words').read_bytes()])", file="words", old="a", new="no")
-        self.write({".git/info/sparse-checkout": "/sums/add.py\n"})  # this repository shows only one file
+        self.write({".git/info/sparse-checkout": "/sums/add.py\n"})
         self.git("config", "core.sparseCheckout", "true")
-        self.assertEqual(self.start()[0], 0)
+        self.assertEqual(self.start(), (0, ["noticed look | look.Look.test_look", ONE]))
+        self.git("config", "core.sparseCheckout", "false")
+        # Even an internal symlink is rejected before any baseline runs.
+        self.expect(1, ["RED: inconclusive startup, copy or cleanup (ValueError)"],
+                    [MINUS], files={"link": Path("words")})
 
     def test_links_that_lead_out_or_to_a_test(self):
+        outside = self.outside / "other/sums/add.py"
         self.write({"../other/sums/add.py": ADD, "../other/sums/test_add.py": TESTS.replace("RAN", "'ran'")})
-        links = {"out": self.outside / "other", "a_test": Path("sums/test_add.py")}
-        entries = [entry("out", file="out/sums/add.py"), entry("a test", "add.add(2, 3), 5", "add.add(2, 3), 6", file="a_test"), MINUS]
-        self.expect(1, ["RED: cannot be planted: out", "RED: cannot be planted: a test", f"noticed minus | {MINUS['test']}",
-                        "1 of 3 planted mistakes are noticed"], entries, files=links)
-        self.assertEqual((self.outside / "other/sums/add.py").read_text(), ADD)
-        self.expect(1, [f"RED: ends with no answer without a mistake: {MINUS['test']}"], [MINUS | {"folder": "out"}], files=links)
+        refusal = ["RED: inconclusive startup, copy or cleanup (ValueError)"]
+        # Each symlink and its associated entry gets a separate fresh committed tree.
+        cases = (({"out": self.outside / "other", "a_test": None}, [entry("out", file="out/sums/add.py"), MINUS]),
+                 ({"out": None, "a_test": Path("sums/test_add.py")},
+                  [entry("a test", "add.add(2, 3), 5", "add.add(2, 3), 6", file="a_test"), MINUS]),
+                 ({"out": self.outside / "other", "a_test": None}, [MINUS | {"folder": "out"}]))
+        for links, entries in cases:
+            self.expect(1, refusal, entries, files=links)
+            self.assertEqual(outside.read_text(), ADD)
+        self.expect(0, [f"noticed minus | {MINUS['test']}", ONE], [MINUS], files={"out": None, "a_test": None})
 
     def test_the_folder(self):
         part = entry("part", test="test_add.Add.test_add", file="part/add.py", folder="part")
         tests = TESTS.replace("from sums import", "import").replace("RAN", "'ran'")
-        files = {"part/add.py": ADD, "part/test_add.py": tests, "part/unittest.py": "raise KeyError"}  # nobody imports that one
+        files = {"part/add.py": ADD, "part/test_add.py": tests, "part/unittest.py": "raise KeyError"}
         self.expect(0, [f"noticed part | {part['test']}", ONE], [part], files=files)
-        self.expect(1, [f"RED: ends with no test without a mistake: {part['test']}"], [part | {"folder": ""}], files=files)
+        self.expect(1, [f"RED: baseline is not exactly one completed successful test: {part['test']}"],
+                    [part | {"folder": ""}], files=files)
 
     def test_what_a_test_leaves(self):
         """It ends at once, but its child goes on, and nobody takes its temporary folder away."""
@@ -110,8 +131,13 @@ class Elsewhere(Looks):
         began, leave = time.monotonic(), ("if not os.fork():", "    os.setsid()", "    time.sleep(7)", "    os._exit(0)")
         self.look(*leave, "threading.Thread(target=time.sleep, args=[7]).start()")
         self.commit([entry("look", test="look.Look.test_look")], {"look.py": looks(*leave, "os._exit(0)")})
-        self.assertEqual(self.start(), (1, ["RED: ends with no answer without a mistake: look.Look.test_look"]))
+        self.assertEqual(self.start(), (1, ["RED: baseline is not exactly one completed successful test: look.Look.test_look"]))
         self.assertLess(time.monotonic() - began, 7)
+        # A forked child is not a second witness producer. Its closed descriptor
+        # cannot keep the parent pipe open, including after descriptor reuse.
+        self.look("import __main__", "pid = os.fork()", "if pid == 0:",
+                  "    os._exit(0 if __main__.answer is None else 1)",
+                  "self.assertEqual(os.waitpid(pid, 0)[1], 0)")
 
 
 class TheRooms(Looks):
@@ -169,7 +195,7 @@ class TheRooms(Looks):
         seen, test, began = [], "look.Look.test_look", time.monotonic()
         self.commit([entry("long", test=test)], {"look.py": looks(f"subprocess.run({nap(40)}, start_new_session=True)")})
         self.assertEqual(self.start("--seconds", "4", watch=lambda: seen.append(count_naps(40))),
-                         (1, [f"RED: ends with too long without a mistake: {test}"]))
+                         (1, [f"RED: baseline is not exactly one completed successful test: {test}"]))
         self.assertEqual((max(seen), count_naps(40)), (1, 0))
         self.assertLess(time.monotonic() - began, 40)
 
@@ -177,7 +203,7 @@ class TheRooms(Looks):
         self.write({"../sudo": "#!/bin/sh\nexit 1\n"})
         (self.outside / "sudo").chmod(0o755)
         self.machines = ROOMS | {"PATH": f"{self.outside}:{ENVIRONMENT['PATH']}"},
-        self.expect(1, [f"RED: ends with no answer without a mistake: {MINUS['test']}"], [MINUS])
+        self.expect(1, [f"RED: baseline is not exactly one completed successful test: {MINUS['test']}"], [MINUS])
 
 
 if __name__ == "__main__":
