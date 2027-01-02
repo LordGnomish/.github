@@ -1408,30 +1408,45 @@ class TheCargoWitnesses(unittest.TestCase):
 
     def test_docker_image_config_rejects_entrypoint_env_or_layers(self):
         img = "sha256:" + "a" * 64
-        good = {"Id": img, "RootFS": {"Type": "layers", "Layers": []}, "RepoDigests": [], "Config": {"Entrypoint": None, "Cmd": None, "Env": None, "User": "", "Volumes": None, "OnBuild": None}}
-        good_omitempty = {"Id": img, "RootFS": {"Type": "layers"}, "RepoDigests": [], "Config": {"Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"], "WorkingDir": "/"}}
+        # Exact observed FROM-scratch Config from hosted Ubuntu 24.04 Docker daemon:
+        observed_cfg = {
+            "Hostname": "", "Domainname": "", "User": "",
+            "AttachStdin": False, "AttachStdout": False, "AttachStderr": False,
+            "Tty": False, "OpenStdin": False, "StdinOnce": False,
+            "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+            "Cmd": None, "Image": "", "Volumes": None, "WorkingDir": "/",
+            "Entrypoint": None, "OnBuild": None, "Labels": None,
+        }
+        good = {"Id": img, "RootFS": {"Type": "layers"}, "RepoDigests": [], "Config": observed_cfg}
         self.assertTrue(licences._verify_scratch_image_config(good, img))
-        self.assertTrue(licences._verify_scratch_image_config(good_omitempty, img))
-        # Distinct negative cases for every RootFS / RepoDigests / Config security field and unknown keys
+        self.assertTrue(licences._verify_scratch_image_config({**good, "RootFS": {"Type": "layers", "Layers": []}}, img))
         bad_cases = [
             {**good, "RootFS": {"Type": "layers", "Layers": ["sha256:" + "b" * 64]}},
-            {**good, "RootFS": {"Type": "overlay", "Layers": []}},  # malformed RootFS.Type
-            {**good, "RootFS": {"Layers": []}},  # missing RootFS.Type
-            {**good, "RootFS": {"Type": "layers", "Extra": True}},  # unexpected RootFS key
-            {k: v for k, v in good.items() if k != "RootFS"},  # missing RootFS
-            {k: v for k, v in good.items() if k != "Config"},  # missing Config
-            {k: v for k, v in good.items() if k != "RepoDigests"},  # missing RepoDigests
+            {**good, "RootFS": {"Type": "overlay", "Layers": []}},
+            {**good, "RootFS": {"Layers": []}},
+            {**good, "RootFS": {"Type": "layers", "Extra": True}},
+            {k: v for k, v in good.items() if k != "RootFS"},
+            {k: v for k, v in good.items() if k != "Config"},
+            {k: v for k, v in good.items() if k != "RepoDigests"},
             {**good, "RepoDigests": ["ubuntu@sha256:" + "b" * 64]},
-            {**good, "Config": {**good["Config"], "Entrypoint": ["/bin/sh"]}},
-            {**good, "Config": {**good["Config"], "Cmd": ["/bin/sh"]}},
-            {**good, "Config": {**good["Config"], "Env": ["LD_PRELOAD=/evil.so"]}},
-            {**good, "Config": {**good["Config"], "User": "root"}},
-            {**good, "Config": {**good["Config"], "Volumes": {"/data": {}}}},
-            {**good, "Config": {**good["Config"], "OnBuild": ["RUN id"]}},
-            {**good, "Config": {**good["Config"], "WorkingDir": "/root"}},
-            {**good, "Config": {**good["Config"], "Healthcheck": {"Test": ["CMD", "id"]}}},  # unknown Config key
-            {"Id": img},  # absent top-level metadata
+            {**good, "Config": {}},  # empty Config rejected
+            {**good, "Config": {**observed_cfg, "Hostname": "evil"}},
+            {**good, "Config": {**observed_cfg, "Tty": True}},
+            {**good, "Config": {**observed_cfg, "Labels": {"k": "v"}}},
+            {**good, "Config": {**observed_cfg, "Image": "alpine"}},
+            {**good, "Config": {**observed_cfg, "Entrypoint": ["/bin/sh"]}},
+            {**good, "Config": {**observed_cfg, "Cmd": ["/bin/sh"]}},
+            {**good, "Config": {**observed_cfg, "Env": ["LD_PRELOAD=/evil.so"]}},
+            {**good, "Config": {**observed_cfg, "User": "root"}},
+            {**good, "Config": {**observed_cfg, "Volumes": {"/data": {}}}},
+            {**good, "Config": {**observed_cfg, "OnBuild": ["RUN id"]}},
+            {**good, "Config": {**observed_cfg, "WorkingDir": "/root"}},
+            {**good, "Config": {**observed_cfg, "Healthcheck": {"Test": ["CMD", "id"]}}},
+            {"Id": img},
         ]
+        # Distinct negative case for EACH missing required Config field
+        for missing_field in observed_cfg:
+            bad_cases.append({**good, "Config": {k: v for k, v in observed_cfg.items() if k != missing_field}})
         for bad in bad_cases:
             self.assertFalse(licences._verify_scratch_image_config(bad, img), bad)
 
@@ -1453,10 +1468,24 @@ class TheCargoWitnesses(unittest.TestCase):
         import fcntl as _fcntl, subprocess as _sp, sys as _sys, tempfile as _tmp, time as _time
         from unittest.mock import patch
 
+        def assert_held_while_live(lock_path, wait_sec=5.0):
+            """Positively verify lock_path exists AND is actively held by a live descendant (BlockingIOError)."""
+            end = _time.perf_counter() + wait_sec
+            while _time.perf_counter() < end:
+                if lock_path.exists():
+                    with open(lock_path, "a") as fh:
+                        try:
+                            _fcntl.flock(fh, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                            _fcntl.flock(fh, _fcntl.LOCK_UN)
+                        except BlockingIOError:
+                            return  # positively proven held by live descendant!
+                _time.sleep(0.05)
+            self.fail(f"descendant never held exclusive lock on {lock_path} while live")
+
         def assert_lock_released(lock_path):
-            if not lock_path.exists():
-                return
-            for _ in range(25):
+            """Must exist (never silently skip!) and now be acquirable after descendant reap."""
+            self.assertTrue(lock_path.exists(), f"lock file {lock_path} was never created")
+            for _ in range(30):
                 try:
                     with open(lock_path, "a") as fh:
                         _fcntl.flock(fh, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
@@ -1466,6 +1495,21 @@ class TheCargoWitnesses(unittest.TestCase):
                     _time.sleep(0.1)
             self.fail(f"descendant still holds lock {lock_path} after reap")
 
+        def make_handshake_parent(lock_path, trigger_path, after_trigger):
+            child_py = (
+                f"import fcntl, time; "
+                f"f = open({str(lock_path)!r}, 'w'); "
+                f"fcntl.flock(f, fcntl.LOCK_EX); "
+                f"f.write('locked'); f.flush(); time.sleep(60)"
+            )
+            return (
+                "import os, subprocess, sys, time\n"
+                f"subprocess.Popen([sys.executable, '-c', {child_py!r}])\n"
+                f"while not os.path.exists({str(trigger_path)!r}):\n"
+                "    time.sleep(0.05)\n"
+                f"{after_trigger}\n"
+            )
+
         with _tmp.TemporaryDirectory() as tmp:
             # 1) Normal exit cleanly reaps sandbox
             rc, out, err, exceeded = licences._run_bounded(
@@ -1473,44 +1517,62 @@ class TheCargoWitnesses(unittest.TestCase):
             )
             self.assertEqual((rc, out.decode().strip(), exceeded), (0, "clean", False), err)
 
-            # 2) Output-cap kill cleanly reaps sandbox + descendant holding flock
-            lf_out = Path(tmp) / "out.lock"
-            child_out = f"import fcntl, time; f = open({str(lf_out)!r}, 'w'); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)"
-            rc2, _, _, exceeded2 = licences._run_bounded(
-                [_sys.executable, "-c", f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child_out!r}]); time.sleep(0.15); sys.stdout.write('z' * 50000); sys.stdout.flush(); time.sleep(60)"],
-                cwd=tmp, env={"PATH": ""}, timeout=15, max_bytes=1024, rw_bind=tmp,
-            )
+            # 2) Output-cap kill: prove descendant holds lock while live, THEN trigger runaway output, THEN prove released
+            lf_out, trig_out = Path(tmp) / "out.lock", Path(tmp) / "out.go"
+            real_sel = licences.selectors.DefaultSelector
+            class TriggerOnHeldSelector(real_sel):
+                def __init__(self_s):
+                    super().__init__()
+                    self_s._fired = False
+                def select(self_s, timeout=None):
+                    if not self_s._fired:
+                        assert_held_while_live(lf_out)
+                        trig_out.write_text("go")
+                        self_s._fired = True
+                    return super().select(timeout)
+            with patch.object(licences.selectors, "DefaultSelector", TriggerOnHeldSelector):
+                rc2, _, _, exceeded2 = licences._run_bounded(
+                    [_sys.executable, "-c", make_handshake_parent(lf_out, trig_out, "sys.stdout.write('z' * 50000); sys.stdout.flush(); time.sleep(60)")],
+                    cwd=tmp, env={"PATH": ""}, timeout=15, max_bytes=1024, rw_bind=tmp,
+                )
             self.assertTrue(exceeded2)
             self.assertIsNone(rc2)
             assert_lock_released(lf_out)
 
-            # 3) Timeout kill cleanly reaps sandbox + descendant holding flock
-            lf_to = Path(tmp) / "timeout.lock"
-            child_to = f"import fcntl, time; f = open({str(lf_to)!r}, 'w'); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)"
-            with self.assertRaises(_sp.TimeoutExpired):
-                licences._run_bounded(
-                    [_sys.executable, "-c", f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child_to!r}]); time.sleep(30)"],
-                    cwd=tmp, env={"PATH": ""}, timeout=0.8, rw_bind=tmp,
-                )
+            # 3) Timeout kill: prove descendant holds lock while live, THEN let timeout expire, THEN prove released
+            lf_to, trig_to = Path(tmp) / "timeout.lock", Path(tmp) / "timeout.go"
+            class VerifyHeldBeforeTimeoutSelector(real_sel):
+                def __init__(self_s):
+                    super().__init__()
+                    self_s._verified = False
+                def select(self_s, timeout=None):
+                    if not self_s._verified:
+                        assert_held_while_live(lf_to)
+                        self_s._verified = True
+                    return super().select(timeout)
+            with patch.object(licences.selectors, "DefaultSelector", VerifyHeldBeforeTimeoutSelector):
+                with self.assertRaises(_sp.TimeoutExpired):
+                    licences._run_bounded(
+                        [_sys.executable, "-c", make_handshake_parent(lf_to, trig_to, "time.sleep(30)")],
+                        cwd=tmp, env={"PATH": ""}, timeout=1.5, rw_bind=tmp,
+                    )
             assert_lock_released(lf_to)
 
-            # 4) Explicit cancellation (KeyboardInterrupt) cleanly reaps sandbox + descendant holding flock
-            lf_can = Path(tmp) / "cancel.lock"
-            child_can = f"import fcntl, time; f = open({str(lf_can)!r}, 'w'); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)"
-            real_sel = licences.selectors.DefaultSelector
-            class CancellingSelector(real_sel):
-                def select(self, timeout=None):
-                    _time.sleep(0.2)
-                    raise KeyboardInterrupt("explicit cancel witness")
-            with patch.object(licences.selectors, "DefaultSelector", CancellingSelector):
+            # 4) Explicit cancellation (KeyboardInterrupt): prove descendant holds lock while live, THEN cancel, THEN prove released
+            lf_can, trig_can = Path(tmp) / "cancel.lock", Path(tmp) / "cancel.go"
+            class CancelAfterHeldSelector(real_sel):
+                def select(self_s, timeout=None):
+                    assert_held_while_live(lf_can)
+                    raise KeyboardInterrupt("explicit cancel after positive live lock proof")
+            with patch.object(licences.selectors, "DefaultSelector", CancelAfterHeldSelector):
                 with self.assertRaises(KeyboardInterrupt):
                     licences._run_bounded(
-                        [_sys.executable, "-c", f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child_can!r}]); time.sleep(30)"],
+                        [_sys.executable, "-c", make_handshake_parent(lf_can, trig_can, "time.sleep(30)")],
                         cwd=tmp, env={"PATH": ""}, timeout=15, rw_bind=tmp,
                     )
             assert_lock_released(lf_can)
 
-            # 5) If running on real Docker daemon, independently verify zero surviving licences-sbx-* containers
+            # 5) On real Docker daemon lane, independently verify zero surviving licences-sbx-* containers
             docker_info = licences._docker_path()
             if docker_info and not licences._bwrap_path():
                 docker_bin, _ = docker_info
@@ -1521,3 +1583,26 @@ class TheCargoWitnesses(unittest.TestCase):
                         capture_output=True, text=True, timeout=10, check=True,
                     )
                     self.assertEqual(ps.stdout.strip(), "", f"surviving containers: {ps.stdout}")
+
+    def test_reap_container_strict_monotonic_deadline_boundaries(self):
+        import subprocess as _sp
+        from unittest.mock import patch
+        cleanup = ("/usr/bin/docker", "licences-sbx-clocktest", {"PATH": "/usr/bin:/bin", "DOCKER_CONFIG": "/tmp"})
+        ok_rm = _sp.CompletedProcess(["docker", "rm", "-f"], 0, "", "")
+        gone = _sp.CompletedProcess(["docker", "container", "inspect"], 1, "", "Error: No such container: licences-sbx-clocktest")
+        # Case 1: rem < 0.5 -> subprocess timeout must NEVER exceed remaining budget (strictly <= 0.2, not 0.5)
+        seen_timeouts = []
+        clock = iter([100.0, 100.0, 100.05, 100.1, 100.15])  # budget=0.2 -> deadline=100.2
+        def spy_run(cmd, **kw):
+            seen_timeouts.append(kw["timeout"])
+            return ok_rm if "rm" in cmd else gone
+        with patch.object(licences.time, "perf_counter", side_effect=clock), patch.object(licences.subprocess, "run", side_effect=spy_run):
+            licences._reap_container(cleanup, budget_sec=0.2)
+        self.assertEqual(len(seen_timeouts), 2)
+        self.assertTrue(all(to <= 0.20001 for to in seen_timeouts), seen_timeouts)
+        # Case 2: even when inspect returns 'No such container', exceeding the monotonic deadline fails closed!
+        clock_late = iter([200.0, 200.0, 200.1, 200.15, 200.6])  # budget=0.5 -> deadline=200.5; post-inspect is 200.6 > 200.5
+        with patch.object(licences.time, "perf_counter", side_effect=clock_late), patch.object(licences.subprocess, "run", side_effect=[ok_rm, gone]):
+            with self.assertRaises(RuntimeError) as ctx:
+                licences._reap_container(cleanup, budget_sec=0.5)
+            self.assertIn("exceeded 0.5s deadline", str(ctx.exception))

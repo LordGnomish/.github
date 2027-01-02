@@ -583,48 +583,57 @@ def _bwrap_path():
     return None
 
 
-_ALLOWED_SCRATCH_CONFIG_KEYS = frozenset({
-    "ArgsEscaped", "AttachStderr", "AttachStdin", "AttachStdout",
-    "Cmd", "Domainname", "Entrypoint", "Env", "Hostname", "Image",
-    "Labels", "OnBuild", "OpenStdin", "StdinOnce", "Tty", "User",
-    "Volumes", "WorkingDir",
-})
+_SCRATCH_CONFIG_EXACT = {
+    "Hostname": ("",),
+    "Domainname": ("",),
+    "User": ("",),
+    "AttachStdin": (False,),
+    "AttachStdout": (False,),
+    "AttachStderr": (False,),
+    "Tty": (False,),
+    "OpenStdin": (False,),
+    "StdinOnce": (False,),
+    "Env": (None, [], ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]),
+    "Cmd": (None, []),
+    "Image": ("",),
+    "Volumes": (None, {}),
+    "WorkingDir": ("", "/"),
+    "Entrypoint": (None, []),
+    "OnBuild": (None, []),
+    "Labels": (None, {}),
+}
+_SCRATCH_CONFIG_OPTIONAL = {"ArgsEscaped": (False, None)}
 
 
 def _verify_scratch_image_config(obj, expected_id):
-    """Verify explicit immutable local-only FROM-scratch image metadata with strict schema & key allowlist.
+    """Verify exact complete immutable local-only FROM-scratch image metadata against observed Docker schema.
 
-    Requires exact Id, explicit RootFS dict with Type == 'layers' and zero Layers (allowing Go omitempty),
-    explicit empty RepoDigests, and explicit Config dict containing only allowlisted benign keys with
-    empty/default values (rejecting any Entrypoint, Cmd, custom Env, User, Volumes, OnBuild, or unknown keys).
+    Requires exact Id, RootFS in ({'Type':'layers'}, {'Type':'layers','Layers':None}, {'Type':'layers','Layers':[]}),
+    RepoDigests == [], and EVERY required Config field present with its exact benign empty/default value.
+    Rejects empty Config {}, missing fields, unknown fields, and any non-default executable-affecting value.
     """
     if not isinstance(obj, dict) or obj.get("Id") != expected_id:
         return False
-    if "RootFS" not in obj or not isinstance(obj["RootFS"], dict):
+    rootfs = obj.get("RootFS")
+    if rootfs not in ({"Type": "layers"}, {"Type": "layers", "Layers": None}, {"Type": "layers", "Layers": []}):
         return False
-    rootfs = obj["RootFS"]
-    if rootfs.get("Type") != "layers" or not set(rootfs).issubset({"Type", "Layers"}):
+    if "RepoDigests" not in obj or obj["RepoDigests"] != []:
         return False
-    if rootfs.get("Layers") not in (None, []):
+    cfg = obj.get("Config")
+    if not isinstance(cfg, dict):
         return False
-    if "RepoDigests" not in obj or obj["RepoDigests"] not in (None, []):
+    allowed_keys = set(_SCRATCH_CONFIG_EXACT) | set(_SCRATCH_CONFIG_OPTIONAL)
+    if not set(_SCRATCH_CONFIG_EXACT).issubset(cfg) or not set(cfg).issubset(allowed_keys):
         return False
-    if "Config" not in obj or not isinstance(obj["Config"], dict):
-        return False
-    cfg = obj["Config"]
-    if not set(cfg).issubset(_ALLOWED_SCRATCH_CONFIG_KEYS):
-        return False
-    for key in ("Entrypoint", "Cmd", "OnBuild"):
-        if cfg.get(key) not in (None, []):
+    for key, valid_vals in _SCRATCH_CONFIG_EXACT.items():
+        val = cfg[key]
+        if not any(type(val) is type(v) and val == v for v in valid_vals):
             return False
-    if cfg.get("Env") not in (None, [], ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]):
-        return False
-    if cfg.get("User") not in (None, ""):
-        return False
-    if cfg.get("Volumes") not in (None, {}):
-        return False
-    if cfg.get("WorkingDir") not in (None, "", "/"):
-        return False
+    for key, valid_vals in _SCRATCH_CONFIG_OPTIONAL.items():
+        if key in cfg:
+            val = cfg[key]
+            if not any(type(val) is type(v) and val == v for v in valid_vals):
+                return False
     return True
 
 
@@ -757,9 +766,10 @@ def _child_rlimits(timeout):
 
 
 def _reap_container(docker_cleanup, budget_sec=15.0):
-    """Force-terminate and independently verify nonexistence of any daemon-managed container under a single monotonic deadline.
+    """Force-terminate and independently verify nonexistence of any daemon-managed container under a strict monotonic deadline.
 
-    Fails closed (raises RuntimeError) on cleanup denial, daemon error, deadline exhaustion, or a surviving container.
+    Never exceeds the remaining monotonic budget on any subprocess timeout or sleep, and checks the deadline
+    after every subprocess call including successful nonexistence inspect. Fails closed on any error or timeout.
     """
     if not docker_cleanup:
         return
@@ -769,15 +779,16 @@ def _reap_container(docker_cleanup, budget_sec=15.0):
         rem = deadline - time.perf_counter()
         if rem <= 0:
             raise RuntimeError(f"container {cname} survived forced cleanup within {budget_sec:.1f}s deadline")
-        step_timeout = max(0.5, min(5.0, rem))
         try:
             rm = subprocess.run(
                 [docker_bin, "rm", "-f", cname],
                 env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                timeout=step_timeout, check=False,
+                timeout=min(5.0, rem), check=False,
             )
         except subprocess.TimeoutExpired as err:
             raise RuntimeError(f"container cleanup timed out for {cname}") from err
+        if time.perf_counter() > deadline:
+            raise RuntimeError(f"container {cname} cleanup exceeded {budget_sec:.1f}s deadline")
         if rm.returncode != 0 and "No such container" not in rm.stderr and "already in progress" not in rm.stderr:
             raise RuntimeError(f"container cleanup failed for {cname}: {rm.stderr.strip() or f'exit {rm.returncode}'}")
         rem = deadline - time.perf_counter()
@@ -787,15 +798,17 @@ def _reap_container(docker_cleanup, budget_sec=15.0):
             insp = subprocess.run(
                 [docker_bin, "container", "inspect", cname],
                 env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                timeout=max(0.5, min(5.0, rem)), check=False,
+                timeout=min(5.0, rem), check=False,
             )
         except subprocess.TimeoutExpired as err:
             raise RuntimeError(f"container inspect timed out for {cname}") from err
+        if time.perf_counter() > deadline:
+            raise RuntimeError(f"container {cname} nonexistence verification exceeded {budget_sec:.1f}s deadline")
         if insp.returncode != 0 and "No such container" in insp.stderr:
-            return  # verified nonexistence
+            return  # verified nonexistence within monotonic deadline
         if insp.returncode != 0:
             raise RuntimeError(f"container nonexistence unverified for {cname}: {insp.stderr.strip() or f'exit {insp.returncode}'}")
-        sleep_for = min(0.15, max(0.0, deadline - time.perf_counter()))
+        sleep_for = min(0.15, deadline - time.perf_counter())
         if sleep_for <= 0:
             raise RuntimeError(f"container {cname} survived forced cleanup within {budget_sec:.1f}s deadline")
         time.sleep(sleep_for)
