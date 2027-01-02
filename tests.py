@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import platform
+import stat
 import re
 import subprocess
 import sys
@@ -31,11 +32,14 @@ ARCHIVES = {
     ("Linux", "x86_64"): ("linux_amd64", "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),
     ("Linux", "aarch64"): ("linux_arm64", "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"),
 }
+ADOPTION_FILES = (".github/protected.toml", ".github/workflows/actions.lock")
+# The only lists on one line: those of the caller of the shared checks, gates/caller.yml, exactly as they stand there.
+FLOW_LISTS = {"branches: [main]": ["main"], "types: [opened, synchronize, reopened, edited]": ["opened", "synchronize", "reopened", "edited"]}
 FILES = {".git", ".gitignore", "LICENSE", "README.md", "checks.toml", "test_tests.py", "tests.py"}  # .git is a file in a second working folder
 TOP = {"name", "description", "inputs", "outputs", "runs"}
 FETCH = {"name", "uses", "with"}
 RUN = {"name", "run", "shell", "working-directory"}  # no if and no continue-on-error: a step that is there also counts. No env: it could be PATH
-PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(/[\w-][\w.-]*)+@[0-9a-f]{40}", re.ASCII)
+PINNED = re.compile(r"[A-Za-z0-9][\w.-]*(/\.?[\w-][\w.-]*)+@[0-9a-f]{40}", re.ASCII)  # a folder may begin with a dot, as in .github
 NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_-]*):(?: (\S.*))?")
 PLAIN = re.compile(r"(?!.*: )[A-Za-z0-9_$(./].*(?<!:)")
 COMMAND = re.compile(r'python3 -I "\$GITHUB_ACTION_PATH/([a-z][a-z0-9_]*\.py)"')
@@ -100,6 +104,19 @@ def layout_problems(listed):
             found.append(f"{name} is a link")
         elif not re.fullmatch(r"\.github/(workflows|actionlint\.yaml|workflows/[a-z][a-z0-9-]*\.yml)", name):
             found.append(f"{name} is something that nobody has named")
+    # The list of protected files and the lock of the actions belong to the shared checks too. Each is allowed only as an
+    # ordinary file that nobody can run. The line above stays as it is, so that another change there still meets this one.
+    for name in ADOPTION_FILES:
+        path = ROOT / name
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        unnamed = f"{name} is something that nobody has named"
+        if stat.S_ISREG(mode) and not mode & 0o111 and unnamed in found:
+            found.remove(unnamed)
+        elif not stat.S_ISLNK(mode):  # a link is already named above
+            found.append(f"{name} is not an ordinary file that nobody can run")
     return found
 
 
@@ -175,6 +192,11 @@ def read_yaml(text):
         if body.startswith("- "):
             rows.append((deep, None))
             deep, body = deep + 2, body[2:]
+        if body in FLOW_LISTS and not body.startswith("- "):
+            rows.append((deep, body.partition(":")[0] + ":"))
+            for item in FLOW_LISTS[body]:
+                rows += [(deep + 2, None), (deep + 4, item)]
+            continue
         rows.append((deep, body))
         if body.endswith(": |"):
             inside = deep
@@ -207,6 +229,8 @@ def block(rows, deep):
 
 
 def plain(text):
+    if "[" in text or "]" in text:
+        raise Bad(f"a form that is not allowed: {text}")  # a list on one line has only the two forms in FLOW_LISTS
     if not PLAIN.fullmatch(text):
         raise Bad(f"a form that is not allowed: {text}")
     return text
