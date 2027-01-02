@@ -1397,9 +1397,9 @@ class TheCargoWitnesses(unittest.TestCase):
         # 2) Surviving container (rm -f returns 0, inspect still returns 0) -> RuntimeError
         ok_rm = _sp.CompletedProcess(["docker", "rm", "-f"], 0, "", "")
         still_alive = _sp.CompletedProcess(["docker", "container", "inspect"], 0, "[{}]", "")
-        with patch.object(licences.subprocess, "run", side_effect=[ok_rm, still_alive] * 10):
+        with patch.object(licences.subprocess, "run", side_effect=lambda *a, **k: ok_rm if "rm" in a[0] else still_alive):
             with self.assertRaises(RuntimeError) as ctx2:
-                licences._reap_container(cleanup)
+                licences._reap_container(cleanup, budget_sec=0.35)
             self.assertIn("survived forced cleanup", str(ctx2.exception))
         # 3) Verified nonexistence (rm -f returns 0, inspect returns 1 with 'No such container') -> clean return
         gone = _sp.CompletedProcess(["docker", "container", "inspect"], 1, "", "Error: No such container: licences-sbx-deadbeef")
@@ -1410,16 +1410,26 @@ class TheCargoWitnesses(unittest.TestCase):
         img = "sha256:" + "a" * 64
         good = {"Id": img, "RootFS": {"Type": "layers", "Layers": []}, "RepoDigests": [], "Config": {"Entrypoint": None, "Cmd": None, "Env": None, "User": "", "Volumes": None, "OnBuild": None}}
         self.assertTrue(licences._verify_scratch_image_config(good, img))
-        # Reject non-empty layers, RepoDigests, Entrypoint, Env, User, Volumes
-        for bad in (
-            {**good, "RootFS": {"Layers": ["sha256:" + "b" * 64]}},
+        # Distinct negative cases: missing/malformed RootFS.Type, missing RootFS.Layers, missing RepoDigests, non-empty fields
+        bad_cases = [
+            {**good, "RootFS": {"Type": "layers", "Layers": ["sha256:" + "b" * 64]}},
+            {**good, "RootFS": {"Type": "layers"}},  # missing RootFS.Layers
+            {**good, "RootFS": {"Type": "overlay", "Layers": []}},  # malformed RootFS.Type
+            {**good, "RootFS": {"Layers": []}},  # missing RootFS.Type
+            {k: v for k, v in good.items() if k != "RepoDigests"},  # missing RepoDigests
             {**good, "RepoDigests": ["ubuntu@sha256:" + "b" * 64]},
             {**good, "Config": {**good["Config"], "Entrypoint": ["/bin/sh"]}},
+            {**good, "Config": {**good["Config"], "Cmd": ["/bin/sh"]}},
             {**good, "Config": {**good["Config"], "Env": ["LD_PRELOAD=/evil.so"]}},
             {**good, "Config": {**good["Config"], "User": "root"}},
             {**good, "Config": {**good["Config"], "Volumes": {"/data": {}}}},
-            {"Id": img},  # absent RootFS/Config/RepoDigests rejected,
-        ):
+            {**good, "Config": {**good["Config"], "OnBuild": ["RUN id"]}},
+            {"Id": img},  # absent top-level metadata
+        ]
+        # Distinct negative case for EACH missing individual Config field
+        for missing_field in ("Entrypoint", "Cmd", "Env", "User", "Volumes", "OnBuild"):
+            bad_cases.append({**good, "Config": {k: v for k, v in good["Config"].items() if k != missing_field}})
+        for bad in bad_cases:
             self.assertFalse(licences._verify_scratch_image_config(bad, img), bad)
 
     def test_git_and_unsupported_external_sources_refused_before_tool_execution(self):
@@ -1437,23 +1447,74 @@ class TheCargoWitnesses(unittest.TestCase):
         self.assertTrue(any("unsupported external source" in why for why in self.reasons(found)), found)
 
     def test_real_confinement_timeout_output_cap_and_normal_exit_reap(self):
-        import subprocess as _sp, sys as _sys, tempfile as _tmp
+        import fcntl as _fcntl, subprocess as _sp, sys as _sys, tempfile as _tmp, time as _time
+        from unittest.mock import patch
+
+        def assert_lock_released(lock_path):
+            if not lock_path.exists():
+                return
+            for _ in range(25):
+                try:
+                    with open(lock_path, "a") as fh:
+                        _fcntl.flock(fh, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                        _fcntl.flock(fh, _fcntl.LOCK_UN)
+                    return
+                except BlockingIOError:
+                    _time.sleep(0.1)
+            self.fail(f"descendant still holds lock {lock_path} after reap")
+
         with _tmp.TemporaryDirectory() as tmp:
             # 1) Normal exit cleanly reaps sandbox
             rc, out, err, exceeded = licences._run_bounded(
                 [_sys.executable, "-c", "print('clean')"], cwd=tmp, env={"PATH": ""}, timeout=15, rw_bind=tmp,
             )
             self.assertEqual((rc, out.decode().strip(), exceeded), (0, "clean", False), err)
-            # 2) Output-cap kill cleanly reaps sandbox
+
+            # 2) Output-cap kill cleanly reaps sandbox + descendant holding flock
+            lf_out = Path(tmp) / "out.lock"
+            child_out = f"import fcntl, time; f = open({str(lf_out)!r}, 'w'); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)"
             rc2, _, _, exceeded2 = licences._run_bounded(
-                [_sys.executable, "-c", "import sys; sys.stdout.write('z' * 50000); sys.stdout.flush()"],
+                [_sys.executable, "-c", f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child_out!r}]); time.sleep(0.15); sys.stdout.write('z' * 50000); sys.stdout.flush(); time.sleep(60)"],
                 cwd=tmp, env={"PATH": ""}, timeout=15, max_bytes=1024, rw_bind=tmp,
             )
             self.assertTrue(exceeded2)
             self.assertIsNone(rc2)
-            # 3) Timeout kill cleanly reaps sandbox
+            assert_lock_released(lf_out)
+
+            # 3) Timeout kill cleanly reaps sandbox + descendant holding flock
+            lf_to = Path(tmp) / "timeout.lock"
+            child_to = f"import fcntl, time; f = open({str(lf_to)!r}, 'w'); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)"
             with self.assertRaises(_sp.TimeoutExpired):
                 licences._run_bounded(
-                    [_sys.executable, "-c", "import time; time.sleep(30)"],
-                    cwd=tmp, env={"PATH": ""}, timeout=0.6, rw_bind=tmp,
+                    [_sys.executable, "-c", f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child_to!r}]); time.sleep(30)"],
+                    cwd=tmp, env={"PATH": ""}, timeout=0.8, rw_bind=tmp,
                 )
+            assert_lock_released(lf_to)
+
+            # 4) Explicit cancellation (KeyboardInterrupt) cleanly reaps sandbox + descendant holding flock
+            lf_can = Path(tmp) / "cancel.lock"
+            child_can = f"import fcntl, time; f = open({str(lf_can)!r}, 'w'); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(60)"
+            real_sel = licences.selectors.DefaultSelector
+            class CancellingSelector(real_sel):
+                def select(self, timeout=None):
+                    _time.sleep(0.2)
+                    raise KeyboardInterrupt("explicit cancel witness")
+            with patch.object(licences.selectors, "DefaultSelector", CancellingSelector):
+                with self.assertRaises(KeyboardInterrupt):
+                    licences._run_bounded(
+                        [_sys.executable, "-c", f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child_can!r}]); time.sleep(30)"],
+                        cwd=tmp, env={"PATH": ""}, timeout=15, rw_bind=tmp,
+                    )
+            assert_lock_released(lf_can)
+
+            # 5) If running on real Docker daemon, independently verify zero surviving licences-sbx-* containers
+            docker_info = licences._docker_path()
+            if docker_info and not licences._bwrap_path():
+                docker_bin, _ = docker_info
+                with _tmp.TemporaryDirectory(prefix="dcfg-verify-") as dcfg:
+                    ps = _sp.run(
+                        [docker_bin, "ps", "-a", "--filter", "name=licences-sbx-", "--format", "{{.Names}}"],
+                        env={"PATH": "/usr/bin:/bin", "DOCKER_CONFIG": dcfg},
+                        capture_output=True, text=True, timeout=10, check=True,
+                    )
+                    self.assertEqual(ps.stdout.strip(), "", f"surviving containers: {ps.stdout}")

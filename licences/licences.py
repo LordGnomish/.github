@@ -584,26 +584,36 @@ def _bwrap_path():
 
 
 def _verify_scratch_image_config(obj, expected_id):
-    """Verify explicit complete immutable local-only FROM-scratch image metadata (rejects absent RootFS/Config/RepoDigests)."""
+    """Verify explicit complete immutable local-only FROM-scratch image metadata.
+
+    Requires exact Id, RootFS.Type == 'layers', explicit RootFS.Layers in (None, []), explicit RepoDigests in (None, []),
+    and explicit presence + legitimate empty values for every Config field (Entrypoint, Cmd, Env, User, Volumes, OnBuild).
+    """
     if not isinstance(obj, dict) or obj.get("Id") != expected_id:
         return False
-    if "RootFS" not in obj or not isinstance(obj["RootFS"], dict) or "Type" not in obj["RootFS"]:
+    if "RootFS" not in obj or not isinstance(obj["RootFS"], dict):
         return False
-    if obj["RootFS"].get("Layers") not in (None, []):
+    rootfs = obj["RootFS"]
+    if rootfs.get("Type") != "layers":
+        return False
+    if "Layers" not in rootfs or rootfs["Layers"] not in (None, []):
         return False
     if "RepoDigests" not in obj or obj["RepoDigests"] not in (None, []):
         return False
     if "Config" not in obj or not isinstance(obj["Config"], dict):
         return False
     cfg = obj["Config"]
-    for key in ("Entrypoint", "Cmd", "OnBuild"):
-        if cfg.get(key) not in (None, []):
+    for req_key in ("Entrypoint", "Cmd", "Env", "User", "Volumes", "OnBuild"):
+        if req_key not in cfg:
             return False
-    if cfg.get("Env") not in (None, [], ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]):
+    for key in ("Entrypoint", "Cmd", "OnBuild"):
+        if cfg[key] not in (None, []):
+            return False
+    if cfg["Env"] not in (None, [], ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]):
         return False
-    if cfg.get("User") not in (None, ""):
+    if cfg["User"] not in (None, ""):
         return False
-    if cfg.get("Volumes") not in (None, {}):
+    if cfg["Volumes"] not in (None, {}):
         return False
     return True
 
@@ -736,33 +746,49 @@ def _child_rlimits(timeout):
         resource.setrlimit(kind, (cap, cap))
 
 
-def _reap_container(docker_cleanup):
-    """Force-terminate and independently verify nonexistence of any daemon-managed container.
+def _reap_container(docker_cleanup, budget_sec=15.0):
+    """Force-terminate and independently verify nonexistence of any daemon-managed container under a single monotonic deadline.
 
-    Fails closed (raises RuntimeError) on cleanup denial, daemon error, or a surviving container.
+    Fails closed (raises RuntimeError) on cleanup denial, daemon error, deadline exhaustion, or a surviving container.
     """
     if not docker_cleanup:
         return
     docker_bin, cname, host_env = docker_cleanup
-    for attempt in range(10):
-        rm = subprocess.run(
-            [docker_bin, "rm", "-f", cname],
-            env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=15, check=False,
-        )
+    deadline = time.perf_counter() + budget_sec
+    while True:
+        rem = deadline - time.perf_counter()
+        if rem <= 0:
+            raise RuntimeError(f"container {cname} survived forced cleanup within {budget_sec:.1f}s deadline")
+        step_timeout = max(0.5, min(5.0, rem))
+        try:
+            rm = subprocess.run(
+                [docker_bin, "rm", "-f", cname],
+                env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=step_timeout, check=False,
+            )
+        except subprocess.TimeoutExpired as err:
+            raise RuntimeError(f"container cleanup timed out for {cname}") from err
         if rm.returncode != 0 and "No such container" not in rm.stderr and "already in progress" not in rm.stderr:
             raise RuntimeError(f"container cleanup failed for {cname}: {rm.stderr.strip() or f'exit {rm.returncode}'}")
-        insp = subprocess.run(
-            [docker_bin, "container", "inspect", cname],
-            env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=15, check=False,
-        )
+        rem = deadline - time.perf_counter()
+        if rem <= 0:
+            raise RuntimeError(f"container {cname} nonexistence unverified within {budget_sec:.1f}s deadline")
+        try:
+            insp = subprocess.run(
+                [docker_bin, "container", "inspect", cname],
+                env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=max(0.5, min(5.0, rem)), check=False,
+            )
+        except subprocess.TimeoutExpired as err:
+            raise RuntimeError(f"container inspect timed out for {cname}") from err
         if insp.returncode != 0 and "No such container" in insp.stderr:
             return  # verified nonexistence
         if insp.returncode != 0:
             raise RuntimeError(f"container nonexistence unverified for {cname}: {insp.stderr.strip() or f'exit {insp.returncode}'}")
-        time.sleep(0.15)
-    raise RuntimeError(f"container {cname} survived forced cleanup")
+        sleep_for = min(0.15, max(0.0, deadline - time.perf_counter()))
+        if sleep_for <= 0:
+            raise RuntimeError(f"container {cname} survived forced cleanup within {budget_sec:.1f}s deadline")
+        time.sleep(sleep_for)
 
 
 def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(), rw_bind=None):
