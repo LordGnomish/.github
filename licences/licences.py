@@ -605,7 +605,7 @@ def _docker_path():
                 try:
                     insp = subprocess.run(
                         [cand, "image", "inspect", "--format", "{{json .RootFS.Layers}}\n{{json .RepoDigests}}", img_id],
-                        env=denv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False,
+                        env=denv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False,
                     )
                     if insp.returncode != 0:
                         continue
@@ -623,7 +623,7 @@ def _docker_path():
                          "-v", "/usr:/usr:ro", "-v", "/lib:/lib:ro", "-v", "/lib64:/lib64:ro",
                          "-v", "/bin:/bin:ro", img_id, "/bin/true"],
                         env=denv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        timeout=10, check=False,
+                        timeout=120, check=False,
                     )
                     if probe.returncode == 0:
                         _DOCKER_PATH_CACHE = (cand, img_id)
@@ -1365,7 +1365,7 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
             rustc_root = str(Path(rustc_tool).resolve().parent.parent)
             rc, out_bytes, err_bytes, exceeded = _run_bounded(
                 [tool, "metadata", "--locked", "--offline", "--format-version", "1"],
-                cwd=run_at, env=env, timeout=60, max_bytes=PROOF_OUTPUT,
+                cwd=run_at, env=env, timeout=600, max_bytes=PROOF_OUTPUT,
                 ro_binds=(toolchain_root, rustc_root), rw_bind=tmp,
             )
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
