@@ -917,6 +917,22 @@ _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Z
 _REQ_CLAUSE_RE = re.compile(r"^(>=|<=|>|<|=|\^|~)?\s*(\d+|\*)(?:\.(\d+|\*)(?:\.(\d+|\*))?)?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 
+def _numeric_component(text, *, prerelease=False):
+    """Return int for a Cargo numeric identifier, or None if leading-zero/overflow/non-numeric.
+
+    Major/minor/patch identifiers are limited to u64. Numeric prerelease identifiers may exceed u64
+    (pinned cargo 1.85.1 accepts them) but still reject leading zeros.
+    """
+    if not isinstance(text, str) or not text.isdigit():
+        return None
+    if len(text) > 1 and text.startswith("0"):
+        return None
+    value = int(text)
+    if not prerelease and value > 18446744073709551615:
+        return None
+    return value
+
+
 def _parse_pre(pre_str):
     """Parse SemVer §11 dot-separated prerelease identifiers into comparable tuples."""
     if pre_str is None:
@@ -927,8 +943,13 @@ def _parse_pre(pre_str):
     out = []
     for p in parts:
         if p.isdigit():
-            out.append((0, int(p), ""))
+            value = _numeric_component(p, prerelease=True)
+            if value is None:
+                return None
+            out.append((0, value, ""))
         else:
+            if not all(ch.isalnum() or ch == "-" for ch in p):
+                return None
             out.append((1, 0, p))
     return tuple(out)
 
@@ -955,15 +976,44 @@ def _parse_semver(ver):
     m = _SEMVER_RE.fullmatch(ver.strip())
     if not m:
         return None
+    nums = [_numeric_component(m.group(i)) for i in (1, 2, 3)]
+    if any(n is None for n in nums):
+        return None
     pre = _parse_pre(m.group(4)) if m.group(4) is not None else None
     if m.group(4) is not None and pre is None:
         return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3))), pre
+    return (nums[0], nums[1], nums[2]), pre
+
+
+def _normalize_wildcard_spelling(clause):
+    """Map Cargo's x/X wildcard spellings onto '*', without touching prerelease text."""
+    c = clause.strip()
+    if c in ("x", "X"):
+        return "*"
+    # Only rewrite an x/X that occupies a version-component position, before any prerelease.
+    head, sep, tail = c.partition("-")
+    parts = head.split(".")
+    changed = False
+    for i, part in enumerate(parts):
+        core = part.lstrip()
+        op = ""
+        body = core
+        for prefix in (">=", "<=", ">", "<", "=", "^", "~"):
+            if body.startswith(prefix):
+                op = prefix
+                body = body[len(prefix):].lstrip()
+                break
+        if body in ("x", "X"):
+            parts[i] = part[: len(part) - len(part.lstrip())] + op + "*"
+            changed = True
+    if not changed:
+        return c
+    return ".".join(parts) + sep + tail
 
 
 def _parse_semver_clause(clause):
-    """Parse one Cargo SemVer requirement clause; return (op, maj, mn, pt, is_min_wild, is_pat_wild, has_min, has_pat, req_pre) or None."""
-    c = clause.strip()
+    """Parse one Cargo SemVer requirement clause; return tuple or None if syntax is invalid."""
+    c = _normalize_wildcard_spelling(clause)
     if not c:
         return None
     if c == "*":
@@ -976,22 +1026,41 @@ def _parse_semver_clause(clause):
     if raw_req_pre is not None and req_pre is None:
         return None
     if s_maj == "*":
-        if s_min is not None or s_pat is not None or raw_req_pre is not None or op not in (None, "=", "^", "~"):
+        # Bare '*' is valid only with no operator. '^*', '~*', '=*' are invalid in cargo 1.85.1.
+        if op is not None or s_min is not None or s_pat is not None or raw_req_pre is not None:
             return None
         return ("*", 0, 0, 0, False, False, False, False, None)
-    maj = int(s_maj)
+    maj = _numeric_component(s_maj)
+    if maj is None:
+        return None
     is_min_wild = s_min == "*"
     is_pat_wild = s_pat == "*"
-    if is_min_wild and (s_pat is not None or raw_req_pre is not None or op not in (None, "=", "^", "~")):
+    if is_min_wild and (s_pat is not None or raw_req_pre is not None):
         return None
-    if is_pat_wild and (raw_req_pre is not None or op not in (None, "=", "^", "~")):
+    if is_pat_wild and raw_req_pre is not None:
         return None
     has_min = s_min is not None and not is_min_wild
     has_pat = s_pat is not None and not is_pat_wild
     if raw_req_pre is not None and not (has_min and has_pat):
         return None
-    mn = int(s_min) if has_min else 0
-    pt = int(s_pat) if has_pat else 0
+    mn = 0
+    pt = 0
+    if has_min:
+        mn = _numeric_component(s_min)
+        if mn is None:
+            return None
+    if has_pat:
+        pt = _numeric_component(s_pat)
+        if pt is None:
+            return None
+    # Comparison operators treat a trailing wildcard as the equivalent partial version:
+    # >=1.* == >=1, >1.2.* == >1.2, <=1.* == <=1, <1.2.* == <1.2.
+    if op in (">", ">=", "<", "<=") and is_min_wild:
+        is_min_wild = False
+        has_min = False
+    if op in (">", ">=", "<", "<=") and is_pat_wild:
+        is_pat_wild = False
+        has_pat = False
     return (op, maj, mn, pt, is_min_wild, is_pat_wild, has_min, has_pat, req_pre)
 
 
@@ -1014,6 +1083,10 @@ def _semver_clause_matches(ver_tuple, pre, parsed_clause):
     if op == ">=":
         return _cmp_semver(ver_tuple, pre, req_v, req_pre) >= 0
     if op == ">":
+        if not has_min:
+            return ver_tuple[0] > maj
+        if not has_pat:
+            return ver_tuple[:2] > (maj, mn)
         return _cmp_semver(ver_tuple, pre, req_v, req_pre) > 0
     if op == "<=":
         if not has_min:
@@ -1062,6 +1135,8 @@ def _semver_matches(version_str, req_str):
         if pc is None:
             return False
         parsed_clauses.append(pc)
+    if len(parsed_clauses) > 1 and any(pc[0] == "*" for pc in parsed_clauses):
+        return False
     if not all(_semver_clause_matches(ver_tuple, pre, pc) for pc in parsed_clauses):
         return False
     if pre is not None:
@@ -1121,6 +1196,8 @@ def _parse_metadata(out_bytes, lock, lock_doc):
         conds = []
         for dep in one.get("dependencies") or ():
             if isinstance(dep, dict) and isinstance(dep.get("name"), str):
+                if dep.get("path"):
+                    continue  # path/local dependencies are not registry sources and cannot excuse a registry package
                 if dep.get("target") is not None or dep.get("optional") is True:
                     conds.append((dep["name"], dep.get("source"), dep.get("registry"), dep.get("req")))
         parent_conditionals[pkey] = conds

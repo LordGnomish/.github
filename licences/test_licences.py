@@ -1352,6 +1352,23 @@ class TheCargoWitnesses(unittest.TestCase):
         # Malformed requirement refusal
         for bad_req in ("", " ", "1.2.3,", ",1.2.3", "==1.2.3", "1.*.2", "1.2.*-alpha.1", "*-alpha.1", "1.2-alpha.1", ">=1.0.0-alpha..1", "^1.2.3.4", "not-a-ver"):
             self.assertFalse(licences._semver_matches("1.2.3", bad_req), bad_req)
+        # Invalid syntax that cargo 1.85.1 rejects must not match
+        for bad_req in ("^*", "~*", "=*", "*, >=1.0.0-alpha.1", ">=1.0.0, *", "^1.0.0, *", "01.2.3", "1.02.3", "1.2.03", "^01.2.3", "1.0.0-01", "18446744073709551616.0.0"):
+            self.assertFalse(licences._semver_matches("1.2.3", bad_req), bad_req)
+        # Cargo x/X wildcard spellings
+        self.assertTrue(licences._semver_matches("1.0.0", "x"))
+        self.assertTrue(licences._semver_matches("1.2.3", "1.x"))
+        self.assertFalse(licences._semver_matches("2.0.0", "1.x"))
+        self.assertTrue(licences._semver_matches("1.2.9", "1.2.X"))
+        self.assertFalse(licences._semver_matches("1.3.0", "1.2.x"))
+        # Partial '>' is greater than the whole omitted component, matching cargo 1.85.1
+        self.assertFalse(licences._semver_matches("1.2.0", ">1"))
+        self.assertTrue(licences._semver_matches("2.0.0", ">1"))
+        self.assertFalse(licences._semver_matches("1.2.3", ">1.2"))
+        self.assertTrue(licences._semver_matches("1.3.0", ">1.2"))
+        self.assertTrue(licences._semver_matches("1.2.3", ">=1.*"))
+        self.assertFalse(licences._semver_matches("1.2.3", ">1.*"))
+        self.assertTrue(licences._semver_matches("2.0.0", ">1.*"))
 
     def test_caller_end_to_end_verified_archive_cache_positive(self):
         import hashlib as _hl, io as _io, tarfile as _tf, tempfile as _tmp
