@@ -595,9 +595,12 @@ def _verify_scratch_image_config(obj, expected_id):
     cfg = obj.get("Config") or {}
     if not isinstance(cfg, dict):
         return False
-    for key in ("Entrypoint", "Cmd", "Env", "OnBuild"):
+    for key in ("Entrypoint", "Cmd", "OnBuild"):
         if cfg.get(key) not in (None, []):
             return False
+    # Docker FROM scratch has either empty Env or only Docker's default PATH (overridden to "" at run time)
+    if cfg.get("Env") not in (None, [], ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]):
+        return False
     if cfg.get("User") not in (None, ""):
         return False
     if cfg.get("Volumes") not in (None, {}):
