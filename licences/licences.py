@@ -961,37 +961,50 @@ def _parse_semver(ver):
     return (int(m.group(1)), int(m.group(2)), int(m.group(3))), pre
 
 
-def _semver_clause_matches(ver_tuple, pre, clause):
-    """Evaluate one Cargo SemVer requirement clause (including wildcards and SemVer §11 prereleases)."""
+def _parse_semver_clause(clause):
+    """Parse one Cargo SemVer requirement clause; return (op, maj, mn, pt, is_min_wild, is_pat_wild, has_min, has_pat, req_pre) or None."""
     c = clause.strip()
     if not c:
-        return False
+        return None
     if c == "*":
-        return pre is None
+        return ("*", 0, 0, 0, False, False, False, False, None)
     m = _REQ_CLAUSE_RE.fullmatch(c)
     if not m:
-        return False
+        return None
     op, s_maj, s_min, s_pat, raw_req_pre = m.groups()
     req_pre = _parse_pre(raw_req_pre) if raw_req_pre is not None else None
     if raw_req_pre is not None and req_pre is None:
-        return False
+        return None
     if s_maj == "*":
-        return pre is None and op in (None, "=", "^", "~")
+        if s_min is not None or s_pat is not None or raw_req_pre is not None or op not in (None, "=", "^", "~"):
+            return None
+        return ("*", 0, 0, 0, False, False, False, False, None)
     maj = int(s_maj)
     is_min_wild = s_min == "*"
     is_pat_wild = s_pat == "*"
+    if is_min_wild and (s_pat is not None or raw_req_pre is not None or op not in (None, "=", "^", "~")):
+        return None
+    if is_pat_wild and (raw_req_pre is not None or op not in (None, "=", "^", "~")):
+        return None
     has_min = s_min is not None and not is_min_wild
     has_pat = s_pat is not None and not is_pat_wild
+    if raw_req_pre is not None and not (has_min and has_pat):
+        return None
     mn = int(s_min) if has_min else 0
     pt = int(s_pat) if has_pat else 0
+    return (op, maj, mn, pt, is_min_wild, is_pat_wild, has_min, has_pat, req_pre)
+
+
+def _semver_clause_matches(ver_tuple, pre, parsed_clause):
+    """Evaluate one parsed Cargo SemVer comparator (prerelease opt-in is enforced whole-requirement in _semver_matches)."""
+    op, maj, mn, pt, is_min_wild, is_pat_wild, has_min, has_pat, req_pre = parsed_clause
+    if op == "*":
+        return True
     req_v = (maj, mn, pt)
-    if pre is not None:
-        if req_pre is None or ver_tuple != req_v:
-            return False
     if is_min_wild:
-        return op in (None, "=", "^", "~") and ver_tuple[0] == maj
+        return ver_tuple[0] == maj
     if is_pat_wild:
-        return op in (None, "=", "^", "~") and ver_tuple[:2] == (maj, mn)
+        return ver_tuple[:2] == (maj, mn)
     if op == "=":
         if not has_min:
             return ver_tuple[0] == maj
@@ -1030,15 +1043,33 @@ def _semver_clause_matches(ver_tuple, pre, clause):
 
 
 def _semver_matches(version_str, req_str):
-    """Return True iff version_str satisfies Cargo SemVer requirement req_str (comma-separated AND clauses)."""
+    """Return True iff version_str satisfies Cargo SemVer requirement req_str (comma-separated AND clauses).
+
+    Matches Cargo's semver::VersionReq::matches: all clauses must parse and hold, AND if version_str has
+    a prerelease tag, at least one comparator in req_str must carry a prerelease tag on the exact same
+    (major, minor, patch) tuple (never permitting unrelated prereleases on neighboring patches/minors).
+    """
     parsed = _parse_semver(version_str)
     if parsed is None or not isinstance(req_str, str) or not req_str.strip():
         return False
     ver_tuple, pre = parsed
-    clauses = [part.strip() for part in req_str.split(",")]
-    if not clauses or any(not c for c in clauses):
+    raw_clauses = [part.strip() for part in req_str.split(",")]
+    if not raw_clauses or any(not c for c in raw_clauses):
         return False
-    return all(_semver_clause_matches(ver_tuple, pre, c) for c in clauses)
+    parsed_clauses = []
+    for c in raw_clauses:
+        pc = _parse_semver_clause(c)
+        if pc is None:
+            return False
+        parsed_clauses.append(pc)
+    if not all(_semver_clause_matches(ver_tuple, pre, pc) for pc in parsed_clauses):
+        return False
+    if pre is not None:
+        return any(
+            pc[8] is not None and pc[6] and pc[7] and (pc[1], pc[2], pc[3]) == ver_tuple
+            for pc in parsed_clauses
+        )
+    return True
 
 
 def _cond_spec_matches_target(dep_name, dep_source, dep_registry, dep_req, target_key):

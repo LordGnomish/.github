@@ -1338,6 +1338,20 @@ class TheCargoWitnesses(unittest.TestCase):
         self.assertFalse(licences._semver_matches("1.0.0-alpha.1", ">=1.0.0"))
         self.assertFalse(licences._semver_matches("1.0.1-alpha.1", "^1.0.0-alpha.1"))  # different M.m.p prerelease rejected
         self.assertTrue(licences._semver_matches("1.0.0-alpha.2", "^1.0.0-alpha.1"))
+        # Exact Cargo oracle counterexample: whole-requirement prerelease opt-in on same (major, minor, patch)
+        self.assertTrue(licences._semver_matches("1.0.0-beta.1", ">=1.0.0-alpha.1, <1.0.0"))
+        self.assertTrue(licences._semver_matches("1.0.0-alpha.1", ">=1.0.0-alpha.1, <1.0.0"))
+        self.assertFalse(licences._semver_matches("1.0.0-alpha.0", ">=1.0.0-alpha.1, <1.0.0"))
+        self.assertFalse(licences._semver_matches("1.0.0", ">=1.0.0-alpha.1, <1.0.0"))
+        # Negative neighboring patch / minor / no-opt-in / upper-bound prerelease cases
+        self.assertFalse(licences._semver_matches("1.0.1-alpha.1", ">=1.0.0-alpha.1, <2.0.0"))
+        self.assertFalse(licences._semver_matches("1.1.0-alpha.1", ">=1.0.0-alpha.1, <2.0.0"))
+        self.assertFalse(licences._semver_matches("1.0.0-beta.1", ">=1.0.0, <2.0.0"))
+        self.assertFalse(licences._semver_matches("1.5.0-alpha.1", ">=1.0.0, <2.0.0"))
+        self.assertFalse(licences._semver_matches("2.0.0-alpha.1", ">=1.0.0-alpha.1, <2.0.0"))
+        # Malformed requirement refusal
+        for bad_req in ("", " ", "1.2.3,", ",1.2.3", "==1.2.3", "1.*.2", "1.2.*-alpha.1", "*-alpha.1", "1.2-alpha.1", ">=1.0.0-alpha..1", "^1.2.3.4", "not-a-ver"):
+            self.assertFalse(licences._semver_matches("1.2.3", bad_req), bad_req)
 
     def test_caller_end_to_end_verified_archive_cache_positive(self):
         import hashlib as _hl, io as _io, tarfile as _tf, tempfile as _tmp
