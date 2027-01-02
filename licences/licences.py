@@ -913,8 +913,8 @@ def _resolve_lock_dep_spec(spec, lock_pkg_by_key, lock_by_name):
     return None
 
 
-_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
-_REQ_CLAUSE_RE = re.compile(r"^(>=|<=|>|<|=|\^|~)?\s*(\d+|\*)(?:\.(\d+|\*)(?:\.(\d+|\*))?)?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+_SEMVER_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+_REQ_CLAUSE_RE = re.compile(r"^(>=|<=|>|<|=|\^|~)?\s*([0-9]+|\*)(?:\.([0-9]+|\*)(?:\.([0-9]+|\*))?)?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 
 
 def _numeric_component(text, *, prerelease=False):
@@ -923,14 +923,21 @@ def _numeric_component(text, *, prerelease=False):
     Major/minor/patch identifiers are limited to u64. Numeric prerelease identifiers may exceed u64
     (pinned cargo 1.85.1 accepts them) but still reject leading zeros.
     """
-    if not isinstance(text, str) or not text.isdigit():
+    if not isinstance(text, str) or not text or any(ch not in "0123456789" for ch in text):
         return None
     if len(text) > 1 and text.startswith("0"):
         return None
-    value = int(text)
-    if not prerelease and value > 18446744073709551615:
-        return None
-    return value
+    if not prerelease:
+        # u64::MAX has 20 digits; reject longer tokens before integer conversion.
+        if len(text) > 20:
+            return None
+        value = int(text)
+        if value > 18446744073709551615:
+            return None
+        return value
+    # Numeric prerelease identifiers are not limited to u64. Keep them as decimal
+    # strings so arbitrarily long tokens do not hit Python's int conversion limit.
+    return (len(text), text)
 
 
 def _parse_pre(pre_str):
@@ -942,11 +949,11 @@ def _parse_pre(pre_str):
         return None
     out = []
     for p in parts:
-        if p.isdigit():
+        if p and all(ch in "0123456789" for ch in p):
             value = _numeric_component(p, prerelease=True)
             if value is None:
                 return None
-            out.append((0, value, ""))
+            out.append((0, value[0], value[1]))
         else:
             if not all(ch.isalnum() or ch == "-" for ch in p):
                 return None
