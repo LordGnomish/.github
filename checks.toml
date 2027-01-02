@@ -175,6 +175,9 @@ tests = [
     "test_licences.TheCargoWitnesses.test_cargo_semver_wildcards_and_prerelease_precedence",
     "test_licences.TheCargoWitnesses.test_caller_end_to_end_verified_archive_cache_positive",
     "test_licences.TheCargoWitnesses.test_docker_fallback_rejects_mutable_tag_and_requires_immutable_scratch_digest",
+    "test_licences.TheCargoWitnesses.test_container_cleanup_denial_and_surviving_container_fail_closed",
+    "test_licences.TheCargoWitnesses.test_docker_image_config_rejects_entrypoint_env_or_layers",
+    "test_licences.TheCargoWitnesses.test_git_and_unsupported_external_sources_refused_before_tool_execution",
 ]
 
 [checks.tests-stay]

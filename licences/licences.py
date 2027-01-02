@@ -583,12 +583,34 @@ def _bwrap_path():
     return None
 
 
+def _verify_scratch_image_config(obj, expected_id):
+    """Verify exact immutable local-only FROM-scratch image config (zero layers, no RepoDigests, empty Config)."""
+    if not isinstance(obj, dict) or obj.get("Id") != expected_id:
+        return False
+    rootfs = obj.get("RootFS") or {}
+    if not isinstance(rootfs, dict) or rootfs.get("Layers") not in (None, []):
+        return False
+    if obj.get("RepoDigests") not in (None, []):
+        return False
+    cfg = obj.get("Config") or {}
+    if not isinstance(cfg, dict):
+        return False
+    for key in ("Entrypoint", "Cmd", "Env", "OnBuild"):
+        if cfg.get(key) not in (None, []):
+            return False
+    if cfg.get("User") not in (None, ""):
+        return False
+    if cfg.get("Volumes") not in (None, {}):
+        return False
+    return True
+
+
 def _docker_path():
     """Return verified (docker_bin, immutable_scratch_image_id) or None.
 
-    Rejects mutable tags; requires LICENCES_SANDBOX_IMAGE_ID=sha256:<64hex>, verifies zero layers
-    (local-only FROM scratch) and empty RepoDigests with an isolated empty DOCKER_CONFIG, and
-    probes with --pull=never.
+    Rejects mutable tags; requires LICENCES_SANDBOX_IMAGE_ID=sha256:<64hex>, verifies exact
+    FROM-scratch image config (zero layers, no RepoDigests, empty Entrypoint/Cmd/Env/User/Volumes/OnBuild)
+    with an isolated empty DOCKER_CONFIG, and probes with --pull=never.
     """
     global _DOCKER_PATH_CACHE
     if _DOCKER_PATH_CACHE is not None:
@@ -604,17 +626,13 @@ def _docker_path():
                 denv = {"PATH": "/usr/bin:/bin", "DOCKER_CONFIG": dcfg}
                 try:
                     insp = subprocess.run(
-                        [cand, "image", "inspect", "--format", "{{json .RootFS.Layers}}\n{{json .RepoDigests}}", img_id],
-                        env=denv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False,
+                        [cand, "image", "inspect", "--format", "{{json .}}", img_id],
+                        env=denv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=False,
                     )
                     if insp.returncode != 0:
                         continue
-                    lines = insp.stdout.strip().splitlines()
-                    if len(lines) != 2:
-                        continue
-                    layers = json.loads(lines[0])
-                    digests = json.loads(lines[1])
-                    if layers not in (None, []) or digests not in (None, []):
+                    obj = json.loads(insp.stdout)
+                    if not _verify_scratch_image_config(obj, img_id):
                         continue
                     probe = subprocess.run(
                         [cand, "run", "--rm", "--init", "--pull=never", "--network=none", "--read-only",
@@ -623,7 +641,7 @@ def _docker_path():
                          "-v", "/usr:/usr:ro", "-v", "/lib:/lib:ro", "-v", "/lib64:/lib64:ro",
                          "-v", "/bin:/bin:ro", img_id, "/bin/true"],
                         env=denv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        timeout=120, check=False,
+                        timeout=15, check=False,
                     )
                     if probe.returncode == 0:
                         _DOCKER_PATH_CACHE = (cand, img_id)
@@ -716,15 +734,33 @@ def _child_rlimits(timeout):
 
 
 def _reap_container(docker_cleanup):
-    """Force-terminate and remove any daemon-managed container outside the local process-group boundary."""
+    """Force-terminate and independently verify nonexistence of any daemon-managed container.
+
+    Fails closed (raises RuntimeError) on cleanup denial, daemon error, or a surviving container.
+    """
     if not docker_cleanup:
         return
     docker_bin, cname, host_env = docker_cleanup
-    subprocess.run(
-        [docker_bin, "rm", "-f", cname],
-        env=host_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        timeout=15, check=False,
-    )
+    for attempt in range(2):
+        rm = subprocess.run(
+            [docker_bin, "rm", "-f", cname],
+            env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=15, check=False,
+        )
+        if rm.returncode != 0 and "No such container" not in rm.stderr:
+            raise RuntimeError(f"container cleanup failed for {cname}: {rm.stderr.strip() or f'exit {rm.returncode}'}")
+        insp = subprocess.run(
+            [docker_bin, "container", "inspect", cname],
+            env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=15, check=False,
+        )
+        if insp.returncode != 0 and "No such container" in insp.stderr:
+            return  # verified nonexistence
+        if insp.returncode != 0:
+            raise RuntimeError(f"container nonexistence unverified for {cname}: {insp.stderr.strip() or f'exit {insp.returncode}'}")
+        if attempt == 0:
+            time.sleep(0.1)
+    raise RuntimeError(f"container {cname} survived forced cleanup")
 
 
 def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(), rw_bind=None):
@@ -742,14 +778,14 @@ def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(),
         sel.register(proc.stdout, selectors.EVENT_READ, "out")
         sel.register(proc.stderr, selectors.EVENT_READ, "err")
         bufs = {"out": bytearray(), "err": bytearray()}
-        deadline = time.monotonic() + timeout
+        deadline = time.perf_counter() + timeout
         exceeded = False
         try:
             while sel.get_map():
-                remaining = deadline - time.monotonic()
+                remaining = deadline - time.perf_counter()
                 if remaining <= 0:
-                    _reap_container(docker_cleanup)
                     _kill_group(proc)
+                    _reap_container(docker_cleanup)
                     raise subprocess.TimeoutExpired(cmd, timeout)
                 for key, _ in sel.select(timeout=min(remaining, 0.5)):
                     chunk = os.read(key.fd, 65536)
@@ -760,23 +796,23 @@ def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(),
                     bufs[key.data].extend(chunk)
                     if len(bufs[key.data]) > max_bytes:
                         exceeded = True
-                        _reap_container(docker_cleanup)
                         _kill_group(proc)
+                        _reap_container(docker_cleanup)
                         return None, bytes(bufs["out"]), bytes(bufs["err"]), True
             try:
-                proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+                proc.wait(timeout=max(0.1, deadline - time.perf_counter()))
             except subprocess.TimeoutExpired:
-                _reap_container(docker_cleanup)
                 _kill_group(proc)
+                _reap_container(docker_cleanup)
                 raise
             _kill_group(proc)
+            _reap_container(docker_cleanup)
             return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), exceeded
         except BaseException:
-            _reap_container(docker_cleanup)
             _kill_group(proc)
+            _reap_container(docker_cleanup)
             raise
         finally:
-            _reap_container(docker_cleanup)
             sel.close()
             for stream in (proc.stdout, proc.stderr):
                 try:
@@ -1278,10 +1314,14 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
         sources_dirs = {}
         vendor_root = Path(tmp) / "verified-vendor"
         remaining_budget = MAX_TOTAL_EXTRACTED
-        external_pkgs = [
+        all_external = [
             one for one in (lock_doc.get("package", []) if isinstance(lock_doc, dict) else ())
-            if isinstance(one, dict) and isinstance(one.get("source"), str) and one["source"].startswith(("registry+", "sparse+"))
+            if isinstance(one, dict) and isinstance(one.get("source"), str)
         ]
+        for one in all_external:
+            if not one["source"].startswith(("registry+", "sparse+")):
+                return None, f"unsupported external source {one['source']!r} for {one.get('name')} {one.get('version')} has no verified offline provenance; refused before running cargo"
+        external_pkgs = all_external
         if external_pkgs:
             cache_env = os.environ.get("LICENCES_CARGO_CACHE")
             if not cache_env:
@@ -1365,7 +1405,7 @@ def frozen_proof(root, tracked, lock, lock_doc, verified_vendors=None):
             rustc_root = str(Path(rustc_tool).resolve().parent.parent)
             rc, out_bytes, err_bytes, exceeded = _run_bounded(
                 [tool, "metadata", "--locked", "--offline", "--format-version", "1"],
-                cwd=run_at, env=env, timeout=600, max_bytes=PROOF_OUTPUT,
+                cwd=run_at, env=env, timeout=60, max_bytes=PROOF_OUTPUT,
                 ro_binds=(toolchain_root, rustc_root), rw_bind=tmp,
             )
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:

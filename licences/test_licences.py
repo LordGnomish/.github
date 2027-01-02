@@ -114,7 +114,7 @@ class TheLockFiles(Played):
         names = {f"package-lock.json: {name} 1": where for name, where in places.items()} | {"Cargo.lock: fork 1.0.0": fork}
         reasons = [foreign(name, where) for name, where in names.items()]
         said = ["Cargo.lock: 2 libraries, MIT 1, UNKNOWN 1", "package-lock.json: 13 libraries, MIT 2, UNKNOWN 11", LAST]
-        frozen = ["Cargo.toml: the frozen locked Cargo resolution failed (lockfile rejected). Its SHA-256 is …"]
+        frozen = ["Cargo.toml: unsupported external source 'git+https://example.com/fork…"]
         self.expect([*reasons, *frozen], files, said=said)
         text = entry(name="fork", licence=f"UNKNOWN, from {fork}")
         for name, where in places.items():
@@ -1197,18 +1197,38 @@ class TheCargoWitnesses(unittest.TestCase):
     def test_os_confinement_isolates_network_namespace_and_fails_closed_when_required(self):
         import sys as _sys, tempfile as _tmp
         from unittest.mock import patch
-        # Positive: bwrap isolates network (only lo), PID namespace (pid <= 2), and filesystem (read-only /etc)
-        with _tmp.TemporaryDirectory() as tmp:
+        # Independent observable evidence of network, PID, and filesystem isolation (no relaxed PID ceiling):
+        host_pid = os.getpid()
+        with _tmp.TemporaryDirectory() as tmp, _tmp.TemporaryDirectory() as outside:
+            secret = Path(outside) / "host-secret.txt"
+            secret.write_text("do-not-expose")
+            probe = (
+                "import json, os, socket; "
+                f"host_pid = {host_pid}; "
+                "ifaces = sorted(n for _, n in socket.if_nameindex()); "
+                "host_pid_visible = os.path.exists(f'/proc/{host_pid}'); "
+                "etc_exists = os.path.exists('/etc'); "
+                f"outside_visible = os.path.exists({str(secret)!r}); "
+                "ro_blocked = False;\n"
+                "try:\n"
+                "  open('/usr/licences-ro-probe', 'w').close()\n"
+                "except OSError:\n"
+                "  ro_blocked = True\n"
+                "print(json.dumps({'ifaces': ifaces, 'host_pid_visible': host_pid_visible, 'etc_exists': etc_exists, 'outside_visible': outside_visible, 'ro_blocked': ro_blocked}))"
+            )
             rc, out, err, exceeded = licences._run_bounded(
-                [_sys.executable, "-c", "import os, socket; print(','.join(sorted(n for _, n in socket.if_nameindex())), os.getpid())"],
-                cwd=tmp, env={"PATH": ""}, timeout=10, rw_bind=tmp,
+                [_sys.executable, "-c", probe],
+                cwd=tmp, env={"PATH": ""}, timeout=15, rw_bind=tmp,
             )
             self.assertEqual(rc, 0, err)
             self.assertFalse(exceeded)
-            ifaces, pid_s = out.decode().strip().split()
-            self.assertEqual(ifaces, "lo")
-            self.assertLessEqual(int(pid_s), 32)
-        # Negative: when bwrap is unavailable, _run_bounded fails closed by default
+            obs = json.loads(out.decode().strip())
+            self.assertEqual(obs["ifaces"], ["lo"])
+            self.assertFalse(obs["host_pid_visible"], obs)
+            self.assertFalse(obs["etc_exists"], obs)
+            self.assertFalse(obs["outside_visible"], obs)
+            self.assertTrue(obs["ro_blocked"], obs)
+        # Negative: when both bwrap and immutable local-only Docker are unavailable, fail closed by default
         with patch.object(licences, "_bwrap_path", return_value=None), patch.object(licences, "_docker_path", return_value=None):
             with self.assertRaises(RuntimeError) as ctx:
                 licences._run_bounded([_sys.executable, "-c", "print('ok')"], cwd=".", env={"PATH": ""}, timeout=10)
@@ -1363,3 +1383,54 @@ class TheCargoWitnesses(unittest.TestCase):
                 os.environ.pop("LICENCES_SANDBOX_IMAGE_ID", None)
             else:
                 os.environ["LICENCES_SANDBOX_IMAGE_ID"] = old_img
+
+    def test_container_cleanup_denial_and_surviving_container_fail_closed(self):
+        from unittest.mock import patch
+        import subprocess as _sp
+        cleanup = ("/usr/bin/docker", "licences-sbx-deadbeef", {"PATH": "/usr/bin:/bin", "DOCKER_CONFIG": "/tmp"})
+        # 1) Cleanup denial (rm -f returns exit 1 without 'No such container') -> RuntimeError
+        denied = _sp.CompletedProcess(["docker", "rm", "-f"], 1, "", "permission denied")
+        with patch.object(licences.subprocess, "run", return_value=denied):
+            with self.assertRaises(RuntimeError) as ctx:
+                licences._reap_container(cleanup)
+            self.assertIn("container cleanup failed", str(ctx.exception))
+        # 2) Surviving container (rm -f returns 0, inspect still returns 0) -> RuntimeError
+        ok_rm = _sp.CompletedProcess(["docker", "rm", "-f"], 0, "", "")
+        still_alive = _sp.CompletedProcess(["docker", "container", "inspect"], 0, "[{}]", "")
+        with patch.object(licences.subprocess, "run", side_effect=[ok_rm, still_alive, ok_rm, still_alive]):
+            with self.assertRaises(RuntimeError) as ctx2:
+                licences._reap_container(cleanup)
+            self.assertIn("survived forced cleanup", str(ctx2.exception))
+        # 3) Verified nonexistence (rm -f returns 0, inspect returns 1 with 'No such container') -> clean return
+        gone = _sp.CompletedProcess(["docker", "container", "inspect"], 1, "", "Error: No such container: licences-sbx-deadbeef")
+        with patch.object(licences.subprocess, "run", side_effect=[ok_rm, gone]):
+            licences._reap_container(cleanup)
+
+    def test_docker_image_config_rejects_entrypoint_env_or_layers(self):
+        img = "sha256:" + "a" * 64
+        good = {"Id": img, "RootFS": {"Layers": []}, "RepoDigests": [], "Config": {"Entrypoint": None, "Cmd": None, "Env": None, "User": "", "Volumes": None, "OnBuild": None}}
+        self.assertTrue(licences._verify_scratch_image_config(good, img))
+        # Reject non-empty layers, RepoDigests, Entrypoint, Env, User, Volumes
+        for bad in (
+            {**good, "RootFS": {"Layers": ["sha256:" + "b" * 64]}},
+            {**good, "RepoDigests": ["ubuntu@sha256:" + "b" * 64]},
+            {**good, "Config": {**good["Config"], "Entrypoint": ["/bin/sh"]}},
+            {**good, "Config": {**good["Config"], "Env": ["LD_PRELOAD=/evil.so"]}},
+            {**good, "Config": {**good["Config"], "User": "root"}},
+            {**good, "Config": {**good["Config"], "Volumes": {"/data": {}}}},
+        ):
+            self.assertFalse(licences._verify_scratch_image_config(bad, img), bad)
+
+    def test_git_and_unsupported_external_sources_refused_before_tool_execution(self):
+        from unittest.mock import patch
+        root_toml = '[package]\nname = "ours"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nfork = { git = "https://example.com/fork" }\n'
+        lock = (
+            'version = 3\n\n'
+            '[[package]]\nname = "fork"\nversion = "0.1.0"\n'
+            'source = "git+https://example.com/fork#0123456789012345678901234567890123456789"\n\n'
+            '[[package]]\nname = "ours"\nversion = "0.1.0"\ndependencies = [\n "fork",\n]\n'
+        )
+        with patch.object(licences, "_run_bounded", side_effect=AssertionError("must not invoke cargo for unsupported external source")) as run_mock:
+            found = self.findings({"Cargo.toml": root_toml}, {"Cargo.lock": lock})
+        run_mock.assert_not_called()
+        self.assertTrue(any("unsupported external source" in why for why in self.reasons(found)), found)
