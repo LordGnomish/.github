@@ -52,7 +52,7 @@ jobs:
             ISO_DCFG="$(mktemp -d)"
             IMG_ID="$(DOCKER_CONFIG="$ISO_DCFG" sh -c "printf 'FROM scratch\n' | docker build -q -")"
             echo "Built immutable local-only FROM-scratch sandbox image: $IMG_ID"
-            DOCKER_CONFIG="$ISO_DCFG" docker image inspect --format 'layers={{json .RootFS.Layers}} repo_digests={{json .RepoDigests}}' "$IMG_ID"
+            DOCKER_CONFIG="$ISO_DCFG" docker image inspect --format 'rootfs={{json .RootFS}} repo_digests={{json .RepoDigests}} config={{json .Config}}' "$IMG_ID"
             DOCKER_CONFIG="$ISO_DCFG" docker run --rm --init --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 --memory=512m --cpus=1 --user "$(id -u):$(id -g)" -v /usr:/usr:ro -v /lib:/lib:ro -v /lib64:/lib64:ro -v /bin:/bin:ro "$IMG_ID" /usr/bin/python3 -c "import os, socket; print('docker-netns:', socket.if_nameindex(), 'pid:', os.getpid(), 'etc:', os.path.exists('/etc'))"
             rm -rf "$ISO_DCFG"
             echo "LICENCES_SANDBOX_IMAGE_ID=$IMG_ID" >> "$GITHUB_ENV"

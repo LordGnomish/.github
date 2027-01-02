@@ -583,37 +583,47 @@ def _bwrap_path():
     return None
 
 
-def _verify_scratch_image_config(obj, expected_id):
-    """Verify explicit complete immutable local-only FROM-scratch image metadata.
+_ALLOWED_SCRATCH_CONFIG_KEYS = frozenset({
+    "ArgsEscaped", "AttachStderr", "AttachStdin", "AttachStdout",
+    "Cmd", "Domainname", "Entrypoint", "Env", "Hostname", "Image",
+    "Labels", "OnBuild", "OpenStdin", "StdinOnce", "Tty", "User",
+    "Volumes", "WorkingDir",
+})
 
-    Requires exact Id, RootFS.Type == 'layers', explicit RootFS.Layers in (None, []), explicit RepoDigests in (None, []),
-    and explicit presence + legitimate empty values for every Config field (Entrypoint, Cmd, Env, User, Volumes, OnBuild).
+
+def _verify_scratch_image_config(obj, expected_id):
+    """Verify explicit immutable local-only FROM-scratch image metadata with strict schema & key allowlist.
+
+    Requires exact Id, explicit RootFS dict with Type == 'layers' and zero Layers (allowing Go omitempty),
+    explicit empty RepoDigests, and explicit Config dict containing only allowlisted benign keys with
+    empty/default values (rejecting any Entrypoint, Cmd, custom Env, User, Volumes, OnBuild, or unknown keys).
     """
     if not isinstance(obj, dict) or obj.get("Id") != expected_id:
         return False
     if "RootFS" not in obj or not isinstance(obj["RootFS"], dict):
         return False
     rootfs = obj["RootFS"]
-    if rootfs.get("Type") != "layers":
+    if rootfs.get("Type") != "layers" or not set(rootfs).issubset({"Type", "Layers"}):
         return False
-    if "Layers" not in rootfs or rootfs["Layers"] not in (None, []):
+    if rootfs.get("Layers") not in (None, []):
         return False
     if "RepoDigests" not in obj or obj["RepoDigests"] not in (None, []):
         return False
     if "Config" not in obj or not isinstance(obj["Config"], dict):
         return False
     cfg = obj["Config"]
-    for req_key in ("Entrypoint", "Cmd", "Env", "User", "Volumes", "OnBuild"):
-        if req_key not in cfg:
-            return False
+    if not set(cfg).issubset(_ALLOWED_SCRATCH_CONFIG_KEYS):
+        return False
     for key in ("Entrypoint", "Cmd", "OnBuild"):
-        if cfg[key] not in (None, []):
+        if cfg.get(key) not in (None, []):
             return False
-    if cfg["Env"] not in (None, [], ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]):
+    if cfg.get("Env") not in (None, [], ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]):
         return False
-    if cfg["User"] not in (None, ""):
+    if cfg.get("User") not in (None, ""):
         return False
-    if cfg["Volumes"] not in (None, {}):
+    if cfg.get("Volumes") not in (None, {}):
+        return False
+    if cfg.get("WorkingDir") not in (None, "", "/"):
         return False
     return True
 

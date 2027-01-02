@@ -1409,13 +1409,17 @@ class TheCargoWitnesses(unittest.TestCase):
     def test_docker_image_config_rejects_entrypoint_env_or_layers(self):
         img = "sha256:" + "a" * 64
         good = {"Id": img, "RootFS": {"Type": "layers", "Layers": []}, "RepoDigests": [], "Config": {"Entrypoint": None, "Cmd": None, "Env": None, "User": "", "Volumes": None, "OnBuild": None}}
+        good_omitempty = {"Id": img, "RootFS": {"Type": "layers"}, "RepoDigests": [], "Config": {"Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"], "WorkingDir": "/"}}
         self.assertTrue(licences._verify_scratch_image_config(good, img))
-        # Distinct negative cases: missing/malformed RootFS.Type, missing RootFS.Layers, missing RepoDigests, non-empty fields
+        self.assertTrue(licences._verify_scratch_image_config(good_omitempty, img))
+        # Distinct negative cases for every RootFS / RepoDigests / Config security field and unknown keys
         bad_cases = [
             {**good, "RootFS": {"Type": "layers", "Layers": ["sha256:" + "b" * 64]}},
-            {**good, "RootFS": {"Type": "layers"}},  # missing RootFS.Layers
             {**good, "RootFS": {"Type": "overlay", "Layers": []}},  # malformed RootFS.Type
             {**good, "RootFS": {"Layers": []}},  # missing RootFS.Type
+            {**good, "RootFS": {"Type": "layers", "Extra": True}},  # unexpected RootFS key
+            {k: v for k, v in good.items() if k != "RootFS"},  # missing RootFS
+            {k: v for k, v in good.items() if k != "Config"},  # missing Config
             {k: v for k, v in good.items() if k != "RepoDigests"},  # missing RepoDigests
             {**good, "RepoDigests": ["ubuntu@sha256:" + "b" * 64]},
             {**good, "Config": {**good["Config"], "Entrypoint": ["/bin/sh"]}},
@@ -1424,11 +1428,10 @@ class TheCargoWitnesses(unittest.TestCase):
             {**good, "Config": {**good["Config"], "User": "root"}},
             {**good, "Config": {**good["Config"], "Volumes": {"/data": {}}}},
             {**good, "Config": {**good["Config"], "OnBuild": ["RUN id"]}},
+            {**good, "Config": {**good["Config"], "WorkingDir": "/root"}},
+            {**good, "Config": {**good["Config"], "Healthcheck": {"Test": ["CMD", "id"]}}},  # unknown Config key
             {"Id": img},  # absent top-level metadata
         ]
-        # Distinct negative case for EACH missing individual Config field
-        for missing_field in ("Entrypoint", "Cmd", "Env", "User", "Volumes", "OnBuild"):
-            bad_cases.append({**good, "Config": {k: v for k, v in good["Config"].items() if k != missing_field}})
         for bad in bad_cases:
             self.assertFalse(licences._verify_scratch_image_config(bad, img), bad)
 
