@@ -1647,3 +1647,48 @@ class TheCargoWitnesses(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 licences._reap_container(cleanup, budget_sec=0.5)
             self.assertIn("exceeded 0.5s deadline", str(ctx.exception))
+
+    def test_cleanup_composition_runs_daemon_reap_on_host_reap_and_close_failure(self):
+        import io as _io, tempfile as _tmp
+        from unittest.mock import patch
+
+        class FakeStream:
+            def close(self):
+                raise ValueError("stream close boom")
+
+        class FakeProc:
+            pid = 99999
+            returncode = 0
+            stdout = FakeStream()
+            stderr = FakeStream()
+            def wait(self, timeout=None):
+                return 0
+
+        class FakeSel:
+            def register(self, *a, **kw):
+                pass
+            def get_map(self):
+                return {}
+            def close(self):
+                raise ValueError("selector close boom")
+
+        daemon_called = []
+        fake_cleanup = ("/usr/bin/docker", "licences-sbx-comp", {"PATH": "/usr/bin:/bin"})
+        def failing_reap(dc):
+            daemon_called.append(dc)
+            raise RuntimeError("daemon reap boom")
+
+        with _tmp.TemporaryDirectory() as tmp:
+            with patch.object(licences, "_os_confinement_cmd", return_value=(["/bin/true"], {}, fake_cleanup)), \
+                 patch.object(licences.subprocess, "Popen", return_value=FakeProc()), \
+                 patch.object(licences.selectors, "DefaultSelector", return_value=FakeSel()), \
+                 patch.object(licences, "_kill_group", side_effect=RuntimeError("host group reap boom")), \
+                 patch.object(licences, "_reap_container", side_effect=failing_reap):
+                with self.assertRaises(RuntimeError) as ctx:
+                    licences._run_bounded(["/bin/true"], cwd=tmp, env={}, timeout=5, rw_bind=tmp)
+        self.assertEqual(daemon_called, [fake_cleanup])
+        msg = str(ctx.exception)
+        self.assertIn("selector close boom", msg)
+        self.assertIn("stream close boom", msg)
+        self.assertIn("host group reap boom", msg)
+        self.assertIn("daemon reap boom", msg)

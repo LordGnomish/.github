@@ -180,6 +180,7 @@ tests = [
     "test_licences.TheCargoWitnesses.test_git_and_unsupported_external_sources_refused_before_tool_execution",
     "test_licences.TheCargoWitnesses.test_real_confinement_timeout_output_cap_and_normal_exit_reap",
     "test_licences.TheCargoWitnesses.test_reap_container_strict_monotonic_deadline_boundaries",
+    "test_licences.TheCargoWitnesses.test_cleanup_composition_runs_daemon_reap_on_host_reap_and_close_failure",
 ]
 
 [checks.tests-stay]

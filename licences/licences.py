@@ -828,6 +828,7 @@ def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(),
         )
         sel = None
         bufs = {"out": bytearray(), "err": bytearray()}
+        orig_exc = None
         try:
             sel = selectors.DefaultSelector()
             sel.register(proc.stdout, selectors.EVENT_READ, "out")
@@ -852,19 +853,35 @@ def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(),
             if time.perf_counter() > deadline:
                 raise subprocess.TimeoutExpired(cmd, timeout)
             return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), False
+        except BaseException as exc:
+            orig_exc = exc
+            raise
         finally:
+            cleanup_errors = []
             if sel is not None:
                 try:
                     sel.close()
-                except OSError:
-                    pass
+                except Exception as err:
+                    cleanup_errors.append(f"selector close: {err}")
             for stream in (proc.stdout, proc.stderr):
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-            _kill_group(proc)
-            _reap_container(docker_cleanup)
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception as err:
+                        cleanup_errors.append(f"stream close: {err}")
+            try:
+                _kill_group(proc)
+            except Exception as err:
+                cleanup_errors.append(f"host group reap: {err}")
+            try:
+                _reap_container(docker_cleanup)
+            except Exception as err:
+                cleanup_errors.append(f"daemon container reap: {err}")
+            if cleanup_errors:
+                detail = "; ".join(cleanup_errors)
+                if orig_exc is not None:
+                    raise RuntimeError(f"cleanup failed ({detail}) after {type(orig_exc).__name__}: {orig_exc}") from orig_exc
+                raise RuntimeError(f"cleanup failed: {detail}")
 
 
 def _classify_cargo_error(err_bytes):
