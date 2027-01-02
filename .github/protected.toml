@@ -1,0 +1,10 @@
+# These files decide whether a check is green. Each one changes in two steps.
+files = [
+    ".github/workflows/gates.yml",
+    ".github/workflows/tests.yml",
+    ".github/workflows/actions.lock",
+    ".github/actionlint.yaml",
+    "checks.toml",
+    "tests.py",
+    "test_tests.py",
+]
