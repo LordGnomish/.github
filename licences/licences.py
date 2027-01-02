@@ -584,21 +584,21 @@ def _bwrap_path():
 
 
 def _verify_scratch_image_config(obj, expected_id):
-    """Verify exact immutable local-only FROM-scratch image config (zero layers, no RepoDigests, empty Config)."""
+    """Verify explicit complete immutable local-only FROM-scratch image metadata (rejects absent RootFS/Config/RepoDigests)."""
     if not isinstance(obj, dict) or obj.get("Id") != expected_id:
         return False
-    rootfs = obj.get("RootFS") or {}
-    if not isinstance(rootfs, dict) or rootfs.get("Layers") not in (None, []):
+    if "RootFS" not in obj or not isinstance(obj["RootFS"], dict) or "Type" not in obj["RootFS"]:
         return False
-    if obj.get("RepoDigests") not in (None, []):
+    if obj["RootFS"].get("Layers") not in (None, []):
         return False
-    cfg = obj.get("Config") or {}
-    if not isinstance(cfg, dict):
+    if "RepoDigests" not in obj or obj["RepoDigests"] not in (None, []):
         return False
+    if "Config" not in obj or not isinstance(obj["Config"], dict):
+        return False
+    cfg = obj["Config"]
     for key in ("Entrypoint", "Cmd", "OnBuild"):
         if cfg.get(key) not in (None, []):
             return False
-    # Docker FROM scratch has either empty Env or only Docker's default PATH (overridden to "" at run time)
     if cfg.get("Env") not in (None, [], ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]):
         return False
     if cfg.get("User") not in (None, ""):
@@ -744,13 +744,13 @@ def _reap_container(docker_cleanup):
     if not docker_cleanup:
         return
     docker_bin, cname, host_env = docker_cleanup
-    for attempt in range(2):
+    for attempt in range(10):
         rm = subprocess.run(
             [docker_bin, "rm", "-f", cname],
             env=host_env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=15, check=False,
         )
-        if rm.returncode != 0 and "No such container" not in rm.stderr:
+        if rm.returncode != 0 and "No such container" not in rm.stderr and "already in progress" not in rm.stderr:
             raise RuntimeError(f"container cleanup failed for {cname}: {rm.stderr.strip() or f'exit {rm.returncode}'}")
         insp = subprocess.run(
             [docker_bin, "container", "inspect", cname],
@@ -761,8 +761,7 @@ def _reap_container(docker_cleanup):
             return  # verified nonexistence
         if insp.returncode != 0:
             raise RuntimeError(f"container nonexistence unverified for {cname}: {insp.stderr.strip() or f'exit {insp.returncode}'}")
-        if attempt == 0:
-            time.sleep(0.1)
+        time.sleep(0.15)
     raise RuntimeError(f"container {cname} survived forced cleanup")
 
 

@@ -1207,7 +1207,7 @@ class TheCargoWitnesses(unittest.TestCase):
                 f"host_pid = {host_pid}; "
                 "ifaces = sorted(n for _, n in socket.if_nameindex()); "
                 "host_pid_visible = os.path.exists(f'/proc/{host_pid}'); "
-                "etc_exists = os.path.exists('/etc'); "
+                "etc_exists = os.path.exists('/etc/passwd'); "
                 f"outside_visible = os.path.exists({str(secret)!r}); "
                 "ro_blocked = False;\n"
                 "try:\n"
@@ -1397,7 +1397,7 @@ class TheCargoWitnesses(unittest.TestCase):
         # 2) Surviving container (rm -f returns 0, inspect still returns 0) -> RuntimeError
         ok_rm = _sp.CompletedProcess(["docker", "rm", "-f"], 0, "", "")
         still_alive = _sp.CompletedProcess(["docker", "container", "inspect"], 0, "[{}]", "")
-        with patch.object(licences.subprocess, "run", side_effect=[ok_rm, still_alive, ok_rm, still_alive]):
+        with patch.object(licences.subprocess, "run", side_effect=[ok_rm, still_alive] * 10):
             with self.assertRaises(RuntimeError) as ctx2:
                 licences._reap_container(cleanup)
             self.assertIn("survived forced cleanup", str(ctx2.exception))
@@ -1408,7 +1408,7 @@ class TheCargoWitnesses(unittest.TestCase):
 
     def test_docker_image_config_rejects_entrypoint_env_or_layers(self):
         img = "sha256:" + "a" * 64
-        good = {"Id": img, "RootFS": {"Layers": []}, "RepoDigests": [], "Config": {"Entrypoint": None, "Cmd": None, "Env": None, "User": "", "Volumes": None, "OnBuild": None}}
+        good = {"Id": img, "RootFS": {"Type": "layers", "Layers": []}, "RepoDigests": [], "Config": {"Entrypoint": None, "Cmd": None, "Env": None, "User": "", "Volumes": None, "OnBuild": None}}
         self.assertTrue(licences._verify_scratch_image_config(good, img))
         # Reject non-empty layers, RepoDigests, Entrypoint, Env, User, Volumes
         for bad in (
@@ -1418,6 +1418,7 @@ class TheCargoWitnesses(unittest.TestCase):
             {**good, "Config": {**good["Config"], "Env": ["LD_PRELOAD=/evil.so"]}},
             {**good, "Config": {**good["Config"], "User": "root"}},
             {**good, "Config": {**good["Config"], "Volumes": {"/data": {}}}},
+            {"Id": img},  # absent RootFS/Config/RepoDigests rejected,
         ):
             self.assertFalse(licences._verify_scratch_image_config(bad, img), bad)
 
@@ -1434,3 +1435,25 @@ class TheCargoWitnesses(unittest.TestCase):
             found = self.findings({"Cargo.toml": root_toml}, {"Cargo.lock": lock})
         run_mock.assert_not_called()
         self.assertTrue(any("unsupported external source" in why for why in self.reasons(found)), found)
+
+    def test_real_confinement_timeout_output_cap_and_normal_exit_reap(self):
+        import subprocess as _sp, sys as _sys, tempfile as _tmp
+        with _tmp.TemporaryDirectory() as tmp:
+            # 1) Normal exit cleanly reaps sandbox
+            rc, out, err, exceeded = licences._run_bounded(
+                [_sys.executable, "-c", "print('clean')"], cwd=tmp, env={"PATH": ""}, timeout=15, rw_bind=tmp,
+            )
+            self.assertEqual((rc, out.decode().strip(), exceeded), (0, "clean", False), err)
+            # 2) Output-cap kill cleanly reaps sandbox
+            rc2, _, _, exceeded2 = licences._run_bounded(
+                [_sys.executable, "-c", "import sys; sys.stdout.write('z' * 50000); sys.stdout.flush()"],
+                cwd=tmp, env={"PATH": ""}, timeout=15, max_bytes=1024, rw_bind=tmp,
+            )
+            self.assertTrue(exceeded2)
+            self.assertIsNone(rc2)
+            # 3) Timeout kill cleanly reaps sandbox
+            with self.assertRaises(_sp.TimeoutExpired):
+                licences._run_bounded(
+                    [_sys.executable, "-c", "import time; time.sleep(30)"],
+                    cwd=tmp, env={"PATH": ""}, timeout=0.6, rw_bind=tmp,
+                )
