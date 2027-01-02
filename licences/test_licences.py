@@ -1478,7 +1478,7 @@ class TheCargoWitnesses(unittest.TestCase):
                             _fcntl.flock(fh, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
                             _fcntl.flock(fh, _fcntl.LOCK_UN)
                         except BlockingIOError:
-                            return  # positively proven held by live descendant!
+                            return
                 _time.sleep(0.05)
             self.fail(f"descendant never held exclusive lock on {lock_path} while live")
 
@@ -1511,15 +1511,30 @@ class TheCargoWitnesses(unittest.TestCase):
             )
 
         with _tmp.TemporaryDirectory() as tmp:
-            # 1) Normal exit cleanly reaps sandbox
-            rc, out, err, exceeded = licences._run_bounded(
-                [_sys.executable, "-c", "print('clean')"], cwd=tmp, env={"PATH": ""}, timeout=15, rw_bind=tmp,
-            )
+            real_sel = licences.selectors.DefaultSelector
+
+            # 1) Normal exit with spawned child holding flock: prove live lock, let parent exit cleanly, prove child reaped
+            lf_norm, trig_norm = Path(tmp) / "norm.lock", Path(tmp) / "norm.go"
+            class NormalExitSelector(real_sel):
+                def __init__(self_s):
+                    super().__init__()
+                    self_s._fired = False
+                def select(self_s, timeout=None):
+                    if not self_s._fired:
+                        assert_held_while_live(lf_norm)
+                        trig_norm.write_text("go")
+                        self_s._fired = True
+                    return super().select(timeout)
+            with patch.object(licences.selectors, "DefaultSelector", NormalExitSelector):
+                rc, out, err, exceeded = licences._run_bounded(
+                    [_sys.executable, "-c", make_handshake_parent(lf_norm, trig_norm, "print('clean')")],
+                    cwd=tmp, env={"PATH": ""}, timeout=15, rw_bind=tmp,
+                )
             self.assertEqual((rc, out.decode().strip(), exceeded), (0, "clean", False), err)
+            assert_lock_released(lf_norm)
 
             # 2) Output-cap kill: prove descendant holds lock while live, THEN trigger runaway output, THEN prove released
             lf_out, trig_out = Path(tmp) / "out.lock", Path(tmp) / "out.go"
-            real_sel = licences.selectors.DefaultSelector
             class TriggerOnHeldSelector(real_sel):
                 def __init__(self_s):
                     super().__init__()
@@ -1539,8 +1554,13 @@ class TheCargoWitnesses(unittest.TestCase):
             self.assertIsNone(rc2)
             assert_lock_released(lf_out)
 
-            # 3) Timeout kill: prove descendant holds lock while live, THEN let timeout expire, THEN prove released
+            # 3) Timeout kill: prove descendant holds lock while live, THEN let timeout expire, verify single reap call + lock released
             lf_to, trig_to = Path(tmp) / "timeout.lock", Path(tmp) / "timeout.go"
+            reap_calls = []
+            orig_reap = licences._reap_container
+            def count_reap(dc, *a, **kw):
+                reap_calls.append(dc)
+                return orig_reap(dc, *a, **kw)
             class VerifyHeldBeforeTimeoutSelector(real_sel):
                 def __init__(self_s):
                     super().__init__()
@@ -1550,12 +1570,13 @@ class TheCargoWitnesses(unittest.TestCase):
                         assert_held_while_live(lf_to)
                         self_s._verified = True
                     return super().select(timeout)
-            with patch.object(licences.selectors, "DefaultSelector", VerifyHeldBeforeTimeoutSelector):
+            with patch.object(licences.selectors, "DefaultSelector", VerifyHeldBeforeTimeoutSelector), patch.object(licences, "_reap_container", side_effect=count_reap):
                 with self.assertRaises(_sp.TimeoutExpired):
                     licences._run_bounded(
                         [_sys.executable, "-c", make_handshake_parent(lf_to, trig_to, "time.sleep(30)")],
                         cwd=tmp, env={"PATH": ""}, timeout=1.5, rw_bind=tmp,
                     )
+            self.assertEqual(len(reap_calls), 1, f"expected single cleanup pass on timeout, got {len(reap_calls)}")
             assert_lock_released(lf_to)
 
             # 4) Explicit cancellation (KeyboardInterrupt): prove descendant holds lock while live, THEN cancel, THEN prove released
@@ -1572,7 +1593,26 @@ class TheCargoWitnesses(unittest.TestCase):
                     )
             assert_lock_released(lf_can)
 
-            # 5) On real Docker daemon lane, independently verify zero surviving licences-sbx-* containers
+            # 5) Negative witness: post-spawn selector initialization failure STILL kills & reaps sandbox ONCE and preserves original error
+            lf_init, trig_init = Path(tmp) / "initfail.lock", Path(tmp) / "initfail.go"
+            init_reap_calls = []
+            def count_init_reap(dc, *a, **kw):
+                init_reap_calls.append(dc)
+                return orig_reap(dc, *a, **kw)
+            def failing_selector():
+                assert_held_while_live(lf_init)
+                raise RuntimeError("selector init boom")
+            with patch.object(licences.selectors, "DefaultSelector", side_effect=failing_selector), patch.object(licences, "_reap_container", side_effect=count_init_reap):
+                with self.assertRaises(RuntimeError) as ctx:
+                    licences._run_bounded(
+                        [_sys.executable, "-c", make_handshake_parent(lf_init, trig_init, "time.sleep(30)")],
+                        cwd=tmp, env={"PATH": ""}, timeout=15, rw_bind=tmp,
+                    )
+            self.assertEqual(str(ctx.exception), "selector init boom")
+            self.assertEqual(len(init_reap_calls), 1)
+            assert_lock_released(lf_init)
+
+            # 6) On real Docker daemon lane, independently verify zero surviving licences-sbx-* containers
             docker_info = licences._docker_path()
             if docker_info and not licences._bwrap_path():
                 docker_bin, _ = docker_info
@@ -1590,16 +1630,17 @@ class TheCargoWitnesses(unittest.TestCase):
         cleanup = ("/usr/bin/docker", "licences-sbx-clocktest", {"PATH": "/usr/bin:/bin", "DOCKER_CONFIG": "/tmp"})
         ok_rm = _sp.CompletedProcess(["docker", "rm", "-f"], 0, "", "")
         gone = _sp.CompletedProcess(["docker", "container", "inspect"], 1, "", "Error: No such container: licences-sbx-clocktest")
-        # Case 1: rem < 0.5 -> subprocess timeout must NEVER exceed remaining budget (strictly <= 0.2, not 0.5)
+        # Case 1: rem < 0.5 -> first timeout is exactly 0.2s, second timeout is exactly 0.08s (remaining monotonic budget!)
         seen_timeouts = []
-        clock = iter([100.0, 100.0, 100.05, 100.1, 100.15])  # budget=0.2 -> deadline=100.2
+        clock = iter([100.0, 100.0, 100.05, 100.12, 100.15])  # budget=0.2 -> deadline=100.2 -> rem1=0.20, rem2=0.08
         def spy_run(cmd, **kw):
             seen_timeouts.append(kw["timeout"])
             return ok_rm if "rm" in cmd else gone
         with patch.object(licences.time, "perf_counter", side_effect=clock), patch.object(licences.subprocess, "run", side_effect=spy_run):
             licences._reap_container(cleanup, budget_sec=0.2)
         self.assertEqual(len(seen_timeouts), 2)
-        self.assertTrue(all(to <= 0.20001 for to in seen_timeouts), seen_timeouts)
+        self.assertAlmostEqual(seen_timeouts[0], 0.2, places=6)
+        self.assertAlmostEqual(seen_timeouts[1], 0.08, places=6)
         # Case 2: even when inspect returns 'No such container', exceeding the monotonic deadline fails closed!
         clock_late = iter([200.0, 200.0, 200.1, 200.15, 200.6])  # budget=0.5 -> deadline=200.5; post-inspect is 200.6 > 200.5
         with patch.object(licences.time, "perf_counter", side_effect=clock_late), patch.object(licences.subprocess, "run", side_effect=[ok_rm, gone]):

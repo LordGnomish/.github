@@ -820,23 +820,21 @@ def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(),
         full_cmd, spawn_env, docker_cleanup = _os_confinement_cmd(
             cmd, cwd, env, ro_binds=ro_binds, rw_bind=rw_bind, dcfg_dir=dcfg_dir,
         )
+        deadline = time.perf_counter() + timeout
         proc = subprocess.Popen(
             full_cmd, cwd=cwd, env=spawn_env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             preexec_fn=lambda: _child_rlimits(timeout), close_fds=True,
         )
-        sel = selectors.DefaultSelector()
-        sel.register(proc.stdout, selectors.EVENT_READ, "out")
-        sel.register(proc.stderr, selectors.EVENT_READ, "err")
+        sel = None
         bufs = {"out": bytearray(), "err": bytearray()}
-        deadline = time.perf_counter() + timeout
-        exceeded = False
         try:
+            sel = selectors.DefaultSelector()
+            sel.register(proc.stdout, selectors.EVENT_READ, "out")
+            sel.register(proc.stderr, selectors.EVENT_READ, "err")
             while sel.get_map():
                 remaining = deadline - time.perf_counter()
                 if remaining <= 0:
-                    _kill_group(proc)
-                    _reap_container(docker_cleanup)
                     raise subprocess.TimeoutExpired(cmd, timeout)
                 for key, _ in sel.select(timeout=min(remaining, 0.5)):
                     chunk = os.read(key.fd, 65536)
@@ -846,30 +844,27 @@ def _run_bounded(cmd, cwd, env, timeout=60, max_bytes=PROOF_OUTPUT, ro_binds=(),
                         continue
                     bufs[key.data].extend(chunk)
                     if len(bufs[key.data]) > max_bytes:
-                        exceeded = True
-                        _kill_group(proc)
-                        _reap_container(docker_cleanup)
                         return None, bytes(bufs["out"]), bytes(bufs["err"]), True
-            try:
-                proc.wait(timeout=max(0.1, deadline - time.perf_counter()))
-            except subprocess.TimeoutExpired:
-                _kill_group(proc)
-                _reap_container(docker_cleanup)
-                raise
-            _kill_group(proc)
-            _reap_container(docker_cleanup)
-            return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), exceeded
-        except BaseException:
-            _kill_group(proc)
-            _reap_container(docker_cleanup)
-            raise
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            proc.wait(timeout=remaining)
+            if time.perf_counter() > deadline:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return proc.returncode, bytes(bufs["out"]), bytes(bufs["err"]), False
         finally:
-            sel.close()
+            if sel is not None:
+                try:
+                    sel.close()
+                except OSError:
+                    pass
             for stream in (proc.stdout, proc.stderr):
                 try:
                     stream.close()
                 except OSError:
                     pass
+            _kill_group(proc)
+            _reap_container(docker_cleanup)
 
 
 def _classify_cargo_error(err_bytes):
